@@ -11,6 +11,7 @@ per metre of y (the Cartesian energy over the window's y width), to rounding.
 """
 
 import math
+import re
 import warnings
 from collections.abc import Callable
 
@@ -44,7 +45,12 @@ from solprop.coupling import (
 )
 from solprop.coupling.elements import Element, ElementResult, SpatialState
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError, SlitWidthWarning, WindowDelayWarning
+from solprop.exceptions import (
+    CouplingError,
+    OutputSpacingWarning,
+    SlitWidthWarning,
+    WindowDelayWarning,
+)
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.optics import TaylorPhase
 from solprop.physdata import fused_silica
@@ -745,6 +751,90 @@ def test_either_remedy_the_delay_warning_names_clears_it():
         atol=1e-12 * np.max(np.abs(late.samples)),
     )
     assert late.reference.delay - plane.reference.delay == pytest.approx(delay)
+
+
+def _mean_sine(plane: FieldPlane, axis: str) -> float:
+    """Return the mean sine of the light's angle to the normal along x or y."""
+    space = plane.basis.space
+    assert isinstance(space, FreeGrid)
+    if axis == "x":
+        size = np.tile(space.k_x, space.n_y)
+    else:
+        size = np.repeat(space.k_y, space.n_x)
+    lit = plane.grid.active_mask & (plane.grid.omega > 0)
+    light = np.sum(np.abs(plane.samples[:, :, lit]) ** 2, axis=1)
+    sine = -size[:, None] * C / plane.grid.omega[lit]
+    return float(np.sum(sine * light) / np.sum(light))
+
+
+@pytest.mark.parametrize("axis", ["line", "x", "y"])
+def test_an_output_too_coarse_for_the_angle_warns_and_names_the_spacing(
+    long_grid: EnvelopeGrid, axis: str
+):
+    # 0.1 rad at 800 nm needs a spacing below 4 um, less for the beam's own spread.
+    sine, along = math.sin(0.1), "y" if axis == "y" else "x"
+    tilt = (0.0, 0.1) if axis == "y" else (0.1, 0.0)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=1e-6)
+    beam = SpatialPulse(pulse, 40e-6, tilt=tilt)
+
+    def grid_of(n: int) -> FreeGrid:
+        if axis == "line":
+            return LineGrid(120e-6, n)
+        if axis == "x":
+            return FreeGrid(120e-6, n, 120e-6, 24)
+        return FreeGrid(120e-6, 24, 120e-6, n)
+
+    plane = FieldPlane.from_pulse(
+        beam, long_grid, PlaneGeometry(0.0), space=grid_of(120), medium=VACUUM
+    )
+    coarse, fine = grid_of(48), grid_of(72)  # 5.0 and 3.3 um
+    with pytest.warns(OutputSpacingWarning, match=f"um in {along}") as caught:
+        folded, report = transport(plane, [FreeSpace(0.0, VACUUM, output=coarse)])
+    assert len(caught) == 1
+    assert not caught[0].filename.startswith(PACKAGE_FILES)
+    assert report.elements[0].diagnostics["output_folded_share"] > 0.99
+    assert abs(_mean_sine(folded, along) - sine) > 0.05  # read at another angle
+    # The remedy named is met by the fine grid, and not by the coarse one.
+    named = re.search(rf"([\d.]+) um in {along}", str(caught[0].message))
+    assert named is not None and 10 / 3 < float(named[1]) < 4.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        held, report = transport(plane, [FreeSpace(0.0, VACUUM, output=fine)])
+    assert report.elements[0].diagnostics["output_folded_share"] < 1e-6
+    # The spread of angles and the band-limited sampling: far below the fold.
+    assert _mean_sine(held, along) == pytest.approx(sine, rel=1e-3)
+
+
+@pytest.mark.parametrize("radial", [False, True], ids=["line", "radial"])
+def test_an_ordinary_beam_folds_nothing_and_a_fresnel_screen_only_reports(
+    long_grid: EnvelopeGrid, radial: bool
+):
+    def grid_of(half: float, n: int) -> RadialGrid | LineGrid:
+        return RadialGrid(half, n) if radial else LineGrid(half, 2 * n)
+
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=1e-6)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, 40e-6),
+        long_grid,
+        PlaneGeometry(0.0),
+        space=grid_of(200e-6, 64),
+        medium=VACUUM,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, own = transport(plane, [FreeSpace(1e-3, VACUUM)])
+        _, near = transport(
+            plane, [FreeSpace(1e-3, VACUUM, output=grid_of(200e-6, 32))]
+        )
+        # The nodes, 0.4 mm apart, hold none of the beam's angles, 6 mrad.
+        screen = grid_of(12.8e-3, 32)
+        gap = FreeSpace(0.5, VACUUM, output=screen, output_method="fresnel")
+        _, far = transport(plane, [gap])
+    assert "output_folded_share" not in own.elements[0].diagnostics
+    assert near.elements[0].diagnostics["output_folded_share"] < 1e-10
+    assert far.elements[0].diagnostics["output_folded_share"] > 0.5
+    with pytest.warns(OutputSpacingWarning):
+        transport(plane, [FreeSpace(1e-3, VACUUM, output=grid_of(200e-6, 5))])
 
 
 @pytest.mark.parametrize("fresnel", [False, True], ids=["same grid", "fresnel"])

@@ -70,6 +70,7 @@ from solprop.exceptions import (
     CouplingError,
     ObliqueInterfaceWarning,
     OutputError,
+    OutputSpacingWarning,
     SlitWidthWarning,
     WindowDelayWarning,
 )
@@ -120,6 +121,8 @@ _FRAME_TOLERANCE = 1e-12
 """Orthonormality tolerance of a local frame and of a declared direction."""
 _DELAY_WRAP = 1e-6
 """Energy share moved out of the time window above which a gap warns."""
+_OUTPUT_FOLDED = 1e-4
+"""Energy share too steep for an angular output's spacing above which a gap warns."""
 _OBLIQUE_DEPARTURE = 0.01
 """Error of the normal-incidence coefficient, over the input, above which it warns."""
 _SLIT_WIDTH = 0.05
@@ -2592,6 +2595,17 @@ class FreeSpace:
     Significant evanescent content is refused rather than capped, unless an explicit
     `band_limit` removes it, with the removed energy reported.
 
+    **Spacing of the output.** A grid of spacing :math:`\Delta x` holds transverse wave
+    numbers up to :math:`\pi/\Delta x`. Steeper light has the right field at the nodes
+    but is read there at another angle, and by every later element. Free space keeps
+    each wave's transverse wave number, so the report's ``output_folded_share``, the
+    share of the energy in waves beyond the output's limit in x or in y (on a radial
+    grid, beyond its largest ``k_r``), is known from the input. An angular output warns
+    above 1e-4 with an :class:`~solprop.exceptions.OutputSpacingWarning`, which names
+    the spacing that holds the light, :math:`\lambda/(2\sin\theta)` for its steepest
+    wave. A Fresnel output only reports the share: a coarse, distant screen, read for
+    its profile alone, is ordinary use.
+
     **Delay.** Light at an angle arrives later than the one delay removed from the
     field, and its arrival is read modulo the time window. The report's
     ``delay_wrap_share`` is the share of the energy this gap moves out of the window:
@@ -2750,6 +2764,9 @@ class FreeSpace:
         -----
         WindowDelayWarning
             If the gap moves more than 1e-6 of the energy out of the time window.
+        OutputSpacingWarning
+            If more than 1e-4 of the energy is too steep for the spacing of an angular
+            output.
         """
         self._validate(state)
         delay = self._delay(state)
@@ -2782,6 +2799,10 @@ class FreeSpace:
                 _angular_output(propagated, self.output), space=self.output
             )
             diagnostics["output_edge_share"] = _edge_share(result)
+            folded, finest = _folded(propagated, self.output)
+            diagnostics["output_folded_share"] = folded
+            if folded > _OUTPUT_FOLDED:
+                self._warn_folded(folded, finest)
             notes = ("output plane by direct angular-spectrum summation",)
         diagnostics["delay_removed"] = delay
         diagnostics["phase_removed"] = self.frame_phase
@@ -2868,6 +2889,27 @@ class FreeSpace:
                 "the arrival delay and read plane.absolute(), which restores the phase"
             )
         warnings.warn(WindowDelayWarning(msg), skip_file_prefixes=PACKAGE_FILES)
+
+    def _warn_folded(self, share: float, finest: Sequence[float]) -> None:
+        """Warn that the angular output's spacing folds the light to another angle.
+
+        - ``share``: energy share in waves the output cannot hold.
+        - ``finest``: the spacing that holds the light along each axis, m.
+        """
+        axes = ("the radius",) if isinstance(self.output, RadialGrid) else ("x", "y")
+        needed = " and ".join(
+            f"{spacing * 1e6:.3g} um in {axis}"
+            for axis, spacing in zip(axes, finest, strict=False)  # a line has no y
+            if math.isfinite(spacing)
+        )
+        msg = (
+            f"FreeSpace(L={self.distance:g} m): {share:.3e} of the energy is too steep "
+            "for the spacing of the output grid. The field at its nodes is right, but "
+            "that light is read at another angle there and by every later element. "
+            "Space the output's nodes below lambda / (2 sin(theta)) of the steepest "
+            f"light, here {needed}"
+        )
+        warnings.warn(OutputSpacingWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 
     def _check_edge(self, edge: float) -> None:
         """Refuse a same-grid result that fills the window's outer band."""
@@ -3092,6 +3134,7 @@ class FreeSpace:
                     "kernel_phase_step": step,
                     "kernel_alias_share": aliased,
                     "output_edge_share": _edge_share(result),
+                    "output_folded_share": _folded(kept, output)[0],
                     "delay_removed": delay,
                     "phase_removed": self.frame_phase,
                     "delay_wrap_share": late,
@@ -3190,6 +3233,57 @@ def _share_beyond(
     if limit <= 0:
         beyond[:] = True
     return float(np.sum(content[beyond])) / total
+
+
+def _folded(
+    state: SpatialState, output: RadialGrid | FreeGrid
+) -> tuple[float, list[float]]:
+    """Measure the light too steep for an output grid's spacing.
+
+    - ``state``: the plane whose spectrum the output is evaluated from.
+    - Returns: the share of the energy beyond the output's largest transverse wave
+      number along any axis; and, per axis (x and y, x on a line, or the radius), the
+      spacing in m that holds all but 1e-6 of the energy, infinite for light along the
+      normal alone.
+    """
+    space, flux = state.space, _flux(state)
+    grid = state.grid
+    scale = flux.energy_scale * fourier.energy_weights(
+        grid.n_omega, grid.dt, kind=grid.kind
+    )
+    energy = np.zeros(space.n_columns)
+    for columns in flux.chunks():
+        density = column_flux(
+            state.spectrum[columns],
+            flux.admittance(columns),
+            grid.omega,
+            space,
+            columns=columns,
+        )
+        energy[columns] = space.spectral_weights[columns] * (density @ scale)
+    total = float(np.sum(energy))
+    if isinstance(space, RadialGrid):
+        assert isinstance(output, RadialGrid)
+        sizes, limits = [np.asarray(space.k_r)], [float(np.max(output.k_r))]
+    else:
+        assert isinstance(output, FreeGrid)
+        sizes = [np.abs(np.tile(space.k_x, space.n_y))]
+        limits = [math.pi / float(output.x[1] - output.x[0])]
+        if not isinstance(space, LineGrid):  # which has k_y = 0
+            sizes.append(np.abs(np.repeat(space.k_y, space.n_x)))
+            limits.append(math.pi / float(output.y[1] - output.y[0]))
+    if total == 0:
+        return 0.0, [math.inf] * len(sizes)
+    beyond = np.zeros(space.n_columns, dtype=bool)
+    finest = []
+    for size, limit in zip(sizes, limits, strict=True):
+        # A grid of the source's own spacing holds its last column, to rounding.
+        beyond |= size > limit * (1 + 1e-9)
+        order = np.argsort(size)
+        within = np.cumsum(energy[order])
+        steepest = size[order][np.searchsorted(within, (1 - 1e-6) * within[-1])]
+        finest.append(math.pi / steepest if steepest > 0 else math.inf)
+    return float(np.sum(energy[beyond])) / total, finest
 
 
 def _spacing(space: RadialGrid | FreeGrid) -> float:

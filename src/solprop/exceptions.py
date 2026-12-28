@@ -631,6 +631,16 @@ class ObliqueInterfaceWarning(SolpropWarning):
     """
 
 
+class OutputSpacingWarning(SolpropWarning):
+    """The output grid of a gap is too coarse for the angle of the light on it.
+
+    Issued by :class:`solprop.coupling.elements.FreeSpace` with an angular `output`
+    where more than 1e-4 of the energy lies in waves that the output's spacing cannot
+    hold. The field at the output's nodes is right, but those waves are read at another
+    angle there, and by everything after it. The remedy is a finer output.
+    """
+
+
 class SlitWidthWarning(SolpropWarning):
     """A hard slit on a transverse grid is not as wide as the one asked for.
 

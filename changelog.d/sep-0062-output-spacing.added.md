@@ -1,0 +1,1 @@
+`FreeSpace` with an `output=` grid reports `output_folded_share`, the share of the energy in waves too steep for that grid's spacing. An angular output issues an `OutputSpacingWarning` above 1e-4: the light was read at another angle on such a grid, without notice. The warning names the spacing that holds it. The propagated field is unchanged (SEP 62 section 5.5).
