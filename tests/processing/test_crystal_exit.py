@@ -8,7 +8,8 @@ The checks of SEP 62 section 7 on the exit side: V4 and V5 (the grid's exit agai
 4 x 4 systems, the reflected energy included), V7 (total reflection) and V18 (grazing
 light), each on a state placed on the grid by hand; then the plane itself, its
 reference, position, energy and account, on short runs of a crystal with no tensor,
-whose field is known in closed form.
+whose field is known in closed form; and V12, light that leaves the crystal and travels
+on, with the far-field and slit readings outside.
 """
 
 import dataclasses
@@ -22,6 +23,13 @@ import pytest
 from optmat.solid.models.registry import default_model
 from scipy.spatial.transform import Rotation
 
+from backends.test_crystal_rows import (
+    _SFG_OMEGA,
+    _sfg_bands,
+    _sfg_moments,
+    _sfg_momentum_bound,
+    _sfg_simulation,
+)
 from builders import biaxial_medium, grid_at, uniaxial_medium
 from crystal.test_crystal_face import _full_basis
 from crystal_route_cases import THRESHOLDS
@@ -30,6 +38,8 @@ from solprop import fourier
 from solprop._display import engineering
 from solprop.constants import EPS0, C
 from solprop.coupling import (
+    Aperture,
+    Attenuator,
     CouplingModel,
     FieldPlane,
     FreeSpace,
@@ -804,13 +814,14 @@ def test_an_exit_is_stated_on_a_crystal_run_and_no_other():
             unchecked(crystal_exit)(crystal, wrong)
 
 
-def test_a_file_s_exit_is_the_live_run_s(tmp_path):
+@pytest.mark.parametrize(("kind", "space"), [("cartesian", SQUARE), ("line", LINE)])
+def test_a_file_s_exit_is_the_live_run_s(tmp_path, kind, space):
     # Read from HDF5, and kept as a plane file: the same samples, place and history.
     path = tmp_path / "crystal.h5"
     with HDF5Output(path) as handler:
-        _run(space=SQUARE, handler=handler)
+        _run(space=space, handler=handler)
     face = Face(AIR, "fresnel")
-    live, _ = crystal_exit(_output("cartesian"), face)
+    live, _ = crystal_exit(_output(kind), face)
     with open_file(path) as stored:
         plane, _ = crystal_exit(stored, face, z=LENGTH)
     np.testing.assert_array_equal(plane.samples, live.samples)
@@ -820,6 +831,7 @@ def test_a_file_s_exit_is_the_live_run_s(tmp_path):
     np.testing.assert_array_equal(kept.samples, plane.samples)
     assert kept.geometry == plane.geometry
     assert kept.provenance.history == plane.provenance.history
+    assert type(kept.basis.space) is type(space)
     # The same numbers in, the same arithmetic: to the last bit.
     assert kept.energy() == plane.energy()
     gap = [FreeSpace(1e-3, AIR)]
@@ -988,3 +1000,117 @@ def test_a_medium_with_no_index_where_the_light_is_not_is_admitted():
     clear = field_plane(output, exit=Face(AIR, "fresnel"))
     # The 1e-13 of the light beyond 1.2 um meets an index interpolated there.
     assert plane.energy() == pytest.approx(clear.energy(), rel=1e-9)
+
+
+# ------------------------------------------------------------------ the field outside
+
+
+@pytest.mark.medium
+def test_the_sum_frequency_leaves_at_the_sum_of_the_wavevectors():
+    # V12, on the crossed beams of V-N8: 2 s. The face conserves q, so the sum frequency
+    # leaves at q1 + q2 and Snell's law sets its angle in air, 3.3 mrad.
+    simulation = _sfg_simulation()
+    output = simulation.run(MemoryOutput())
+    air = SpatialMedium("Air", 1.0)
+    face = Face(air, "fresnel")
+    planes = [field_plane(output, at, exit=face) for at in (0, -1)]
+    grid, space = planes[1].grid, planes[1].basis.space
+    assert isinstance(grid, FieldGrid) and isinstance(space, LineGrid)
+    q_x = crystal_columns(space)[0]
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
+    bands = _sfg_bands(grid)
+
+    def spectral(plane: FieldPlane, selected: np.ndarray) -> np.ndarray:
+        # Every wave here is s, so |E_y|^2 is all of its field, to rounding.
+        size = np.abs(plane.samples)
+        assert np.max(size[:, 0]) <= 1e-12 * np.max(size[:, 1])
+        return weights[selected] * np.abs(plane.samples[:, 1, selected]) ** 2
+
+    def moments(plane: FieldPlane, selected: np.ndarray) -> tuple[float, float, float]:
+        return _sfg_moments(q_x, np.sum(spectral(plane, selected), axis=-1))
+
+    first, second = (moments(planes[0], selected)[0] for selected in bands[:2])
+    depletion = sum(
+        abs(moments(planes[1], selected)[0] - before)
+        for selected, before in zip(bands[:2], (first, second), strict=True)
+    )
+    mean, spread, _ = moments(planes[1], bands[2])
+    bound = _sfg_momentum_bound(first, second, spread) + depletion
+    # Under a tenth of a column (measured 9.1e2 rad/m). The face's transmission changes
+    # with the angle's square alone, which moves the mean by an estimated 0.01 rad/m.
+    assert bound < 0.1 * abs(float(q_x[1] - q_x[0]))
+    assert abs(mean - (first + second)) <= bound  # measured 0.8 rad/m
+
+    # A filter passes the sum frequency alone: over 5 mm the inputs, at 17 mrad, would
+    # come within reach of the window's edge.
+    omega = np.asarray(grid.omega)[bands[2]]
+    only = Attenuator(
+        lambda at: ((at >= omega[0]) & (at <= omega[-1])).astype(np.float64)
+    )
+    (start, _), (far, report) = (
+        transport(planes[1], [only, *gap]) for gap in ([], [FreeSpace(5e-3, air)])
+    )
+
+    def centroid(plane: FieldPlane) -> float:
+        density = weights * np.abs(plane.node_spectra()[:, 1]) ** 2
+        return float(np.sum(np.asarray(space.x) @ density) / np.sum(density))
+
+    # Each wave moves by L q / k_z, and a bin's centroid by its mean over |E_y|^2.
+    wavenumber = np.real(air.index(omega)) * omega / C
+    slope = q_x[:, None] / np.sqrt(wavenumber**2 - q_x[:, None] ** 2)
+    density = spectral(planes[1], bands[2])
+    angle = float(np.sum(density * slope) / np.sum(density))
+    # What wraps at the edge is misplaced by the window.
+    misplaced = report.elements[1].diagnostics["edge_share"] * (2 * space.radius_x)
+    moved = centroid(far) - centroid(start)
+    assert moved == pytest.approx(5e-3 * angle, abs=1e-9 + misplaced)
+    # That angle is the refracted one of q1 + q2 at the sum frequency, to the momentum's
+    # own residual (2e-5 of it) and the square of the angular spread (1.4 mrad).
+    total = sum(_SFG_OMEGA)
+    outside = float(np.real(air.index(np.array([total])))[0]) * total / C
+    refracted = math.asin((first + second) / outside)
+    assert angle == pytest.approx(refracted, rel=1e-4)
+
+
+def test_far_field_and_aperture_readings_outside():
+    # The exit plane on a wider line 80 mm away, and the light a slit there passes.
+    plane, exit_report = crystal_exit(_output("line"), Face(AIR, "fresnel"))
+    gap, width = 80e-3, 450e-6
+    screen = LineGrid(1.2e-3, 160)
+    far, account = transport(
+        plane, [FreeSpace(gap, AIR, output=screen, output_method="fresnel")]
+    )
+    slit = Aperture(0.0, model_error=1e-3, shape="slit", extent=width)
+    passed, cut = transport(far, [slit])
+    transmitted = float(np.sum(exit_report.transmitted))
+    # One ledger from the crystal's face to behind the slit: rounding of its sums.
+    assert account.energy_in == pytest.approx(transmitted, rel=1e-12)
+    assert cut.energy_in == pytest.approx(account.energy_out, rel=1e-12)
+    assert passed.energy() == pytest.approx(cut.energy_out, rel=1e-12)
+    for report in (account, cut):
+        assert abs(report.ledger_residual) <= 1e-12 * transmitted
+    # The screen misses the beam beyond 3.5 of its radii: under 1e-10 of the energy.
+    assert abs(account.approximation_error) <= 1e-10 * transmitted
+    # At 800 nm the beam has the radius of a Gaussian after the crystal and the gap.
+    at = int(np.argmin(np.abs(np.asarray(FIELD.omega) - 2 * math.pi * C / 800e-9)))
+    x = np.asarray(screen.x)
+    spacing = float(x[1] - x[0])
+    power = np.abs(far.node_spectra()[:, 1, at]) ** 2
+    radius = 2 * math.sqrt(float(np.sum(x**2 * power) / np.sum(power)))
+    wavenumber = float(FIELD.omega[at]) / C
+    index = float(_ordinary(np.array([FIELD.omega[at]]))[0])
+    rayleigh = wavenumber * (60e-6) ** 2 / 2
+    spread = math.hypot(1.0, (gap + LENGTH / index) / rayleigh)
+    # The closed form is paraxial, to 1 / (k w)^2 = 4.5e-6.
+    assert radius == pytest.approx(60e-6 * spread, rel=5e-6)
+    # The slit passes the light at the nodes inside it.
+    weights = fourier.energy_weights(FIELD.n_omega, FIELD.dt, kind="field")
+    light = np.sum(weights * np.abs(far.node_spectra()) ** 2, axis=(1, 2))
+    # Its edges lie on nodes: the lower one is kept, the upper one not.
+    inside = (x > -width / 2 - spacing / 2) & (x < width / 2 - spacing / 2)
+    assert np.count_nonzero(inside) * spacing == pytest.approx(width, rel=1e-12)
+    share = float(np.sum(light[inside]) / np.sum(light))
+    assert 0.5 < share < 0.9
+    certificate = cut.elements[0].certificate
+    assert certificate is not None and certificate.ratio < 1e-5
+    assert cut.energy_out / cut.energy_in == pytest.approx(share, abs=certificate.ratio)

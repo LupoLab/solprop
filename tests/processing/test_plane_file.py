@@ -208,27 +208,33 @@ def test_an_analytic_record_comes_back(tmp_path):
 AIR = SpatialMedium()
 
 
-def _beam_plane(medium: SpatialMedium = AIR) -> FieldPlane:
-    """A radial pulse in a medium it holds, with its measure."""
+def _beam_plane(
+    medium: SpatialMedium = AIR, space: RadialGrid | FreeGrid | None = None
+) -> FieldPlane:
+    """A pulse in a medium it holds, with its measure; radial by default."""
     grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 200e-15)
     return FieldPlane.from_pulse(
         SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-9), 1e-4),
         grid,
         PlaneGeometry(0.0),
-        space=RadialGrid(6e-4, 32),
+        space=RadialGrid(6e-4, 32) if space is None else space,
         medium=medium,
     )
 
 
+@pytest.mark.parametrize(
+    "space", [RadialGrid(6e-4, 32), LineGrid(6e-4, 64)], ids=["radial", "line"]
+)
 @pytest.mark.parametrize("material", ["constant", "gas"])
-def test_a_plane_is_transported_after_a_file_as_before_it(tmp_path, material):
+def test_a_plane_is_transported_after_a_file_as_before_it(tmp_path, material, space):
     # The file leaves out the medium; the load takes it back and resolves the measure.
     medium = AIR if material == "constant" else SpatialMedium("Air", 1.0)
-    plane = _beam_plane(medium)
+    plane = _beam_plane(medium, space)
     gap = [FreeSpace(0.02, medium)]
     path = tmp_path / "plane.h5"
     save_field_plane(plane, path)
     loaded = load_field_plane(path)
+    assert type(loaded.basis.space) is type(space)
     assert loaded.medium is None and loaded.metric.flux is None
     assert loaded.energy() == plane.energy()
     with pytest.raises(CouplingError, match=r"load_field_plane\(path, medium="):
