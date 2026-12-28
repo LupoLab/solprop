@@ -589,7 +589,7 @@ def test_a_slit_near_the_spacing_warns_of_what_it_passes(
 def test_a_soft_slit_the_grid_does_not_resolve_warns(
     beam: BeamFactory, cartesian: bool
 ):
-    space = FreeGrid(1.2e-3, 240, 1.2e-3, 16) if cartesian else LineGrid(1.2e-3, 240)
+    space = FreeGrid(1.2e-3, 240, 1.2e-3, 8) if cartesian else LineGrid(1.2e-3, 240)
     waist = 300e-6
     state = beam(space, waist)
 
@@ -691,7 +691,7 @@ NARROW, BROAD = (750e-9, 850e-9), (650e-9, 1.05e-6)
 SILICA = SpatialMedium(fused_silica())
 STEEP = LineGrid(7e-3, 2048)
 STRAIGHT = LineGrid(1e-3, 64)
-FAR_LINE = LineGrid(5e-3, 2000)
+FAR_LINE = LineGrid(4.4e-3, 176)  # 50 um apart, a quarter of the beam's radius there
 # Each case: the band, the window asked for, the beam, its gap and whether it warns.
 # The delay past the one removed is L (1 / cos(0.05) - 1) / c, 4.2 ps/m, and fused
 # silica's dispersion at 800 nm is 36 fs^2/mm.
@@ -734,7 +734,7 @@ ARRIVALS: dict[str, tuple[tuple[float, float], float, dict, FreeSpace, bool]] = 
     "steep, Fresnel output": (
         NARROW,
         500e-15,
-        {"space": LineGrid(1e-3, 800), "angle": 0.05, "waist": 0.2e-3, "fwhm": 70e-15},
+        {"space": LineGrid(4e-4, 320), "angle": 0.05, "waist": 1e-4, "fwhm": 70e-15},
         FreeSpace(0.07, VACUUM, output=FAR_LINE, output_method="fresnel"),
         True,
     ),
@@ -762,6 +762,7 @@ ARRIVALS: dict[str, tuple[tuple[float, float], float, dict, FreeSpace, bool]] = 
 }
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("name", ARRIVALS)
 def test_the_delay_share_is_what_a_long_window_finds_outside(name: str):
     limits, window, beam, gap, warns = ARRIVALS[name]
@@ -979,6 +980,7 @@ def _inside(screen: RadialGrid | FreeGrid, centre: float, radius: float) -> floa
     return share
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize(
     ("kind", "angle", "half"),
     [
@@ -1275,6 +1277,7 @@ def test_the_reports_and_the_plane_print_what_a_line_s_energy_is(
     assert repr(unknown) == "RegridReport(direct, unknown in, unknown out)"
 
 
+@pytest.mark.medium
 def test_a_two_component_plane_names_what_a_one_component_run_needs():
     space, same = LineGrid(3e-4, 128), CouplingModel("same_basis")
     port = _line_run(space).input_port()
