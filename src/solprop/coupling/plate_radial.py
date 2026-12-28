@@ -42,8 +42,16 @@ from solprop.constants import C
 from solprop.coupling.plate_wrap import ModeMoves
 from solprop.crystal.plate import PlateSolver, PlateTransfer
 from solprop.exceptions import CouplingError, RadialPlateWarning
+from solprop.grid import RadialGrid
 
-__all__ = ["PlateLosses", "RadialPlate", "converge", "radial_plate", "ring_transfer"]
+__all__ = [
+    "PlateLosses",
+    "RadialPlate",
+    "converge",
+    "radial_plate",
+    "ring_transfer",
+    "rms_radius",
+]
 
 _FEWEST: Final = 8
 """Azimuths of the first estimate."""
@@ -58,6 +66,12 @@ _GRAZING: Final = 0.1
 """Cosine of the angle to the normal below which a wave grazes a face.
 
 There a reflectionless face passes light that a real one mostly reflects.
+"""
+
+_NO_LIGHT: Final = 1e-8
+"""Share of the energy below which a mode counts as dark.
+
+Whatever the mode does to it, the field's relative error stays below 2e-4.
 """
 
 _BLOCK: Final = 2**14
@@ -118,7 +132,7 @@ class PlateLosses:
 
 @dataclass(frozen=True, eq=False)
 class RadialPlate:
-    """A radial plane behind an untilted plate, and what the approximation drops.
+    r"""A radial plane behind an untilted plate, and what the approximation drops.
 
     Attributes
     ----------
@@ -127,18 +141,20 @@ class RadialPlate:
         ``(n_r, 2, n_bin)``, with the whole phase from face to face.
     error : float
         The rms relative field error of the axisymmetric field: the distance from the
-        exact plate's field over the input's, both weighed by the flux.
+        exact plate's field over the input's, both weighed by the flux. For light close
+        to grazing it is not bounded by 2, and can only warn too soon.
     azimuths : int
         Azimuths per ring behind every number here.
     converged : bool
         Whether the error had settled there (:func:`converge`).
     walk_off : numpy.ndarray
-        Each mode's walk-off in units of the beam's radius, slow mode first, shape
-        (2,): its displacement on the axis times the rms wavenumber of the light along
-        one transverse direction. For a Gaussian beam at its waist that is the walk-off
-        over the :math:`1/e^2` radius, and where the walk-off alone makes the error of
-        light in that mode, it is the error. On a biaxial crystal's optic axis the modes
-        have no displacement of their own, and it gives only the size of their cone.
+        Each mode's walk-off over the beam's rms radius, slow mode first, shape (2,):
+        its displacement on the axis, rms over the light in it. Zero for a mode that
+        holds less than 1e-8 of the energy. It is not the error, which depends on the
+        light's angles alone: where a small walk-off makes the error of light in that
+        mode, the error is :math:`1/\sqrt2` of it for a Gaussian beam at its waist, and
+        more of it behind the waist. On a biaxial crystal's optic axis the modes have no
+        displacement of their own, and it gives only the size of their cone.
     losses : PlateLosses
         The energy that does not leave.
     grazing : float
@@ -148,7 +164,10 @@ class RadialPlate:
     moves : solprop.coupling.plate_wrap.ModeMoves
         Every azimuth's record, ring by ring, for the count of the light that leaves the
         time window (:func:`solprop.coupling.plate_wrap.late_share`). The shifts are
-        zero: a radial plane holds none.
+        zero: a radial plane holds none. The field is that behind reflectionless faces:
+        it has the bulk's absorption, and not the Fresnel transmission of the entrance
+        nor of the exit. A share can be wrong by up to the difference of the two
+        modes' transmittances.
     """
 
     field: Complex[np.ndarray, "n_r 2 n_bin"]
@@ -455,8 +474,10 @@ class _Rings:
         # A dark wave's field on the plate's axes is zero.
         return slow * (outside | inside[..., 0]) + fast * (outside | inside[..., 1])
 
-    def plate(self, azimuths: int, error: float, converged: bool) -> RadialPlate:
-        """Return the result at the last estimate."""
+    def plate(
+        self, azimuths: int, error: float, converged: bool, radius: float
+    ) -> RadialPlate:
+        """Return the result at the last estimate, and give the records up to it."""
         assert self.means is not None
         out = (self.matrix @ self.optics[..., None])[..., 0]
         field = np.zeros((self.k_r.size, 2, self.n_bin), complex)
@@ -475,24 +496,30 @@ class _Rings:
             error=error,
             azimuths=azimuths,
             converged=converged,
-            walk_off=self._walk_off(),
+            walk_off=self._walk_off() / radius if self.total else np.zeros(2),
             losses=PlateLosses(faces, absorbed, reflected, masked, evanescent),
             grazing=grazing,
             moves=_mode_moves(self.records, azimuths),
         )
 
     def _walk_off(self) -> Float[np.ndarray, "2"]:
-        """Return each mode's displacement on the axis over the beam's radius."""
-        if not self.lit.size:
-            return np.zeros(2)
+        """Return each mode's displacement on the axis, m, rms over its light."""
         axis = np.zeros(self.lit.size)
         waves = self.solver.solve(
             self.omega, np.arange(self.lit.size), axis, axis, moves=True
         )
         assert waves.shift is not None
-        square = np.sum(waves.shift**2, axis=-1)
-        along = 0.5 * self.k_r[:, None] ** 2
-        return np.array([math.sqrt(self._weigh(along * one)) for one in square.T])
+        moved = np.zeros(2)
+        for mode, square in enumerate(np.sum(waves.shift**2, axis=-1).T):
+            angle = waves.direction + mode * np.pi / 2
+            along = (
+                np.cos(angle) * self.unit[..., 0] + np.sin(angle) * self.unit[..., 1]
+            )
+            light = np.abs(along) ** 2
+            share = self._weigh(light)
+            if share > _NO_LIGHT:
+                moved[mode] = math.sqrt(self._weigh(light * square) / share)
+        return moved
 
 
 def _absorbed(waves: PlateTransfer, incident: np.ndarray) -> np.ndarray:
@@ -510,20 +537,89 @@ def _absorbed(waves: PlateTransfer, incident: np.ndarray) -> np.ndarray:
 
 
 def _mode_moves(records: list[_Records], azimuths: int) -> ModeMoves:
-    """Return every azimuth as its own record, with its part of the ring's energy."""
-    field, direction, retardance, delay = (
-        np.concatenate(sets, axis=1) for sets in zip(*records, strict=True)
-    )
+    """Return every azimuth as its own record, with its part of the ring's energy.
+
+    Empties `records`, and frees each set as it is copied: they are the most of the
+    plate's memory.
+    """
+    sets = [list(one) for one in records]
+    records.clear()
+
+    def joined(which: int) -> np.ndarray:
+        """Return one quantity of every set, a row for each ring and azimuth."""
+        n_r, _, *rest = sets[0][which].shape
+        whole = np.empty((n_r, azimuths, *rest), sets[0][which].dtype)
+        first = 0
+        for one in sets:
+            count = one[which].shape[1]
+            whole[:, first : first + count] = one[which]
+            one[which] = np.empty(0)
+            first += count
+        return whole.reshape(n_r * azimuths, *rest)
+
+    field, direction, retardance, delay = map(joined, range(4))
     field /= math.sqrt(azimuths)
-    n_bin = field.shape[-1]
-    rows = field.shape[0] * azimuths
     return ModeMoves(
-        field=field.reshape(rows, 2, n_bin),
-        direction=direction.reshape(rows, n_bin),
-        retardance=retardance.reshape(rows, n_bin),
-        delay=delay.reshape(rows, n_bin),
-        shift=np.broadcast_to(np.float32(0.0), (rows, 2, n_bin)),
+        field=field,
+        direction=direction,
+        retardance=retardance,
+        delay=delay,
+        shift=np.broadcast_to(np.float32(0.0), field.shape),
     )
+
+
+def rms_radius(
+    space: RadialGrid,
+    spectrum: Complex[np.ndarray, "n_r n_pol n_bin"],
+    weights: Float[np.ndarray, " n_bin"],
+) -> float:
+    r"""Return the beam's rms radius, the root of the mean of :math:`r^2`.
+
+    The mean is over the nodes and the bins, weighed by
+    :math:`n(\omega)|\mathbf E_\perp|^2` (SEP 62 section 5.5). For a Gaussian beam it is
+    :math:`w/\sqrt2`, with :math:`w` the :math:`1/e^2` radius where the plane is, not at
+    the waist. One inverse transform of the plane.
+
+    Parameters
+    ----------
+    space : solprop.grid.RadialGrid
+        The radial grid of the plane.
+    spectrum : numpy.ndarray
+        The transverse spectrum in either convention and any unit, shape
+        ``(n_r, n_pol, n_bin)``.
+    weights : numpy.ndarray
+        Weight of each bin's squared field, not negative, shape ``(n_bin,)``:
+        :func:`solprop.fourier.energy_weights` times the medium's real index.
+
+    Returns
+    -------
+    float
+        The radius, m; 0 for a plane without light.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.plate_radial import rms_radius
+    >>> from solprop.grid import RadialGrid
+    >>> space = RadialGrid(500e-6, 64)
+    >>> beam = np.exp(-((space.k_r * 60e-6 / 2) ** 2))[:, None, None] + 0j
+    >>> f"{rms_radius(space, beam, np.ones(1)):.4g}"
+    '4.243e-05'
+    """
+    lit = np.flatnonzero(np.any(spectrum, axis=(0, 1)))
+
+    def some(chosen: slice) -> np.ndarray:
+        """Return the content of some bins at each node."""
+        bins = lit[chosen]
+        samples = space.hankel.inverse(np.moveaxis(spectrum[:, :, bins], 0, -1))
+        return np.sum(weights[bins] @ np.abs(samples) ** 2, axis=0)
+
+    size = spectrum[:, :, :1].nbytes * lit.size
+    content = space.radial_weights * sum(parallel_rows(lit.size, size, some))
+    total = float(np.sum(content))
+    if total == 0.0:
+        return 0.0
+    return math.sqrt(float(np.sum(content * np.square(space.r))) / total)
 
 
 def radial_plate(
@@ -533,6 +629,7 @@ def radial_plate(
     optics: Complex[np.ndarray, "n_r 2 n_bin"],
     energy: Float[np.ndarray, "n_r n_bin"],
     *,
+    radius: float,
     warning_level: float,
 ) -> RadialPlate:
     """Take a radial plane through an untilted plate, one matrix a ring.
@@ -554,7 +651,11 @@ def radial_plate(
     energy : numpy.ndarray
         The energy each ring and bin carries, J: its axial flux, the axial field's
         included (:func:`solprop.coupling.flux.column_flux`), times the quadrature's
-        weights; shape ``(n_r, n_bin)``, zero where `optics` is.
+        weights; shape ``(n_r, n_bin)``, not negative, zero where `optics` is. A bin
+        without energy on any ring leaves the plate dark, whatever `optics` holds there.
+    radius : float
+        The beam's rms radius at the plate, m, positive where there is light
+        (:func:`rms_radius`). It only scales the walk-off that is reported.
     warning_level : float
         The error above which the plate warns.
 
@@ -566,8 +667,9 @@ def radial_plate(
     Raises
     ------
     CouplingError
-        If the plate is tilted, `omega` does not ascend, or `optics` or `energy` is not
-        finite.
+        If the plate is tilted, `omega` does not ascend, `optics` or `energy` is not
+        finite, `energy` is negative or is not zero where `optics` is, or `radius` is
+        not positive and finite where there is light.
     CrystalError
         As :meth:`solprop.crystal.plate.PlateSolver.solve`.
 
@@ -597,7 +699,7 @@ def radial_plate(
     >>> omega = np.array([2 * np.pi * C / 800e-9])
     >>> light = np.array([[[1.0], [0.0]]]) + 0j
     >>> result = radial_plate(plate, 0.1 * omega / C, omega, light, np.ones((1, 1)),
-    ...     warning_level=0.05)
+    ...     radius=50e-6, warning_level=0.05)
     >>> result.azimuths, f"{result.error:.4f}", abs(result.losses.total) < 1e-12
     (16, '0.0048', True)
     """
@@ -613,16 +715,26 @@ def radial_plate(
     if not (np.all(np.isfinite(optics)) and np.all(np.isfinite(energy))):
         msg = "a radial plane's field and energy must be finite to pass a plate"
         raise CouplingError(msg)
+    if np.any(energy < 0.0) or np.any(energy[~np.any(optics, axis=1)]):
+        msg = (
+            "a radial plane's energy must be not negative on every ring and bin, and "
+            "zero where its field is zero"
+        )
+        raise CouplingError(msg)
+    if np.any(energy) and not (radius > 0.0 and math.isfinite(radius)):
+        msg = f"the beam's rms radius must be positive and finite, got {radius!r} m"
+        raise CouplingError(msg)
     rings = _Rings(solver, k_r, omega, optics, energy)
     azimuths, error, converged = converge(rings.estimate, warning_level)
-    result = rings.plate(azimuths, error, converged)
+    result = rings.plate(azimuths, error, converged, radius)
     if error > warning_level or not converged:
         unsettled = f", not converged at {azimuths} azimuths" if not converged else ""
         msg = (
             "this plate does not keep a radial plane's field axisymmetric: "
             f"the field kept has an rms relative field error of {error:.3e}{unsettled} "
-            f"(warning level {warning_level:g}; walk-off over the beam's radius "
-            f"{np.max(result.walk_off):.3e}). For the exact plate use a Cartesian plane"
+            f"(warning level {warning_level:g}; walk-off over the beam's rms "
+            f"radius {np.max(result.walk_off):.3e}). For the exact plate use a "
+            "Cartesian plane"
         )
         warnings.warn(RadialPlateWarning(msg), skip_file_prefixes=PACKAGE_FILES)
     return result

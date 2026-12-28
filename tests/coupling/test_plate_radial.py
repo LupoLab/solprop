@@ -13,6 +13,7 @@ paper) and serve only as plausible dispersion, as does BK7's. MgF2 is optmat's.
 
 import dataclasses
 import math
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -26,6 +27,7 @@ from solprop.coupling.plate_radial import (
     converge,
     radial_plate,
     ring_transfer,
+    rms_radius,
 )
 from solprop.coupling.plate_wrap import late_share
 from solprop.crystal import CrystalOrientation
@@ -43,6 +45,9 @@ AIR = SpatialMedium(material=1.0 + 0j)
 DENSE = SpatialMedium(material=1.8 + 0j)
 LEVEL = 1e-3
 """The error above which the plate warns in these tests."""
+
+RADIUS = 1e-4
+"""The beam's rms radius, m, where a test does not look at the walk-off."""
 
 ROUNDING = 1e-12
 """Tolerance for sums of a few thousand terms of order one, or a phase of 1e4 rad."""
@@ -147,7 +152,13 @@ def _one_ring(solver, sine, jones=(1.0, 0.0), *, index=1.0, level=LEVEL) -> Radi
     omega = np.array([OMEGA])
     k_r = np.array([sine * K0])
     return radial_plate(
-        solver, k_r, omega, optics, np.ones((1, 1)), warning_level=level
+        solver,
+        k_r,
+        omega,
+        optics,
+        np.ones((1, 1)),
+        radius=RADIUS,
+        warning_level=level,
     )
 
 
@@ -310,7 +321,9 @@ def test_the_plate_is_its_rings():
     optics[:, :, 4] = 0.0
     energy = _energy(k_r, omega, optics)
     with pytest.warns(RadialPlateWarning):
-        result = radial_plate(solver, k_r, omega, optics, energy, warning_level=LEVEL)
+        result = radial_plate(
+            solver, k_r, omega, optics, energy, radius=RADIUS, warning_level=LEVEL
+        )
     ring = _azimuths(solver, k_r, omega, result.azimuths)
     matrix = ring_transfer(ring.jones, ring.forward, ring.middle)
     field = np.einsum("rwij,rjw->riw", matrix, optics)
@@ -346,7 +359,9 @@ def test_the_error_is_the_cartesian_one(name, thickness, axis, recwarn):
     k_r = np.asarray(rings.k_r)
     optics = _pulse(omega, waist, k_r)
     energy = _energy(k_r, omega, optics, rings.spectral_weights[:, None])
-    result = radial_plate(solver, k_r, omega, optics, energy, warning_level=LEVEL)
+    result = radial_plate(
+        solver, k_r, omega, optics, energy, radius=RADIUS, warning_level=LEVEL
+    )
     warned = [w for w in recwarn if w.category is RadialPlateWarning]
     recwarn.clear()
     assert bool(warned) == (axis == OBLIQUE)
@@ -373,19 +388,38 @@ def test_the_error_is_the_cartesian_one(name, thickness, axis, recwarn):
     assert result.error == pytest.approx(math.sqrt(apart), rel=0.1, abs=2e-7)
 
 
-def test_a_beam_smaller_than_its_walk_off_is_warned_of():
-    # 20 um through 3 mm, which part the modes by 16 radii: 8 azimuths read 0.85.
+def _narrow_beam(half_width: float) -> RadialPlate:
+    """A 20 um beam through 3 mm of calcite, which part its modes by 23 rms radii."""
     waist, omega = 20e-6, _band(n_bin=3)
-    rings = RadialGrid(5 * waist, 48)
+    rings = RadialGrid(half_width * waist, round(9.6 * half_width))
     k_r = np.asarray(rings.k_r)
     optics = _pulse(omega, waist, k_r)
     energy = _energy(k_r, omega, optics, rings.spectral_weights[:, None])
     solver = _plate("calcite", 3e-3, OBLIQUE)
-    with pytest.warns(RadialPlateWarning, match="use a Cartesian plane") as caught:
-        result = radial_plate(solver, k_r, omega, optics, energy, warning_level=LEVEL)
-    assert "not converged" not in str(caught[0].message)
-    assert result.azimuths == 64
-    # As the estimate is at 256 azimuths; the rule asks for 10 %.
+    radius = rms_radius(rings, optics, np.ones(3))
+    with pytest.warns(RadialPlateWarning, match="use a Cartesian plane"):
+        return radial_plate(
+            solver, k_r, omega, optics, energy, radius=radius, warning_level=LEVEL
+        )
+
+
+def test_a_beam_smaller_than_its_walk_off_is_warned_of(monkeypatch):
+    # The estimate settles too early here, 13 % low, and warns all the same.
+    result = _narrow_beam(10.0)
+    assert (result.azimuths, result.converged) == (16, True)
+    assert result.error == pytest.approx(1.151, rel=1e-3)  # given to four digits
+    # All 128 azimuths, whatever the estimate does on the way.
+    monkeypatch.setattr("solprop.coupling.plate_radial._SETTLED", 0.0)
+    result = _narrow_beam(10.0)
+    assert (result.azimuths, result.converged) == (128, False)
+    assert result.error == pytest.approx(1.319, rel=1e-3)
+
+
+def test_a_window_smaller_than_the_walk_off_is_warned_of():
+    # A window of 0.1 mm, where the walk-off is 0.33 mm: the rings lie further apart
+    # than the walk-off's phase allows, and the error is that of these rings alone.
+    result = _narrow_beam(5.0)
+    assert (result.azimuths, result.converged) == (64, True)
     assert result.error == pytest.approx(1.334, rel=1e-3)
 
 
@@ -398,22 +432,79 @@ def test_an_unsettled_estimate_says_so(monkeypatch):
     assert (result.azimuths, result.converged) == (16, False)
 
 
-def test_the_walk_off_is_over_the_beams_radius():
-    waist, omega, thickness = 1e-3, _band(), 0.2e-3
-    rings = RadialGrid(5 * waist, 96)
+def _spread_beam(rings: RadialGrid, waist: float, lengths: float) -> np.ndarray:
+    """A Gaussian beam along x that many Rayleigh lengths behind its waist, one bin."""
     k_r = np.asarray(rings.k_r)
-    optics = _pulse(omega, waist, k_r)
+    turn = 0.25j * (k_r * waist) ** 2 * lengths  # kappa^2 z / 2 k0
+    return _pulse(np.array([OMEGA]), waist, k_r) * np.exp(-turn)[:, None, None]
+
+
+@pytest.mark.parametrize(("lengths", "expected"), [(0.0, 42.43e-6), (3.0, 134.16e-6)])
+def test_the_rms_radius_is_the_beams(lengths, expected):
+    # w / sqrt(2), with w = 60 um sqrt(1 + (z / z_R)^2).
+    rings = RadialGrid(1.2e-3, 128)
+    beam = _spread_beam(rings, 60e-6, lengths)
+    radius = rms_radius(rings, beam, np.ones(1))
+    assert radius == pytest.approx(expected, rel=1e-4)  # given to four digits
+    closed = 60e-6 * math.sqrt((1 + lengths**2) / 2)
+    assert radius == pytest.approx(closed, rel=1e-9)  # the grid's quadrature
+
+
+def test_the_rms_radius_weighs_bins_and_components():
+    rings = RadialGrid(1.2e-3, 128)
+    k_r = np.asarray(rings.k_r)
+    waists = np.array([60e-6, 90e-6])
+    # Fields exp(-r^2 / w^2) of unit peak: the energy goes as w^2.
+    fields = 0.5 * waists**2 * np.exp(-((k_r[:, None] * waists / 2) ** 2)) + 0j
+    weights = np.array([2.0, 0.5])
+    shares = weights * waists**2
+    expected = math.sqrt(np.sum(shares * waists**2 / 2) / np.sum(shares))
+    in_bins = fields[:, None, :]
+    assert rms_radius(rings, in_bins, weights) == pytest.approx(expected, rel=1e-9)
+    # The same two beams as the components of one bin, and in no unit.
+    components = 1e-9 * (fields * np.sqrt(weights))[:, :, None]
+    one = rms_radius(rings, components, np.ones(1))
+    assert one == pytest.approx(expected, rel=1e-9)
+    assert rms_radius(rings, 0.0 * in_bins, weights) == 0.0
+
+
+@pytest.mark.parametrize("lengths", [0.0, 3.0])
+def test_the_walk_off_is_over_the_beams_rms_radius(lengths):
+    waist, thickness, omega = 60e-6, 0.2e-3, np.array([OMEGA])
+    rings = RadialGrid(1.2e-3, 128)
+    k_r = np.asarray(rings.k_r)
+    optics = _spread_beam(rings, waist, lengths)
     energy = _energy(k_r, omega, optics, rings.spectral_weights[:, None])
     solver = _plate("quartz", thickness, OBLIQUE)
-    with pytest.warns(RadialPlateWarning):
-        result = radial_plate(solver, k_r, omega, optics, energy, warning_level=LEVEL)
+    radius = rms_radius(rings, optics, np.ones(1))
+    with pytest.warns(RadialPlateWarning, match="walk-off over the beam's rms radius"):
+        result = radial_plate(
+            solver, k_r, omega, optics, energy, radius=radius, warning_level=LEVEL
+        )
     n_o, n_e = (float(np.real(m.index(OMEGA))) for m in (QUARTZ_O, QUARTZ_E))
-    # The extraordinary wave, the slow one here, moves by d tan(rho); its field error
-    # is that over the 1/e^2 radius. 1e-3: the dispersion over the band.
+    # The extraordinary wave, the slow one here, moves by d tan(rho).
     slope = abs(math.tan(uniaxial_walk_off(math.pi / 4, n_o, n_e)[1]))
-    assert result.walk_off[0] == pytest.approx(thickness * slope / waist, rel=1e-3)
-    assert result.walk_off[1] == pytest.approx(0.0, abs=ROUNDING)
-    assert result.error == pytest.approx(result.walk_off[0], rel=1e-2)
+    spread = waist * math.sqrt((1 + lengths**2) / 2)
+    assert result.walk_off[0] == pytest.approx(thickness * slope / spread, rel=1e-8)
+    assert result.walk_off[1] == 0.0
+    # The error is the walk-off over the waist's 1/e^2 radius, wherever the waist is:
+    # to the astigmatism, a hundredth of it.
+    assert result.error == pytest.approx(thickness * slope / waist, rel=1e-2)
+
+
+@pytest.mark.parametrize(
+    ("jones", "expected"),
+    [((1.0, 0.0), 1.0), ((0.0, 1.0), 0.0), ((1e-5, 1.0), 0.0), ((1e-3, 1.0), 1.0)],
+)
+def test_only_a_mode_with_light_walks_off(jones, expected):
+    # Calcite's extraordinary wave, the fast one, takes the light along x. A mode with
+    # 1e-10 of the energy moves nothing that shows.
+    solver = _plate("calcite", 0.2e-3, OBLIQUE)
+    result = _one_ring(solver, 1e-4, jones, level=10.0)
+    shift = float(np.hypot(*solver.centre(OMEGA).shift[1]))
+    assert shift > 1e-5
+    walk_off = [0.0, expected * shift / RADIUS]
+    np.testing.assert_allclose(result.walk_off, walk_off, atol=1e-9)
 
 
 # ------------------------------------------------------------ closed forms (V8, V23)
@@ -436,7 +527,9 @@ def test_an_untilted_glass_plate_is_free_space_and_its_excess():
     optics = np.concatenate([one, np.zeros_like(one)], axis=1)
     energy = _energy(k_r, omega, optics, space.spectral_weights[:, None])
     solver = _plate(SpatialMedium(material=BK7), thickness)
-    result = radial_plate(solver, k_r, omega, optics, energy, warning_level=LEVEL)
+    result = radial_plate(
+        solver, k_r, omega, optics, energy, radius=RADIUS, warning_level=LEVEL
+    )
     assert result.error < 1e-10  # the phase's rounding, 2.4e4 rad
     assert result.losses.total == pytest.approx(0.0, abs=ROUNDING * np.sum(energy))
 
@@ -467,7 +560,7 @@ def test_the_centre_is_exact():
     optics[0, 0] = 1.0
     energy = np.ones((1, 3))
     result = radial_plate(
-        turned, np.zeros(1), omega, optics, energy, warning_level=LEVEL
+        turned, np.zeros(1), omega, optics, energy, radius=RADIUS, warning_level=LEVEL
     )
     phases = [
         omega / C * thickness * np.real(m.index(omega)) for m in (QUARTZ_E, QUARTZ_O)
@@ -497,7 +590,47 @@ def test_bins_out_of_order_are_refused():
     optics = np.ones((1, 2, 3), complex)
     with pytest.raises(CouplingError, match="ascending"):
         radial_plate(
-            _glass(1.5), np.zeros(1), omega, optics, np.ones((1, 3)), warning_level=1e-3
+            _glass(1.5),
+            np.zeros(1),
+            omega,
+            optics,
+            np.ones((1, 3)),
+            radius=RADIUS,
+            warning_level=1e-3,
+        )
+
+
+@pytest.mark.parametrize("radius", [0.0, -1e-6, math.nan, math.inf])
+def test_a_beam_without_a_radius_is_refused(radius):
+    optics, energy = np.ones((1, 2, 1), complex), np.ones((1, 1))
+    with pytest.raises(CouplingError, match="rms radius"):
+        radial_plate(
+            _glass(1.5),
+            np.zeros(1),
+            np.array([OMEGA]),
+            optics,
+            energy,
+            radius=radius,
+            warning_level=LEVEL,
+        )
+
+
+@pytest.mark.parametrize("wrong", ["negative", "without a field"])
+def test_an_energy_that_is_none_is_refused(wrong):
+    optics, energy = np.ones((2, 2, 3), complex), np.ones((2, 3))
+    if wrong == "negative":
+        energy[1, 2] = -1e-3
+    else:
+        optics[1, :, 2] = 0.0
+    with pytest.raises(CouplingError, match=r"not negative.* zero where"):
+        radial_plate(
+            _glass(1.5),
+            np.zeros(2),
+            _band(n_bin=3),
+            optics,
+            energy,
+            radius=RADIUS,
+            warning_level=LEVEL,
         )
 
 
@@ -539,7 +672,9 @@ def test_every_lost_wave_is_in_the_losses(face):
     energy = _energy(k_r, omega, optics, index=1.8)
     energy[-1] = 0.3  # light a caller weighs on a ring that no wave carries
     with pytest.warns(RadialPlateWarning):
-        result = radial_plate(solver, k_r, omega, optics, energy, warning_level=LEVEL)
+        result = radial_plate(
+            solver, k_r, omega, optics, energy, radius=RADIUS, warning_level=LEVEL
+        )
     losses, total = result.losses, float(np.sum(energy))
     assert math.isfinite(result.error)
     kept = _kept(optics, energy, result)
@@ -565,6 +700,17 @@ def test_every_lost_wave_is_in_the_losses(face):
         assert losses.faces == pytest.approx(0.0, abs=ROUNDING * total)
     else:
         assert losses.faces > 0.01 * total
+
+
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+def test_a_ring_on_the_inner_cutoff_is_totally_reflected(face):
+    # Glass of 1.5 in 1.8 at k_r = 1.5 k0, where the wave inside runs along the face.
+    result = _one_ring(_glass(1.5, 1e-4, outside=DENSE, face=face), 1.5)
+    assert not np.any(result.field)
+    assert result.losses.totally_reflected == pytest.approx(1.0, abs=ROUNDING)
+    assert result.losses.total == pytest.approx(1.0, abs=ROUNDING)
+    assert result.error == pytest.approx(0.0, abs=ROUNDING)
+    assert late_share(result.moves, 0.0, 1e-12) == 0.0
 
 
 @pytest.mark.parametrize(
@@ -607,6 +753,7 @@ def test_an_empty_plane_stays_empty(n_bin):
         _band(n_bin=n_bin),
         optics,
         np.zeros((3, n_bin)),
+        radius=RADIUS,
         warning_level=1e-3,
     )
     assert not np.any(result.field)
@@ -622,7 +769,12 @@ def test_light_that_is_not_finite_is_refused(dark):
     light[dark][..., 1] = math.nan
     with pytest.raises(CouplingError, match="finite"):
         radial_plate(
-            _glass(1.5), np.zeros(1), _band(n_bin=3), **light, warning_level=LEVEL
+            _glass(1.5),
+            np.zeros(1),
+            _band(n_bin=3),
+            **light,
+            radius=RADIUS,
+            warning_level=LEVEL,
         )
 
 
@@ -644,7 +796,9 @@ def _in_time(solver, arrival=0.0, *, window=600e-15, keep=slice(None)):
     optics = kept
     energy = _energy(k_r, omega, optics)
     # A level that no estimate meets keeps this about time.
-    result = radial_plate(solver, k_r, omega, optics, energy, warning_level=10.0)
+    result = radial_plate(
+        solver, k_r, omega, optics, energy, radius=RADIUS, warning_level=10.0
+    )
     return result, float(np.sum(energy))
 
 
@@ -686,14 +840,20 @@ def test_dark_bins_put_no_light_outside_the_window():
     assert late_share(result.moves, delay, window) < 1e-6
 
 
-def test_a_ring_dark_in_a_part_of_the_band_has_can_be_counted():
+def test_a_ring_dark_in_a_part_of_the_band_can_be_counted():
     # Evanescent below mid-band, and a ring that is evanescent throughout.
     omega = _band(half=0.1, n_bin=21)
     k_r = K0 * np.array([1.001, 1.2])
     optics = np.ones((2, 2, 21), complex)
     energy = _energy(k_r, omega, optics)
     result = radial_plate(
-        _glass(1.5, 1e-5), k_r, omega, optics, energy, warning_level=LEVEL
+        _glass(1.5, 1e-5),
+        k_r,
+        omega,
+        optics,
+        energy,
+        radius=RADIUS,
+        warning_level=LEVEL,
     )
     moves = result.moves
     lit = np.any(moves.field != 0.0, axis=1)
@@ -714,13 +874,44 @@ def test_an_index_is_asked_for_only_where_there_is_light():
     optics[:, :, beyond] = 0.0
     energy = _energy(np.array([1e3]), omega, optics)
     result = radial_plate(
-        _plate(medium), np.array([1e3]), omega, optics, energy, warning_level=LEVEL
+        _plate(medium),
+        np.array([1e3]),
+        omega,
+        optics,
+        energy,
+        radius=RADIUS,
+        warning_level=LEVEL,
     )
     assert not np.any(result.field[:, :, beyond])
     assert np.all(result.field[:, 0, ~beyond] != 0.0)
 
 
 # --------------------------------------------------------------------------- blocks
+
+
+def test_the_records_are_not_held_twice(monkeypatch):
+    # 128 azimuths in sets of 8, 8, 16, 32 and 64, each freed as it is copied.
+    monkeypatch.setattr("solprop.coupling.plate_radial._SETTLED", 0.0)
+    omega = _band(n_bin=400)
+    k_r = K0 * np.linspace(1e-3, 2e-2, 40)
+    optics = _pulse(omega, 40e-6, k_r)
+    optics[:, :, 1:] = 0.0  # one bin to solve, and records of 400
+    energy = _energy(k_r, omega, optics)
+    solver = _plate("MgF2", 1e-3, _in_face(0.4))
+    tracemalloc.start()
+    try:
+        with pytest.warns(RadialPlateWarning, match="not converged"):
+            result = radial_plate(
+                solver, k_r, omega, optics, energy, radius=RADIUS, warning_level=LEVEL
+            )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    moves = result.moves
+    records = (moves.field, moves.direction, moves.retardance, moves.delay)
+    # The field, half of the records, is there twice for a moment; two copies of all
+    # make 2.0.
+    assert peak < 1.7 * sum(one.nbytes for one in records)
 
 
 def test_blocks_and_threads_change_nothing(monkeypatch):
@@ -732,7 +923,9 @@ def test_blocks_and_threads_change_nothing(monkeypatch):
     solver = _plate("MgF2", 1e-3, _in_face(0.4), face="fresnel")
 
     def through() -> RadialPlate:
-        return radial_plate(solver, k_r, omega, optics, energy, warning_level=0.1)
+        return radial_plate(
+            solver, k_r, omega, optics, energy, radius=RADIUS, warning_level=0.1
+        )
 
     whole = through()
     # Blocks smaller than a ring's azimuths and bins, so that both axes are cut.
