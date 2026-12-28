@@ -805,16 +805,27 @@ what its amplitude does (SEP 62 §4.3 and §4.4).
 - `"reflectionless"` refracts each wave and keeps its flux, as an ideal coating would. It
   reflects only what is beyond the critical angle.
 
-Steep light makes the default wrong, and not only by a little: from glass ($n=1.5$) into
-air, p-polarised light at 20° in the glass comes out with 1.05 times the energy it had, and
-at 30° with 1.26 times. The report estimates the error as `oblique_departure`, a share of the
+What a p-polarised beam of 30 µm waist keeps of its energy from glass ($n=1.5$) into air, by
+its angle in the glass:
+
+| `model` | 0° | 5° | 20° | 33.7° | use it for |
+|---|---|---|---|---|---|
+| `"normal"` | 0.960 | 0.965 | 1.051 | 1.440 | light close to the axis, and any radial plane |
+| `"fresnel"` | 0.960 | 0.961 | 0.976 | 1.000 | a bare surface, at any angle |
+| `"reflectionless"` | 1.000 | 1.000 | 1.000 | 1.000 | a surface with a good antireflection coating |
+
+33.7° is Brewster's angle. Steep light makes the default wrong, to the point of giving out
+more energy than came in. For a bare surface `"fresnel"` is never the worse choice on a line or
+Cartesian plane; the default is there because a radial plane needs it, and because earlier
+results stay as they were. The report estimates the error as `oblique_departure`, a share of the
 input: how far the energy of each plane wave's s and p part departs from $1-R$, added in
 magnitude, since in a round beam the two cancel in the energy but not in the field. Where
 the warning begins, the estimate is within about 25 % of the true error between glass and
 air, and within about a factor of 2 at a high contrast of index. Above 1 % an
 {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` names `model="fresnel"`. For a p beam
-from glass into air that begins near 7° in the glass. The default also warns where all the
-light is evanescent in the first medium and energy comes out of none.
+from glass into air that begins near 7° in the glass. The default gives energy to light that is
+evanescent in the first medium too, and where most of the estimate comes from such light the
+warning says so and names how to remove it.
 
 The two oblique models need a Cartesian or line plane: a radial one cannot hold the
 difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
@@ -836,30 +847,34 @@ glass does at the ends of its range; it is refused where
 $x/|\cos^2\theta|$, with $x=|\operatorname{Im}n|/\operatorname{Re}n$, averaged over the incident
 energy exceeds $10^{-4}$. One wave counts at most $8\sqrt{x}$, about what absorption changes at
 the critical angle, and at most 1. Totally reflected light counts, so a metal is refused at
-any angle. The output plane is in the second medium, so applying the same factor twice -- in
+any angle. This average is an estimate of what the neglected absorption would change, not a
+bound. For most light it is far too high. It can be too low by a factor of about 4, for steep
+p-polarised light that is totally reflected, and by up to 20 at the critical angle between
+nearly equal media. An admitted plane can therefore be wrong by a few $10^{-4}$ of its energy.
+For a beam centred on the critical angle the grid can also decide: near the limit, a line of
+one width is admitted and one slightly wider is not. The output plane is in the second medium, so applying the same factor twice -- in
 an element and again in a launch -- is refused.
 
 ```python
 import math
 
-import numpy as np
-
-from solprop.coupling import PlanarInterface
-from solprop.coupling.elements import SpatialState
+from solprop.coupling import FieldPlane, PlanarInterface, PlaneGeometry, transport
 from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 
 glass, air = SpatialMedium(1.5), SpatialMedium()
-grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
-line = LineGrid(60e-6, 512)
-# A p-polarised beam at Brewster's angle in the glass, 33.7 degrees.
-k = 1.5 * 2 * math.pi / 800e-9
-beam = np.exp(-(((line.k_x + k * math.sin(math.atan(1 / 1.5))) / (0.01 * k)) ** 2))
-spectrum = np.zeros((line.n_columns, 1, grid.n_omega), complex)
-spectrum[:, 0, np.argmin(np.abs(grid.omega - grid.omega0))] = beam
-state = SpatialState(grid, line, spectrum, glass)
-report = PlanarInterface(glass, air, model="fresnel").apply(state).report
-print(f"reflected: {report.specified_loss / report.energy_in:.1e}")
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 600e-15)
+pulse = GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=1e-3)
+beam = SpatialPulse(
+    pulse, 30e-6, tilt=(math.radians(20), 0.0)
+)  # the angle in the glass
+plane = FieldPlane.from_pulse(
+    beam, grid, PlaneGeometry(0.0), space=LineGrid(120e-6, 1200), medium=glass
+)
+for model in ("normal", "fresnel", "reflectionless"):  # the first one warns
+    outside, _ = transport(plane, [PlanarInterface(glass, air, model=model)])
+    print(f"{model}: {outside.energy() / plane.energy():.3f}")
 ```
 
 **Spectral optics.** {py:class}`~solprop.coupling.elements.SpectralTransfer` adapts
@@ -920,6 +935,7 @@ for:
 
 | warning | what has happened | what to do |
 |---|---|---|
+| {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
 | {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. |
 | {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
 

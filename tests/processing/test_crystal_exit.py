@@ -932,8 +932,8 @@ def test_a_beam_through_a_crystal_and_a_gap_arrives_where_and_when_it_should():
 
 
 def test_a_beam_leaves_through_a_window_and_a_gap():
-    # Out of the crystal into a plate of index 1.5 against it, through that plate, out of
-    # it by its far face and on through a gap: each step at Snell's angle for one q.
+    # Out of the crystal into a plate of index 1.5 against it, through it, and out of
+    # its far face and on through a gap: each step at Snell's angle for one q.
     tilt, plate, gap = 0.03, 0.5e-3, 1e-3
     glass = SpatialMedium(material=1.5 + 0j)
     beam = CrystalLaunch.ordinary(SpatialPulse(PULSE, 60e-6, tilt=(tilt, 0.0)))
