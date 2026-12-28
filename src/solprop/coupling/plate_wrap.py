@@ -138,8 +138,10 @@ def mode_parts(
 
     Returns
     -------
-    slow, fast : numpy.ndarray
-        The parts along `direction` and at right angles to it, of that shape.
+    slow : numpy.ndarray
+        The part along `direction`, of that shape.
+    fast : numpy.ndarray
+        The part at right angles to it, of that shape.
 
     Examples
     --------

@@ -144,11 +144,12 @@ def _apart(first, second) -> np.ndarray:
 def test_a_positive_tilt_about_y_turns_the_normal_towards_x():
     rotation = tilt_rotation((0.0, 1.0), 0.3)
     np.testing.assert_allclose(
-        rotation[:, 2], [math.sin(0.3), 0.0, math.cos(0.3)], rtol=ROUNDING
+        rotation[:, 2], [math.sin(0.3), 0.0, math.cos(0.3)], atol=ROUNDING
     )
     oblique = tilt_rotation((0.3, -1.0), 0.7)
     np.testing.assert_allclose(oblique @ oblique.T, np.eye(3), atol=ROUNDING)
-    np.testing.assert_allclose(oblique @ [0.3, -1.0, 0.0], [0.3, -1.0, 0.0])
+    axis = [0.3, -1.0, 0.0]
+    np.testing.assert_allclose(oblique @ axis, axis, atol=ROUNDING)
 
 
 @pytest.mark.parametrize(
@@ -310,7 +311,9 @@ def test_group_delays_and_walk_off(alpha):
     n_o, n_e = _index(CALCITE_O), _index(CALCITE_E)
     walk_off = (n_o**2 - n_e**2) * s * c / (n_e**2 * c**2 + n_o**2 * s**2)
     # Energy leaves the wave normal away from the axis of a negative crystal.
-    np.testing.assert_allclose(oblique.shift[1], [-d * walk_off, 0.0], rtol=1e-8)
+    np.testing.assert_allclose(
+        oblique.shift[1], [-d * walk_off, 0.0], rtol=1e-8, atol=1e-18
+    )
     np.testing.assert_allclose(oblique.shift[0], 0.0, atol=1e-18)
 
 

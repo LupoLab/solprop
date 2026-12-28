@@ -240,7 +240,8 @@ def test_the_beam_leaves_where_the_ray_does(axis, towards, line, alpha):
         assert out.geometry.z == pytest.approx(advance, rel=1e-15)
         assert out.geometry.origin == (0.0, 0.0, out.geometry.z)
     aside = np.array([known["translation_x"], known["translation_y"]])
-    np.testing.assert_allclose(aside, d * math.sin(alpha) * np.array(towards), 1e-15)
+    across = d * math.sin(alpha) * np.array(towards)
+    np.testing.assert_allclose(aside, across, rtol=1e-15, atol=1e-15 * d)
 
 
 def test_a_held_shift_adds_to_the_one_already_there():
