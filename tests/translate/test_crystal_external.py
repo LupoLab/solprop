@@ -66,6 +66,7 @@ from solprop.pulses import (
     GaussianPulse,
     PulseSum,
     SpatialPulse,
+    TimeDataPulse,
 )
 from solprop.spatial import SpatialMedium
 from solprop.translate import crystal_external, crystal_face, crystal_launch
@@ -1065,23 +1066,16 @@ def test_a_delay_of_a_whole_window_is_refused(kind):
     assert abs(grid.t[int(np.argmax(np.abs(envelope)))]) < 2 * grid.dt
     with pytest.raises(TranslationError, match="delay and phases"):
         _held(late, grid=grid)
-    # One of a sum's pulses is enough, and a measured pulse's phases count as well.
+    # One of a sum's pulses is enough.
     with pytest.raises(TranslationError, match="delay and phases"):
         _held(PulseSum((_pulse(), late)), grid=grid)
     # The one named is the furthest, whatever the order.
     furthest = f"move its light by {window:.3g} s"
     with pytest.raises(TranslationError, match=re.escape(furthest)):
         _held(PulseSum((late, _pulse(t0=50e-15))), grid=grid)
-    omega = np.linspace(2.0e15, 2.7e15, 256)
-    measured = DataPulse.from_spectral_density(
-        omega,
-        np.exp(-(((omega - 2.35e15) / 1e14) ** 2)),
-        np.zeros_like(omega),
-        energy=1e-6,
-        phases=(0.0, window),
-    )
-    with pytest.raises(TranslationError, match="delay and phases"):
-        _held(measured, grid=grid)
+    # A measured pulse's phases count as well.
+    with pytest.raises(TranslationError, match="the delay in the measured data"):
+        _held(_measured_spectrum(phases=(0.0, window)), grid=grid)
 
 
 def test_the_arrival_of_a_plane_wave_is_held_to_the_window():
@@ -1097,6 +1091,153 @@ def test_the_arrival_of_a_plane_wave_is_held_to_the_window():
     # 62 fs of the pulse's own reach on 350 fs passes the 384 fs of the half window.
     with pytest.raises(TranslationError, match="t0 nearer zero"):
         held(350e-15)
+
+
+OMEGA_0 = 2 * math.pi * C / 800e-9
+
+
+def _record(centre=0.0, fwhm=30e-15, *, chirp=0.0, echo=0.0, **keywords):
+    """A record over 1.2 ps of a pulse centred at `centre`, and an echo 360 fs later."""
+    t = np.linspace(-600e-15, 600e-15, 8001)
+
+    def pulse(at):
+        late = t - at
+        envelope = np.exp(-2 * math.log(2) * (late / fwhm) ** 2)
+        return envelope * np.cos(OMEGA_0 * late + chirp * late**2)
+
+    field = pulse(centre) + echo * pulse(centre + 360e-15)
+    return TimeDataPulse(t=t, field=field, energy=1e-6, **keywords)
+
+
+def _measured_spectrum(delay=0.0, gdd=0.0, *, noise=False, **keywords) -> DataPulse:
+    """A 30 fs pulse's measured spectrum, its own phase a delay and a dispersion."""
+    omega = np.linspace(1.6e15, 3.1e15, 4000)
+    offset = omega - OMEGA_0
+    density = np.exp(-((offset * 30e-15) ** 2) / (4 * math.log(2)))
+    phase = offset * delay + gdd / 2 * offset**2
+    if noise:
+        dark = density < 1e-12
+        phase[dark] += np.random.default_rng(1).uniform(-3, 3, np.sum(dark))
+    return DataPulse.from_spectral_density(
+        omega, density, phase, energy=1e-6, wavelength=800e-9, **keywords
+    )
+
+
+@pytest.mark.parametrize(
+    ("pulse", "angle"),
+    [
+        (_record(250e-15), 0.3),
+        (_record(300e-15), 0.3),
+        (_record(-300e-15), 0.3),
+        (_record(360e-15), 0.3),
+        (_record(250e-15, t0=100e-15), 0.0),
+        (PulseSum((_pulse(), _record(300e-15))), 0.3),
+        (_measured_spectrum(300e-15), 0.3),
+        (_measured_spectrum(300e-15, noise=True), 0.3),
+        (dataclasses.replace(_measured_spectrum(300e-15), spectral_phase=None), 0.3),
+    ],
+    ids=[
+        "record-250",
+        "record-300",
+        "record-early",
+        "record-360",
+        "record-and-t0",
+        "record-in-a-sum",
+        "spectrum",
+        "spectrum-dark-noise",
+        "spectrum-unwrapped",
+    ],
+)
+def test_a_delay_held_by_measured_data_is_refused(pulse, angle):
+    # 185 fs of front at 0.3 rad and 62 fs of the pulse leave 137 fs of the 384 fs that
+    # half the window holds: 1.6e-4 to 0.26 of the light would lie at its other end.
+    with pytest.raises(TranslationError, match="the delay in the measured") as refused:
+        _held(pulse, angle)
+    # The delay that the message names is the remedy.
+    late = pulse.pulses[1] if isinstance(pulse, PulseSum) else pulse
+    named = re.search(r"use t0=(\S+) s, which centres it", str(refused.value))
+    assert named is not None
+    _held(dataclasses.replace(cast("DataPulse", late), t0=float(named[1])), angle)
+
+
+@pytest.mark.parametrize("kind", ["field", "envelope"])
+def test_measured_data_centred_by_its_delay_is_admitted(kind):
+    # The pulse arrives at the window's centre: its data's own delay or chirp and the
+    # one stated, or the outside medium's, undo each other.
+    grid: TimeGrid = ARRIVAL
+    if kind == "envelope":
+        grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 600e-15)
+    for centre in (170e-15, 200e-15, 300e-15):
+        _held(_record(centre, t0=-centre), grid=grid)
+        _held(_record(centre, t0=-centre), 0.3, grid=grid)
+        _held(_measured_spectrum(centre, t0=-centre), 0.3, grid=grid)
+    _held(
+        _measured_spectrum(gdd=1000e-30, phases=(0.0, 0.0, -1000e-30)), 0.3, grid=grid
+    )
+    with pytest.raises(TranslationError, match="the delay in the measured data"):
+        _held(_record(300e-15), 0.3, grid=grid)
+
+
+def test_a_plane_wave_of_a_recentred_record_is_admitted():
+    t = np.linspace(0.0, 400e-15, 4001)
+    late = t - 200e-15
+    field = np.exp(-2 * math.log(2) * (late / 30e-15) ** 2) * np.cos(OMEGA_0 * late)
+    record = TimeDataPulse(t=t, field=field, energy=1e-6, t0=-200e-15)
+    member = CrystalLaunch.external(record, angle=(0.0, 0.0), polarisation="s").members[
+        0
+    ]
+    space, index = PlaneWaveGrid(), outside_index(AIR, ARRIVAL)
+    formed = outside_amplitudes(member, ARRIVAL, space, index)
+    refuse_wrap(member, formed, ARRIVAL, space, index)
+
+
+@pytest.mark.parametrize(
+    "pulse",
+    [
+        _measured_spectrum(gdd=4000e-30),
+        _record(fwhm=370e-15, chirp=1.2e26),
+        _record(echo=0.03),
+    ],
+    ids=["spectrum", "record", "echo"],
+)
+def test_a_measured_pulse_too_long_for_the_window_is_refused(pulse):
+    # Centred, but its chirp, or an echo of 1e-3 of its energy at 360 fs, reaches out.
+    # The remedy is not a delay: none helps.
+    with pytest.raises(TranslationError, match=r"lasts on either side.*undo its chirp"):
+        _held(pulse, 0.3)
+
+
+def test_measured_data_at_the_centre_keep_to_the_rule_of_the_front():
+    # As a pulse with no stated delay: one that is moved and stretched by nothing is not
+    # held to its own length, 330 fs of the 384 fs beside 185 fs of front.
+    _held(_record(fwhm=160e-15), 0.3)
+    _held(_pulse(fwhm=160e-15), 0.3)
+    _held(_measured_spectrum(noise=True), 0.3)
+
+
+def test_data_centred_beyond_the_window_are_told_to_lose_their_delay():
+    # No t0 may exceed the half window, so that the remedy lies in the data. Five
+    # windows of delay bring the pulse back to t = 0 on the grid.
+    window = ARRIVAL.n_t * ARRIVAL.dt
+    with pytest.raises(TranslationError, match="data whose own delay is taken out"):
+        _held(_measured_spectrum(5 * window))
+
+
+def test_dispersion_and_a_record_s_delay_are_added_with_their_signs():
+    # Over 20 mm of silica 1300 nm arrives 367 fs early; a record 367 fs late undoes it.
+    glass = SpatialMedium(material=SELLMEIER_SILICA)
+    reach = {"outside": glass, "waist": 150e-6, "propz": 20e-3}
+    t = np.linspace(-600e-15, 600e-15, 8001)
+
+    def record(centre):
+        late = t - centre
+        envelope = np.exp(-2 * math.log(2) * (late / 30e-15) ** 2)
+        field = envelope * np.cos(2 * math.pi * C / 1300e-9 * late)
+        return TimeDataPulse(t=t, field=field, energy=1e-6)
+
+    _held(record(367e-15), **reach)
+    with pytest.raises(TranslationError, match="propz together centre the pulse"):
+        _held(record(0.0), **reach)
 
 
 @pytest.mark.parametrize("propz", [20e-3, -20e-3])
