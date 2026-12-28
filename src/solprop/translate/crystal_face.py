@@ -447,7 +447,7 @@ def crystal_branch_vectors(
     True
     """
     active = active_bins(grid)
-    q_x, q_y = (q[columns, None] for q in crystal_columns(space))
+    q_x, q_y = (q[:, None] for q in crystal_columns(space, columns))
     return branch_vectors(
         np.moveaxis(tables.field_map[columns][..., active], -1, 1),
         np.moveaxis(tables.k_z[columns][..., active], -1, 1),
@@ -524,7 +524,7 @@ def crystal_face_maps(
     """
     active = active_bins(grid)
     omega = np.asarray(grid.omega, dtype=np.float64)[active]
-    q_x, q_y = (q[columns, None] for q in crystal_columns(space))
+    q_x, q_y = (q[:, None] for q in crystal_columns(space, columns))
     vectors, _, propagating = outside_vectors(index[active], omega, q_x, q_y)
     if inside is None:
         inside = crystal_branch_vectors(tables, grid, space, columns=columns)

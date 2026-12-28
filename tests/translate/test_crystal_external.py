@@ -2189,3 +2189,49 @@ def test_an_external_launch_stays_within_the_launch_s_memory(model, monkeypatch)
     monkeypatch.setattr(crystal_launch, "branch_tiles", lambda *_, **__: tables)
     bound = 190 * space.n_columns * GRID.n_omega + 700 * TILE_SAMPLES
     assert _peak(lambda: _realise(launch, space, model=model)) <= bound
+
+
+@pytest.mark.parametrize(
+    "space",
+    [FreeGrid(3e-6, 6, 2e-6, 4), LineGrid(3e-6, 10), PlaneWaveGrid()],
+    ids=["cartesian", "line", "plane_wave"],
+)
+@pytest.mark.parametrize("step", [1, 3, 7])
+def test_a_tile_s_wavevectors_are_the_grid_s_own(space, step):
+    # Exactly, the sign of zero included; at a step of 3 the line's last tile holds one
+    # column of its 10, and the Cartesian grid's tiles of 7 end inside a row.
+    k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
+    every = 0.0 - np.tile(k_x, k_y.size), 0.0 - np.repeat(k_y, k_x.size)
+    n = every[0].size
+    tiles = [slice(start, min(start + step, n)) for start in range(0, n, step)]
+    for tile in [*tiles, slice(n - 1, n), slice(None)]:
+        for found, whole in zip(crystal_columns(space, tile), every, strict=True):
+            assert np.array_equal(found, whole[tile])
+            assert np.array_equal(np.signbit(found), np.signbit(whole[tile]))
+    for found, whole in zip(crystal_columns(space), every, strict=True):
+        assert np.array_equal(found, whole)
+
+
+def test_the_face_maps_form_only_their_tile_s_wavevectors(monkeypatch):
+    # Of every column, once per tile, they would cost the square of the grid.
+    asked = []
+
+    def watched(space, columns=slice(None)):
+        asked.append(columns)
+        return crystal_columns(space, columns)
+
+    monkeypatch.setattr(crystal_face, "crystal_columns", watched)
+    space = FreeGrid(3e-6, 16, 2.4e-6, 8)
+    tables = branch_tiles(
+        uniaxial_medium(1.6, 1.5),
+        GLASS_AXIS_Y,
+        GRID,
+        space,
+        frame=CrystalFrame.branch("slow", wavelength=800e-9),
+        thresholds=WIDE,
+    )
+    face = Face(AIR, "fresnel")
+    index = outside_index(AIR, GRID)
+    tile = slice(5, 9)
+    crystal_face_maps(face, tables, GRID, space, index=index, columns=tile)
+    assert asked == [tile, tile]

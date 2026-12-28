@@ -1061,8 +1061,12 @@ def test_a_plane_elsewhere_is_told_where_and_how_to_be_restated():
         medium=MEDIUM,
     )
     named = r"\(0\.0, 0\.0, 0\.001\).*\(0\.0, 0\.0, 0\.0\)"
-    with pytest.raises(CouplingError, match=named + r".*transport\(plane, \[\], geom"):
+    with pytest.raises(
+        CouplingError, match=named + r".*transport\(plane, \[\], geom"
+    ) as refused:
         couple(beam, port, model=SCALAR)
+    # The two lie on one axis, so nothing is lost by restating the plane.
+    assert "off the entrance's axis" not in str(refused.value)
     placed, _ = transport(beam, [], geometry=port.geometry)
     couple(placed, port, model=SCALAR)
     modal = dataclasses.replace(
@@ -1073,6 +1077,27 @@ def test_a_plane_elsewhere_is_told_where_and_how_to_be_restated():
     with pytest.raises(CouplingError, match=named + r".*replace\(plane, geometry=port"):
         couple(modal, port, model=SAME)
     couple(dataclasses.replace(modal, geometry=port.geometry), port, model=SAME)
+
+
+@pytest.mark.parametrize(
+    ("origin", "offset"),
+    [
+        ((50e-6, 0.0, 1e-3), r"50 um along x and 0 m along y"),
+        ((0.0, -20e-6, 0.0), r"0 m along x and -20 um along y"),
+    ],
+)
+def test_a_plane_off_the_axis_is_told_what_restating_it_drops(origin, offset):
+    # Restated, a beam 50 um off the axis would enter on it.
+    port = capillary().input_port()
+    modal = dataclasses.replace(
+        modal_plane(capillary(), [1.0, 0.0, 0.0, 0.0]),
+        geometry=PlaneGeometry(0.0, origin=origin),
+        basis=port.basis,
+    )
+    with pytest.raises(
+        CouplingError, match=rf"lies {offset} off the entrance's axis.*drops"
+    ):
+        couple(modal, port, model=SAME)
 
 
 def cast_profiles_or_none(port):

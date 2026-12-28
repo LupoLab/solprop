@@ -449,6 +449,15 @@ def _check_common(plane: FieldPlane, port: InputPort) -> None:
                 else "plane = dataclasses.replace(plane, geometry=port.geometry)"
             )
         )
+        offset = np.subtract(here.origin, there.origin)
+        aside = [float(np.dot(offset, axis)) for axis in (there.x_axis, there.y_axis)]
+        if not np.allclose(aside, 0.0, rtol=0.0, atol=1e-12):  # as oriented_as
+            msg += (
+                f". The plane also lies {engineering(aside[0], 'm')} along x and "
+                f"{engineering(aside[1], 'm')} along y off the entrance's axis: "
+                "restating it drops that offset, and the light enters as if there were "
+                "none"
+            )
         raise CouplingError(msg)
     outside = occupied_outside(plane.samples, port.grid)
     floor = (plane.grid.n_omega * float(np.finfo(float).eps)) ** 2
