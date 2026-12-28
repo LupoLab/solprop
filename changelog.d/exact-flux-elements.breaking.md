@@ -12,5 +12,5 @@ one; for the full map give the plane two components, `jones=(1, 0)` in its `Spat
 A column within 1e-6 of grazing in cos θ, where a window of a whole number of half
 wavelengths puts one, carries no flux and counts whole in the certificate; `FreeSpace`
 carries it forwards and backwards, subject to its ray test. Every element report gives
-both planes' energies without the axial field as `per_component_in` and
-`per_component_out` in its diagnostics (SEP 62).
+both planes' energies without the axial field as `component_energy_in` and
+`component_energy_out` in its diagnostics (SEP 62).

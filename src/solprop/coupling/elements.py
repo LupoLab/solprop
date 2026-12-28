@@ -430,8 +430,8 @@ class ElementReport:
         True for an operation that is not a passive physical element: a negative
         length, an inverse phase or a backward propagation.
     diagnostics : collections.abc.Mapping
-        ``per_component_in`` and ``per_component_out``, the plane energies without the
-        axial field component's share (SEP 34's measure,
+        ``component_energy_in`` and ``component_energy_out``, the plane energies without
+        the axial field component's share (SEP 34's measure,
         :meth:`solprop.coupling.plane.FieldPlane.component_energy`), in the same unit,
         and element-specific numbers (sampling and wrap shares, bounds). Read-only.
     notes : tuple of str
@@ -828,8 +828,8 @@ def _report(
         calibration=extras.calibration,
         reconstruction=extras.reconstruction,
         diagnostics={
-            "per_component_in": measured_in.component,
-            "per_component_out": measured_out.component,
+            "component_energy_in": measured_in.component,
+            "component_energy_out": measured_out.component,
             **extras.diagnostics,
         },
         notes=extras.notes,
@@ -1682,7 +1682,7 @@ class Alignment:
             spectrum_out=measured_out.spectrum,
             diagnostics={
                 **result.report.diagnostics,
-                "per_component_out": measured_out.component,
+                "component_energy_out": measured_out.component,
             },
             approximation_error=measured_out.energy
             - measured_in.energy

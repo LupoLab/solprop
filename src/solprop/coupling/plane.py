@@ -1320,11 +1320,13 @@ class FieldPlane:
         Returns
         -------
         str
-            The kind, shape, layout and position.
+            The kind (``line`` for a Cartesian plane on a line), shape, layout and
+            position.
         """
         n_modes, n_pol, n_omega = self.samples.shape
+        kind = "line" if isinstance(self.basis.space, LineGrid) else self.kind
         return (
-            f"FieldPlane({self.kind}, {n_modes}x{n_pol}x{n_omega} {self.grid.kind}, "
+            f"FieldPlane({kind}, {n_modes}x{n_pol}x{n_omega} {self.grid.kind}, "
             f"z={self.geometry.z:.6g} m, {self.units})"
         )
 

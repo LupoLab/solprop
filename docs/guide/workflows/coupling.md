@@ -623,7 +623,7 @@ Every element reports its input and output energies in joules (the exact axial P
 flux, [medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)), the per-frequency spectra of both,
 the declared loss, any intentional removal and the signed approximation error that
 closes its ledger. Its diagnostics give the same two energies without the axial field
-component, `per_component_in` and `per_component_out`, the reading of
+component, `component_energy_in` and `component_energy_out`, the reading of
 `plane.component_energy()`. The report of the sequence chains them: each element's input
 energy is the previous one's output, losses add in joules, and broadband efficiencies are
 never multiplied. A source plane's path certificate is carried as its own item,

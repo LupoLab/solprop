@@ -10,6 +10,7 @@ field uniform in y must therefore give the same field, row for row, and the same
 per metre of y (the Cartesian energy over the window's y width), to rounding.
 """
 
+import dataclasses
 import math
 import re
 import warnings
@@ -428,7 +429,7 @@ def test_a_lossless_map_of_an_oblique_beam_has_no_loss(grid: EnvelopeGrid):
     assert not np.any(result.state.spectrum[:, 1])
     # Read without the axial field, the p beam has lost sin^2(0.1).
     readings = report.diagnostics
-    assert readings["per_component_out"] / readings["per_component_in"] == (
+    assert readings["component_energy_out"] / readings["component_energy_in"] == (
         pytest.approx(1 - math.sin(0.1) ** 2, abs=1e-4)
     )
 
@@ -1055,6 +1056,43 @@ def test_a_line_coupling_report_reads_per_metre():
     rows = dict(report._describe()[1])
     for name in ("incident", "launched", "uncaptured"):
         assert str(rows[name]).endswith("J/m")
+
+
+@pytest.mark.parametrize("cartesian", [False, True], ids=["line", "cartesian"])
+def test_the_reports_and_the_plane_print_what_a_line_s_energy_is(
+    grid: EnvelopeGrid, cartesian: bool
+):
+    space = FreeGrid(HALF_X, 32, HALF_X, 32) if cartesian else LineGrid(HALF_X, 32)
+    unit, kind = ("J", "cartesian") if cartesian else ("J/m", "line")
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, WAIST),
+        grid,
+        PlaneGeometry(0.0),
+        space=space,
+        medium=VACUUM,
+    )
+    assert plane.kind == "cartesian"
+    assert repr(plane).startswith(f"FieldPlane({kind}, {space.n_columns}x")
+
+    half, report = transport(plane, [Attenuator(0.5), FreeSpace(1e-3, VACUUM)])
+    assert report.energy_unit == unit
+    assert repr(report) == f"TransportReport(2 elements, 1 u{unit} in, 500 n{unit} out)"
+    text = str(report)
+    assert f"specified loss:      500 n{unit}" in text
+    assert "[1]:" in text
+    assert "FreeSpace(L=0.001 m)" in text
+    _, nothing = transport(half, [])
+    assert nothing.energy_unit == unit
+    assert repr(nothing).startswith("TransportReport(0 elements, 500 n")
+
+    longer = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 400e-15)
+    _, moved = regrid(plane, longer)
+    assert moved.energy_unit == unit
+    assert repr(moved) == f"RegridReport(direct, 1 u{unit} in, 1 u{unit} out)"
+    assert f"1 u{unit}" in str(moved)
+    unknown = dataclasses.replace(moved, energy_in=None, energy_out=None)
+    assert repr(unknown) == "RegridReport(direct, unknown in, unknown out)"
 
 
 def test_couple_refuses_a_line_plane_into_any_other_port():

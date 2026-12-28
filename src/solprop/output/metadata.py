@@ -833,7 +833,7 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "transverse band or does not reach the face; for a sampled field, the light "
         "off the mask or outside the box over every bin of the array as given",
     ),
-    "launch.component_reading": (
+    "launch.component_energy": (
         _LAUNCH_ENERGY,
         "each crossing member's energy before the face as the per-component measure "
         "(refractive index times cos(theta) times |E_x|^2 + |E_y|^2) reads it, low by "

@@ -2962,7 +2962,7 @@ run of this code; what is inferred is said to be.*
     such member is recorded and changes nothing else.
   - *Q16, for the entrance: per bin and per branch.* Each member's `launched` has the shape
     `(2, n_omega)`, 16 bytes per bin; the printed report gives the branch totals and the file
-    the arrays. `given`, `reflected`, `component_reading` and `removed_share` are totals.
+    the arrays. `given`, `reflected`, `component_energy` and `removed_share` are totals.
     Q16 stays open for a launch from a plane (Phase 4).
   - *A sampled array is cut at the mask and at the product box, and judged over every bin.*
     It is never rescaled, so light outside the active band would otherwise vanish without a
@@ -3162,8 +3162,8 @@ run of this code; what is inferred is said to be.*
   - A plane's energy: `src/solprop/coupling/flux.py` (new), the exact axial flux of a column,
     its s and p parts and the equal-flux amplitudes. `FieldPlane.energy()`, every energy of
     `transport` and `couple`, and the request met by `FieldPlane.from_pulse` are in this
-    measure. `FieldPlane.component_energy()` and the diagnostics `per_component_in` and
-    `per_component_out` give the reading without the axial field.
+    measure. `FieldPlane.component_energy()` and the diagnostics `component_energy_in` and
+    `component_energy_out` give the reading without the axial field.
   - Thin screens and uniform maps in the same measure: `ScreenCertificate`,
     `PolarisationTransform` and `Mirror` (`src/solprop/coupling/elements.py`).
   - Line planes in `transport`: every element of §5.5 that makes sense on a line,
@@ -3254,8 +3254,8 @@ run of this code; what is inferred is said to be.*
     `OutputSpacingWarning` above $10^{-4}$ for the angular one. On a grid too coarse for its angle
     light was read at another angle without a word: a beam at −0.1 rad, put on a line with nodes
     6 µm apart, read +0.033 rad.
-  - `CouplingReport.energy_unit`, and a message of `couple` that names both origins, their
-    sideways offset and the remedy when a plane does not lie where the port is.
+  - `energy_unit`, J or J/m, in the reports of `couple`, `transport`, `regrid` and the exit,
+    and a message of `couple` that names both origins, their sideways offset and the remedy when a plane does not lie where the port is.
   - `ScreenCertificate.cone_cosine` is removed, since the certificate of §4.2 has no cone.
 - **Decisions:** ADR-083 records the measure of a plane's energy.
   - *Q5 is settled: a keyword.* `PlanarInterface(model=)` takes `"normal"`, `"fresnel"` or

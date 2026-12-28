@@ -518,12 +518,12 @@ unit:
 | `given` | the energy in front of the face, as requested |
 | `reflected` | the energy the face reflects; zero to rounding for a reflectionless face |
 | `launched` | the energy in the crystal per branch (slow, fast) and frequency bin; summed, it is `given` less `reflected` |
-| `component_reading` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
+| `component_energy` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
 | `directions` | the unit wave normal of the beam's axis inside, per carrier and branch; NaN at a carrier the run does not hold |
 | `removed_share` | the share of the beam cut before it was scaled to `given` |
 
 A member launched inside the crystal has the same account: its `given` is the energy inside,
-`reflected` is 0, and `component_reading` and `directions` are `None`.
+`reflected` is 0, and `component_energy` and `directions` are `None`.
 
 The resolution in frequency tells which branch each colour of a broadband or two-colour
 pulse enters. A crystal turned to the wrong azimuth shows here, as a pump on the wrong
