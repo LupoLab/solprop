@@ -465,8 +465,55 @@ def test_a_beam_steered_in_the_call_is_not_blamed_on_the_plane():
     assert "+150 µm in x off it" in message
     assert "where the elements before it have sent it" in message
     assert "from the plane's field" not in message
-    # Nor after a Recentre, when the plane did arrive off it.
-    (message,) = _warnings(SHIFTED, [Recentre(), *steered, LENS])
+    # Nor where the plane arrived off it and was put on it before.
+    back = Alignment(displacement=(-150e-6, 0.0))
+    held_line = beam_plane(LINE, held=(150e-6, 0.0))
+    for plane, first in (
+        (SHIFTED, Recentre()),
+        (SHIFTED, back),
+        (held_line, back),
+    ):
+        (message,) = _warnings(plane, [first, *steered, LENS])
+        assert "+150 µm in x off it" in message
+        assert "where the elements before it have sent it" in message
+        assert "plane's field" not in message
+
+
+@pytest.mark.parametrize("fold", [[], [FOLD]], ids=["straight", "folded"])
+@pytest.mark.parametrize(
+    ("space", "arrived", "moves", "offset"),
+    [
+        # A small offset that the call makes a large one: 5 mrad over 30 mm.
+        pytest.param(
+            LINE,
+            8e-6,
+            [Alignment(tilt=(5e-3, 0.0), model_error=0.5), FreeSpace(0.03, AIR)],
+            158,
+            id="steered",
+        ),
+        pytest.param(SPACE, 150e-6, [Alignment((100e-6, 0.0))], 250, id="moved on"),
+        pytest.param(
+            SPACE, 150e-6, [Alignment((-300e-6, 0.0))], -150, id="moved across"
+        ),
+    ],
+)
+def test_both_causes_of_an_offset_are_named(space, arrived, moves, offset, fold):
+    sign = -1 if fold else 1
+    plane = beam_plane(space, held=(arrived, 0.0))
+    (message,) = _warnings(plane, [*moves, *fold, LENS])
+    assert f"centroid is {sign * offset:+d} µm in x off it" in message
+    assert (
+        f"of which the plane's field brought {sign * arrived * 1e6:+.4g} µm in x and "
+        "the elements before this one the rest"
+    ) in message
+
+
+def test_a_plane_on_the_axis_brought_none_of_an_offset():
+    # Moved 100 um on purpose, then steered by 150 um.
+    ahead = Alignment(displacement=(100e-6, 0.0))
+    steered = [Alignment(tilt=(5e-3, 0.0), model_error=0.5), FreeSpace(0.03, AIR)]
+    (message,) = _warnings(beam_plane(), [ahead, *steered, LENS])
+    assert "+250 µm in x off it" in message
     assert "where the elements before it have sent it" in message
 
 

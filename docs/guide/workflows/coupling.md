@@ -891,19 +891,20 @@ its beam off the axis by $\mathbf h$ more than its window shows, so an element c
 $\mathbf c$ acts at the window position $\mathbf c-\mathbf h$. Whether a displacement
 is held or lies in the window therefore changes nothing behind the element: the two agree to
 rounding, or for an edge to the error with which the grid samples it ($3\times10^{-7}$
-for a super-Gaussian aperture of order 4 and a radius of six nodes). A line takes a centre in x alone.
-A radial plane takes neither a centre nor a held shift. A mask given as samples is tied to the
-window's own nodes, so it needs the axis and a plane that holds no shift.
+for a super-Gaussian aperture of order 4 and a radius of six nodes). A line takes a centre in
+x alone. A radial plane takes neither a centre nor a held shift. A mask given as samples is
+tied to the window's own nodes, so it needs the axis and a plane that holds no shift.
 
 A lens on the axis that meets a beam a distance $\mathbf a$ off it steers the beam by
 $-\mathbf a/f$. This is right, and seldom meant, so `transport` issues an
 {py:class}`~solprop.exceptions.OffAxisWarning` where a lens, an aperture or a mask without a
 stated centre meets a beam whose energy centroid is more than a tenth of its rms radius from
 the axis. It counts only the axes the element acts on: x for `axis="x"`, a slit or a
-half-plane in x. The warning names the element that displaced the beam, if one reported it, or
-says that the offset came with the plane or arose on the way, and gives the remedies. Each
-element warns once in a call, and an `Alignment`'s own displacement, a deliberate move,
-draws no warning. The next call does not know what an earlier one did, and says that the
+half-plane in x. The warning names the element that displaced the beam, if one reported it.
+Otherwise it compares the offset with the one the plane arrived with, and says that it came
+with the plane, that the elements before made it, or, where both did, how much the plane
+brought. Each element warns once in a call, and an `Alignment`'s own displacement, a deliberate move,
+draws no warning. The next call does not know what an earlier one did: to it, that
 offset came with the plane.
 
 - `Recentre()` before the element moves the beam's centroid onto the axis and clears the held
@@ -911,6 +912,10 @@ offset came with the plane.
 - `centre=` puts the element on the beam, and any stated centre, `(0, 0)` too, draws no
   warning.
 - `warn_offset=False` says that the offset is intended.
+
+Crossed beams of unequal energy have their common centroid off the axis, and draw the warning
+(energies of 1 and 0.8 at ±300 µm do): there `warn_offset=False` or `centre=(0, 0)` is the
+answer, not `Recentre()`, which would move both beams.
 
 A translation is periodic on the grid. `Recentre`, or an `Alignment`'s displacement, that
 carries more than $10^{-4}$ of the field past the window's edge is refused, since that light

@@ -372,19 +372,27 @@ class OffAxisLedger:
     def _unnamed(
         self, beam: _Beam, axes: Float[np.ndarray, " 2"], state: SpatialState
     ) -> str:
-        """Say how far off the beam is, and whether it came so with the plane."""
+        """Say how far off the beam is, and what of it came with the plane."""
         assert self._start is not None  # check() has set it
         began = beam if state is self._start else _locate(self._start)
-        # A mirror since then reverses an axis, which keeps the widths.
-        came = began is not None and _Beam(
-            self._image @ began.offset, began.widths
-        ).off(axes)
-        origin = (
-            "from the plane's field (for example walk-off in a preceding crystal run)"
-            if came
-            else "where the elements before it have sent it"
-        )
-        offset = axes * beam.offset
+        arrived = np.zeros(2) if began is None else axes * (self._image @ began.offset)
+        offset, deliberate = axes * beam.offset, axes * self._deliberate
+        limit = beam.limit(axes)
+        since = offset - arrived
+        # A deliberate move may hide what a steering element did, or undo what the
+        # plane brought, so each sum is taken with it and without.
+        if max(math.hypot(*since), math.hypot(*(since - deliberate))) <= limit:
+            origin = (
+                "from the plane's field (for example walk-off in a preceding crystal "
+                "run)"
+            )
+        elif min(math.hypot(*arrived), math.hypot(*(arrived + deliberate))) > limit:
+            origin = (
+                f"of which the plane's field brought {_in_microns(arrived)} and the "
+                "elements before this one the rest"
+            )
+        else:
+            origin = "where the elements before it have sent it"
         return (
             f"the beam's centroid is {_in_microns(offset)} off it "
             f"{_in_radii(offset, beam, axes)}, {origin}"
