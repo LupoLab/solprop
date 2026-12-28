@@ -50,7 +50,9 @@ from solprop.coupling import PlaneGeometry
 print(PlaneGeometry(0.0).held, PlaneGeometry(0.0, held=(1.858e-4, 0.0)).held)
 ```
 
-A free-space gap keeps the shift and a mirror images it with the pattern. `couple` does not
+A free-space gap keeps the shift and a mirror images it with the pattern. A lens or an
+aperture [acts about the path axis](#elements-act-about-the-path-axis), so it meets the beam
+where it really is, and `Recentre()` puts the beam back on the axis. `couple` does not
 move the beam by it: a plane that holds a shift is refused by name, rather than launched on
 the entrance's axis, where the beam is not.
 
@@ -614,6 +616,7 @@ with `field_plane(run, source=simulation)`.
 | {py:class}`~solprop.coupling.elements.Aperture` | the edge profile $W$ of {py:func}`~solprop.spatial.aperture_profile` on a circle, or on the [other outlines](../results/statistics.md#aperture-shapes) of the in-run aperture statistics on a Cartesian plane, with their weighting; or a slit, `shape="slit", extent=D_x` |
 | {py:class}`~solprop.coupling.elements.TransmissionMask` | a complex field transmission $T(x, y, \omega)$, as a function or as samples |
 | {py:class}`~solprop.coupling.elements.Alignment` | a lateral displacement and a tilt of a Cartesian or line field |
+| {py:class}`~solprop.coupling.off_axis.Recentre` | an ideal realignment: the beam moved onto the path axis |
 | {py:class}`~solprop.coupling.elements.Attenuator` | a neutral loss: a power fraction $T(\omega)$, a number or a function, applied as $\sqrt T$ |
 | {py:class}`~solprop.coupling.elements.PolarisationTransform` | a uniform Jones matrix in the plane's local axes |
 | {py:class}`~solprop.coupling.elements.Mirror` | spectral p/s reflection and the change of frame |
@@ -876,6 +879,62 @@ launched microjoule to about $10^{-12}$ of it. The lens turns the plane waves to
 axis, which lowers the flux of their s parts and raises that of their p parts by
 $\theta^2/2$; in a round beam the two cancel. The certificate adds them, and its ratio is
 $1.0\times10^{-6}$ against the budget of $10^{-3}$.
+
+### Elements act about the path axis
+
+A `ThinLens`, an `Aperture` or a `TransmissionMask` sits on the plane's path axis unless its
+`centre=(x, y)`, in metres along the plane's own axes, puts it elsewhere, and an `Alignment`
+tilts about that axis. A plane that holds a shift $\mathbf h$ (`plane.geometry.held`) has
+its beam off the axis by $\mathbf h$ more than its window shows, so an element centred at
+$\mathbf c$ acts at the window position $\mathbf c-\mathbf h$. Whether a displacement
+is held or lies in the window therefore changes nothing behind the element: the two agree to
+rounding, or for an edge to the error with which the grid samples it ($3\times10^{-7}$
+for a super-Gaussian aperture of order 4 and a radius of six nodes). A line takes a centre in x alone.
+A radial plane takes neither a centre nor a held shift. A mask given as samples is tied to the
+window's own nodes, so it needs the axis and a plane that holds no shift.
+
+A lens on the axis that meets a beam a distance $\mathbf a$ off it steers the beam by
+$-\mathbf a/f$. This is right, and seldom meant, so `transport` issues an
+{py:class}`~solprop.exceptions.OffAxisWarning` where a lens, an aperture or a mask without a
+stated centre meets a beam whose energy centroid is more than a tenth of its rms radius from
+the axis. It counts only the axes the element acts on: x for `axis="x"`, a slit or a
+half-plane in x. The warning names the element that displaced the beam, if one reported it, or
+says that the offset came with the plane or arose on the way, and gives the remedies. Each
+element warns once in a call, and an `Alignment`'s own displacement, a deliberate move,
+draws no warning. The next call does not know what an earlier one did, and says that the
+offset came with the plane.
+
+- `Recentre()` before the element moves the beam's centroid onto the axis and clears the held
+  shift. Its report gives the move, `recentred_x` and `recentred_y`.
+- `centre=` puts the element on the beam, and any stated centre, `(0, 0)` too, draws no
+  warning.
+- `warn_offset=False` says that the offset is intended.
+
+A translation is periodic on the grid. `Recentre`, or an `Alignment`'s displacement, that
+carries more than $10^{-4}$ of the field past the window's edge is refused, since that light
+would come back in at the other side; the share is reported as `wrapped_share`.
+
+```python
+from solprop.coupling import FieldPlane, PlaneGeometry, Recentre, ThinLens, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+sheet = SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 100e-6)
+plane = FieldPlane.from_pulse(  # its beam is 186 um off the path axis
+    sheet,
+    grid,
+    PlaneGeometry(0.0, held=(1.858e-4, 0.0)),
+    space=LineGrid(1e-3, 128),
+    medium=SpatialMedium(),
+)
+on_axis, report = transport(plane, [Recentre(), ThinLens(0.1, model_error=1e-2)])
+print(on_axis.geometry.held, report.elements[0].diagnostics["recentred_x"])
+followed, _ = transport(
+    plane, [ThinLens(0.1, model_error=1e-2, centre=plane.geometry.held)]
+)
+```
 
 ## Composing simulations
 

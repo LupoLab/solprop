@@ -629,6 +629,7 @@ MODULES = {
                 "envelopes",
                 "transport",
                 "elements",
+                "off_axis",
                 "moves",
                 "position",
                 "plate_wrap",

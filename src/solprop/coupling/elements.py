@@ -59,7 +59,11 @@ from solprop.coupling.flux import (
     transverse_squares,
 )
 from solprop.coupling.moves import share_outside_window
-from solprop.coupling.position import edge_nodes, translation_factor
+from solprop.coupling.position import (
+    crossing_shares,
+    edge_nodes,
+    translation_factor,
+)
 from solprop.exceptions import (
     CouplingError,
     OutputError,
@@ -117,6 +121,8 @@ _SLIT_WIDTH = 0.05
 """Relative departure of a hard slit's realised width above which it warns."""
 _SLIT_ROUNDING = 1e-6
 """Share of the node spacing by which a hard slit's edges give way to rounding."""
+_WRAPPED = 1e-4
+"""Energy share a rigid move may carry past the window's edge, where it wraps."""
 
 _Positions = Float[np.ndarray, " n_nodes"]
 _Band = Float[np.ndarray, " n_band"]
@@ -856,7 +862,79 @@ def _check_model_error(model_error: float) -> None:
         raise CouplingError(msg)
 
 
+def _translated(
+    state: SpatialState, shift: tuple[float, float], element: str
+) -> tuple[Complex[np.ndarray, "n_modes n_pol n_omega"], float]:
+    """Return a Cartesian or line spectrum moved rigidly by `shift` (m), and its wrap.
+
+    The translation is periodic. What passes the window's edge comes back in at the
+    other side, where nothing later can tell it from light that belongs there, so more
+    than `_WRAPPED` of it is refused.
+
+    - Returns: the internal spectrum, and the share of the field moved past the edge in
+      the measure of :func:`_edge_share`.
+    """
+    space = state.space
+    assert isinstance(space, FreeGrid)  # both callers settle a radial plane before
+    if not any(shift):
+        return state.spectrum, 0.0
+    index = np.real(_index(state.medium, state.grid))
+    samples = _to_field(space, state.spectrum)
+    content = _node_content(space, state.grid, index, samples)
+    wrapped = crossing_shares(content[None], space, np.array([shift]))[2]
+    if wrapped > _WRAPPED:
+        msg = (
+            f"{element} moves the field by ({shift[0]:.4g}, {shift[1]:.4g}) m in its "
+            f"window, which carries {wrapped:.3e} of it past the window's edge, more "
+            f"than {_WRAPPED:g}: it would come back in at the other side. Widen the "
+            "window"
+        )
+        raise CouplingError(msg)
+    factor = translation_factor(space, shift)
+    return factor[:, None, None] * state.spectrum, wrapped
+
+
 # --------------------------------------------------------------------- thin screens
+
+
+def _window_centre(
+    state: SpatialState, centre: tuple[float, float] | None, element: str
+) -> tuple[float, float]:
+    """Return the point of the window an element's centre lies at, m.
+
+    The centre counts from the path axis, which lies at minus the held shift (SEP 62
+    section 4.8). None is the axis. A line, uniform in y, has no held shift in y.
+
+    - ``element``: the element's name in a refusal, such as ``"aperture"``.
+    """
+    x, y = (0.0, 0.0) if centre is None else centre
+    if not (math.isfinite(x) and math.isfinite(y)):
+        msg = f"the {element}'s centre must be finite, got {centre} m"
+        raise CouplingError(msg)
+    if isinstance(state.space, RadialGrid):
+        if x or y:
+            msg = (
+                f"an off-axis {element} breaks cylindrical symmetry: use a Cartesian "
+                "FreeGrid"
+            )
+            raise CouplingError(msg)
+        if any(state.held):
+            msg = (
+                f"the radial plane holds a shift of {state.held} m, so the {element} "
+                "is off the beam's centre and breaks cylindrical symmetry: use a "
+                "Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
+        return 0.0, 0.0
+    if isinstance(state.space, LineGrid):
+        if y:
+            msg = (
+                f"a line plane (LineGrid) is uniform in y, so the {element}'s centre "
+                f"has y = 0, got {y:g} m: use a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
+        return x - state.held[0], 0.0
+    return x - state.held[0], y - state.held[1]
 
 
 def _occupied(content: Float[np.ndarray, " n_modes"]) -> Bool[np.ndarray, " n_modes"]:
@@ -1074,7 +1152,7 @@ class ThinLens:
     r"""A thin paraxial lens, the phase screen :math:`e^{-ik(\omega)r^2/(2f(\omega))}`.
 
     :math:`k=\operatorname{Re}n\,\omega/c` is the wave number of the plane's
-    medium and :math:`r` the distance from the plane's axis. With `axis` the lens is
+    medium and :math:`r` the distance from the lens's centre. With `axis` the lens is
     cylindrical and focuses **along** that axis: ``axis="x"`` is the screen
     :math:`e^{-ik(\omega)x^2/(2f(\omega))}`, whose cylinder lies along y and which
     leaves y alone, and ``axis="y"`` is :math:`e^{-ik(\omega)y^2/(2f(\omega))}`. A line
@@ -1092,6 +1170,15 @@ class ThinLens:
         The transverse axis a cylindrical lens focuses along; None, the default, is a
         spherical lens on a radial or Cartesian grid and the x lens on a line. A radial
         grid takes None alone, and a line None or ``'x'``.
+    centre : tuple of float or None
+        The lens's centre ``(x, y)`` in m, in the plane's own axes from its path axis,
+        wherever the plane holds its beam (:attr:`SpatialState.held`); a cylindrical
+        lens uses the part along its `axis`. None, the default, is the path axis. A
+        radial grid needs the axis, and a line y = 0.
+    warn_offset : bool
+        Whether :func:`solprop.coupling.transport` warns
+        (:class:`~solprop.exceptions.OffAxisWarning`) when a lens without a stated
+        centre meets a beam off the path axis. Default True.
 
     Examples
     --------
@@ -1105,6 +1192,8 @@ class ThinLens:
     focal_length: float | _SpectralFunction
     model_error: float
     axis: Literal["x", "y"] | None = None
+    centre: tuple[float, float] | None = None
+    warn_offset: bool = True
 
     def apply(self, state: SpatialState) -> ElementResult:
         """Apply the lens screen.
@@ -1122,10 +1211,11 @@ class ThinLens:
         Raises
         ------
         CouplingError
-            If a focal length is zero or not finite, or the grid does not take the
-            lens's axis.
+            If a focal length is zero or not finite, the grid does not take the
+            lens's axis or centre, or a radial plane holds a shift.
         """
         self._check_axis(state.space)
+        at = _window_centre(state, self.centre, "lens")
         band = _band(state.grid)
         omega = state.grid.omega[band]
         focal = np.real(_spectral_values(self.focal_length, omega, "focal_length"))
@@ -1134,24 +1224,29 @@ class ThinLens:
             raise CouplingError(msg)
         wavenumber = np.real(_index(state.medium, state.grid))[band] * omega / C
         x, y = _nodes(state.space)
+        x, y = x - at[0], y - at[1]
         square = {None: x * x + y * y, "x": x * x, "y": y * y}[self.axis]
         curvature = wavenumber / (2 * focal)
         transmission = np.exp(-1j * square[:, None] * curvature[None, :])
         gradient = np.sqrt(square)[:, None] * np.abs(2 * curvature)[None, :]
+        return _apply_screen(
+            state,
+            transmission,
+            element=self._label(),
+            model_error=self.model_error,
+            phase_only=True,
+            gradient=gradient,
+        )
+
+    def _label(self) -> str:
+        """Return the lens's name in reports and warnings."""
         focus = (
             f"f={self.focal_length:g} m"
             if isinstance(self.focal_length, float | int)
             else "chromatic f"
         )
         along = "" if self.axis is None else f", axis={self.axis}"
-        return _apply_screen(
-            state,
-            transmission,
-            element=f"ThinLens({focus}{along})",
-            model_error=self.model_error,
-            phase_only=True,
-            gradient=gradient,
-        )
+        return f"ThinLens({focus}{along})"
 
     def _check_axis(self, space: RadialGrid | FreeGrid) -> None:
         """Refuse an axis that is unknown, or that the grid does not have."""
@@ -1216,10 +1311,11 @@ class Aperture:
         unused for ``hard``. Default 0.
     kind : {'hard', 'tanh', 'rcos', 'supergauss'}
         Edge profile. Default ``'hard'``.
-    centre : tuple of float
-        Centre ``(x, y)`` in m in the local frame; a radial grid needs the axis. A
-        half-plane's edge is at the coordinate it names, and the other must be zero,
-        as must a slit's y.
+    centre : tuple of float or None
+        Centre ``(x, y)`` in m, in the plane's own axes from its path axis, wherever
+        the plane holds its beam (:attr:`SpatialState.held`). None, the default, is the
+        path axis; a radial grid needs it. A half-plane's edge is at the coordinate it
+        names, and the other must be zero, as must a slit's y.
     weighting : {'amplitude', 'quadrature'}
         ``'amplitude'`` applies ``W`` to the field, ``'quadrature'`` applies
         ``sqrt(W)``. Default ``'amplitude'``.
@@ -1230,6 +1326,10 @@ class Aperture:
     extent : tuple of float, float or None
         The full widths ``(D_x, D_y)`` of an ellipse or a rectangle in m, or the one
         full width ``D_x`` of a slit, positive; ``None`` for any other shape.
+    warn_offset : bool
+        Whether :func:`solprop.coupling.transport` warns
+        (:class:`~solprop.exceptions.OffAxisWarning`) when an aperture without a stated
+        centre meets a beam off the path axis. Default True.
 
     Examples
     --------
@@ -1244,10 +1344,11 @@ class Aperture:
     model_error: float
     edge: float = 0.0
     kind: Literal["hard", "tanh", "rcos", "supergauss"] = "hard"
-    centre: tuple[float, float] = (0.0, 0.0)
+    centre: tuple[float, float] | None = None
     weighting: Literal["amplitude", "quadrature"] = "amplitude"
     shape: ApertureShape | Literal["slit"] | None = None
     extent: tuple[float, float] | float | None = None
+    warn_offset: bool = True
 
     def __post_init__(self) -> None:
         """Store a circle as ``None``, so naming the default records nothing new."""
@@ -1271,9 +1372,9 @@ class Aperture:
         ------
         CouplingError
             If the weighting is unknown; the centre is not finite; an off-axis aperture
-            or anything but a circle is asked of a radial grid; a shape with an edge in
-            y is asked of a line; the shape's measures break their rules; or a slit
-            keeps no node.
+            or anything but a circle is asked of a radial grid, or its plane holds a
+            shift; a shape with an edge or a centre in y is asked of a line; the shape's
+            measures break their rules; or a slit keeps no node.
 
         Warns
         -----
@@ -1284,15 +1385,7 @@ class Aperture:
         if self.weighting not in ("amplitude", "quadrature"):
             msg = f"weighting is 'amplitude' or 'quadrature', got {self.weighting!r}"
             raise CouplingError(msg)
-        if not np.all(np.isfinite(self.centre)):
-            msg = f"an aperture's centre must be finite, got {self.centre}"
-            raise CouplingError(msg)
-        if isinstance(state.space, RadialGrid) and any(self.centre):
-            msg = (
-                "an off-axis aperture breaks cylindrical symmetry: use a Cartesian "
-                "FreeGrid"
-            )
-            raise CouplingError(msg)
+        at = _window_centre(state, self.centre, "aperture")
         if isinstance(state.space, LineGrid) and self.shape not in (
             "slit",
             "half_plane_x_ge",
@@ -1309,24 +1402,23 @@ class Aperture:
             msg = "extent is an ellipse's or a rectangle's; a circle has a radius"
             raise CouplingError(msg)
         if self.shape is None:
-            distance = np.hypot(x - self.centre[0], y - self.centre[1])
+            distance = np.hypot(x - at[0], y - at[1])
             weight = aperture_profile(distance, self.radius, self.edge, self.kind)
         else:
-            weight = self._shaped_weight(isinstance(state.space, RadialGrid), x, y)
+            weight = self._shaped_weight(isinstance(state.space, RadialGrid), x, y, at)
         amplitude = np.sqrt(weight) if self.weighting == "quadrature" else weight
         n_band = int(np.sum(_band(state.grid)))
         transmission = np.repeat(amplitude[:, None], n_band, axis=1).astype(complex)
-        outline = f"radius={self.radius:g} m" if self.shape is None else f"{self.shape}"
         realised: dict[str, float] = {}
         if self.shape == "slit":
             assert isinstance(state.space, FreeGrid)  # a radial grid refused the slit
-            width = self._realised_width(state.space, weight)
+            width = self._realised_width(state.space, weight, at[0])
             if self.kind == "hard":
                 realised["realised_width"] = width
         result = _apply_screen(
             state,
             transmission,
-            element=(f"Aperture({outline}, {self.kind}, {self.weighting})"),
+            element=self._label(),
             model_error=self.model_error,
             phase_only=False,
             notes=(
@@ -1341,19 +1433,32 @@ class Aperture:
             report=replace(report, diagnostics={**report.diagnostics, **realised}),
         )
 
+    def _label(self) -> str:
+        """Return the aperture's name in reports and warnings."""
+        outline = f"radius={self.radius:g} m" if self.shape is None else f"{self.shape}"
+        return f"Aperture({outline}, {self.kind}, {self.weighting})"
+
     def _realised_width(
-        self, space: FreeGrid, weight: Float[np.ndarray, " n_nodes"]
+        self, space: FreeGrid, weight: Float[np.ndarray, " n_nodes"], at: float
     ) -> float:
         """Return the width of the nodes a slit keeps, m, and check a hard one's.
 
         A slit that keeps none is refused, and a hard one far off its width warns.
 
         - ``weight``: the slit's weight at the nodes, in ``[0, 1]``.
+        - ``at``: the slit's centre in the window, m.
         """
         row = weight[: space.n_x]  # every row is the same
         kept = int(np.count_nonzero(row > _OCCUPIED))
         spacing = float(space.x[1] - space.x[0])
         asked = self._slit_width()
+        if kept == 0 and abs(at) > np.max(np.abs(space.x)):
+            msg = (
+                f"a {self.kind} slit of {asked:.4g} m lies {at:+.4g} m from the "
+                "window's centre, outside the window, and passes nothing: move it or "
+                "the beam, or widen the window"
+            )
+            raise CouplingError(msg)
         if kept == 0:
             msg = (
                 f"a {self.kind} slit of {asked:.4g} m keeps no node of a grid of "
@@ -1392,10 +1497,12 @@ class Aperture:
         radial: bool,
         x: Float[np.ndarray, " n_nodes"],
         y: Float[np.ndarray, " n_nodes"],
+        at: tuple[float, float],
     ) -> Float[np.ndarray, " n_nodes"]:
         """Return the weight of a shape other than a circle at the nodes.
 
         - ``x``, ``y``: the nodes in m, shape ``(n_nodes,)``.
+        - ``at``: the shape's centre in the window, m.
         - Returns: the weight in ``[0, 1]``, shape ``(n_nodes,)``.
         """
         shape = self.shape
@@ -1411,12 +1518,14 @@ class Aperture:
             msg = f"a radius is a circle's; give zero for a {shape}, and extent"
             raise CouplingError(msg)
         off_axis = 1 if slit or shape.startswith("half_plane_x") else 0
-        if (half_plane or slit) and self.centre[off_axis] != 0:
+        # The stated centre: a held shift on that axis moves no edge.
+        across = 0.0 if self.centre is None else self.centre[off_axis]
+        if (half_plane or slit) and across != 0:
             msg = f"a {shape} has edges on one axis; its other centre must be zero"
             raise CouplingError(msg)
         try:
             if shape == "slit":
-                offset = x - self.centre[0]
+                offset = x - at[0]
                 half = self._slit_width() / 2
                 if self.kind == "hard":
                     # A node on an edge is in at the left one and out at the right one,
@@ -1429,7 +1538,7 @@ class Aperture:
             outline = aperture_outline(shape, 0.0, widths, self.edge, self.kind)
         except OutputError as error:
             raise CouplingError(str(error)) from error
-        return outline.weight(self.centre[0] - x, self.centre[1] - y)
+        return outline.weight(at[0] - x, at[1] - y)
 
     def _full_widths(self, shape: str, half_plane: bool) -> tuple[float, float]:
         """Return a shape's checked full widths in x and y, m; zero for a half-plane."""
@@ -1459,18 +1568,30 @@ class TransmissionMask:
         ``T(x, y, omega)`` in the optics convention (positions in m, shape
         ``(n_nodes,)``; band angular frequencies in rad/s, shape ``(n_band,)``;
         a result broadcasting to ``(n_nodes, n_band)``), or samples at the
-        state's nodes, shape ``(n_nodes,)`` or ``(n_nodes, n_band)``. A
+        state's nodes, shape ``(n_nodes,)`` or ``(n_nodes, n_band)``. A function takes
+        positions from the mask's `centre`; samples are the window's own, so they need
+        that centre on the path axis and a plane that holds no shift. A
         function on a radial grid must not depend on the azimuth. A line, uniform
         in y, takes no mask. ``|T| <= 1`` everywhere.
     model_error : float
         Required thin-screen budget in (0, 1).
     phase_only : bool
         Declare ``|T| = 1``: the local loss is then exactly zero. Default False.
+    centre : tuple of float or None
+        Where a function's origin lies, ``(x, y)`` in m, in the plane's own axes from
+        its path axis, wherever the plane holds its beam (:attr:`SpatialState.held`).
+        None, the default, is the path axis; a radial grid needs it.
+    warn_offset : bool
+        Whether :func:`solprop.coupling.transport` warns
+        (:class:`~solprop.exceptions.OffAxisWarning`) when a mask without a stated
+        centre meets a beam off the path axis. Default True.
     """
 
     transmission: _Transmission | ArrayLike
     model_error: float
     phase_only: bool = False
+    centre: tuple[float, float] | None = None
+    warn_offset: bool = True
 
     def apply(self, state: SpatialState) -> ElementResult:
         """Apply the mask.
@@ -1488,9 +1609,10 @@ class TransmissionMask:
         Raises
         ------
         CouplingError
-            If sampled values have the wrong shape, a declared phase-only mask
-            changes the modulus, a function depends on the azimuth on a radial
-            grid, or the plane is a line.
+            If sampled values have the wrong shape or do not lie on the path axis, a
+            declared phase-only mask changes the modulus, a function depends on the
+            azimuth on a radial grid, a radial grid is given a centre or its plane
+            holds a shift, or the plane is a line.
         """
         if isinstance(state.space, LineGrid):
             msg = (
@@ -1499,6 +1621,7 @@ class TransmissionMask:
                 "Aperture slit, a cylindrical ThinLens or a Cartesian FreeGrid"
             )
             raise CouplingError(msg)
+        at = _window_centre(state, self.centre, "mask")
         band = _band(state.grid)
         omega = state.grid.omega[band]
         n_nodes = state.space.n_columns
@@ -1510,9 +1633,17 @@ class TransmissionMask:
             else:
                 x, y = _nodes(state.space)
                 values = _evaluate_transmission(
-                    self.transmission, x, y, omega, "TransmissionMask"
+                    self.transmission, x - at[0], y - at[1], omega, "TransmissionMask"
                 )
         else:
+            if any(at) or any(state.held):
+                msg = (
+                    "a TransmissionMask's samples are the window's own, so they need "
+                    f"the centre on the path axis, got {self.centre}, and a plane that "
+                    f"holds no shift, got {state.held} m: give the mask as a function "
+                    "T(x, y, omega), or put the beam on the axis with Recentre()"
+                )
+                raise CouplingError(msg)
             array = np.asarray(self.transmission, dtype=np.complex128)
             if array.ndim == 1:
                 array = array[:, None]
@@ -1549,14 +1680,18 @@ class TransmissionMask:
 class Alignment:
     """A lateral displacement and a paraxial tilt of a Cartesian or line field.
 
-    The field is tilted about the plane's origin and then displaced rigidly:
+    The field is tilted about the path axis and then displaced rigidly:
     ``E'(x, y) = T(x - d_x, y - d_y) E(x - d_x, y - d_y)`` with the optics-convention
     tilt ``T = exp(+i k (x sin(theta_x) + y sin(theta_y)))``, ``k`` the medium's
-    real wave number. A positive displacement moves the beam towards +x (+y); a
-    positive tilt makes it propagate towards +x (+y). The displacement is exact in
-    the periodic DFT representation; the tilt is a phase screen certified against
-    `model_error`. A radial grid refuses both. A line refuses a tilt in y, and a
-    displacement in y leaves its field, uniform in y, as it is.
+    real wave number and ``x``, ``y`` counted from the path axis, wherever the plane
+    holds its beam (:attr:`SpatialState.held`); the pivot sets a constant phase alone. A
+    positive displacement moves the beam towards +x (+y); a positive tilt makes it
+    propagate towards +x (+y). The displacement is exact in the periodic DFT
+    representation, and one that carries more than 1e-4 of the field past the window's
+    edge is refused; the report gives that share as ``wrapped_share``. The tilt is a
+    phase screen certified against `model_error`. A radial grid refuses both. A line
+    refuses a tilt in y, and a displacement in y leaves its field, uniform in y, as it
+    is.
 
     Attributes
     ----------
@@ -1590,7 +1725,8 @@ class Alignment:
         ------
         CouplingError
             If a nonzero alignment is asked of a radial grid or a y tilt of a line,
-            or a tilt has no budget or exceeds it.
+            a tilt has no budget or exceeds it, or the displacement carries more than
+            1e-4 of the field past the window's edge.
         """
         values = (*self.displacement, *self.tilt)
         if not all(math.isfinite(value) for value in values) or any(
@@ -1625,6 +1761,8 @@ class Alignment:
             index = np.real(_index(state.medium, state.grid))[band]
             wavenumber = index * state.grid.omega[band] / C
             x, y = _nodes(space)
+            axis = _window_centre(state, None, "tilt")
+            x, y = x - axis[0], y - axis[1]
             projection = x * math.sin(self.tilt[0]) + y * math.sin(self.tilt[1])
             slope = math.hypot(math.sin(self.tilt[0]), math.sin(self.tilt[1]))
             result = _apply_screen(
@@ -1636,14 +1774,16 @@ class Alignment:
                 gradient=np.broadcast_to(slope * wavenumber, (x.size, wavenumber.size)),
             )
             current = result.state
-        shift = translation_factor(space, self.displacement)
-        moved = current.with_spectrum(shift[:, None, None] * current.spectrum)
+        spectrum, wrapped = _translated(current, self.displacement, "Alignment")
+        moved = current.with_spectrum(spectrum)
         flux = _flux(state)
         measured_in = _measure(state, flux)
         measured_out = _measure(moved, flux)
         label = f"Alignment(displacement={self.displacement} m, tilt={self.tilt} rad)"
         if result is None:
-            return ElementResult(moved, _report(label, measured_in, measured_out))
+            extras = _Extras(diagnostics={"wrapped_share": wrapped})
+            report = _report(label, measured_in, measured_out, extras=extras)
+            return ElementResult(moved, report)
         report = replace(
             result.report,
             element=label,
@@ -1652,6 +1792,7 @@ class Alignment:
             diagnostics={
                 **result.report.diagnostics,
                 "per_component_out": measured_out.component,
+                "wrapped_share": wrapped,
             },
             approximation_error=measured_out.energy
             - measured_in.energy
@@ -2050,11 +2191,8 @@ class Mirror:
         if float(frame[2] @ incident) < 1 - _FRAME_TOLERANCE:
             msg = "the plane does not propagate along the mirror's incident direction"
             raise CouplingError(msg)
-        p_in = np.cross(s_axis, incident)
         p_out = np.cross(s_axis, outgoing)
-        rotation = np.array(
-            [[p_in @ frame[0], p_in @ frame[1]], [s_axis @ frame[0], s_axis @ frame[1]]]
-        )
+        rotation = self._rotation(frame)
         omega = state.grid.omega[_band(state.grid)]
         r_p = _spectral_values(self.reflectivity_p, omega, "reflectivity_p")
         r_s = _spectral_values(self.reflectivity_s, omega, "reflectivity_s")
@@ -2063,7 +2201,7 @@ class Mirror:
         diagonal[:, 1, 1] = r_s
         jones = np.einsum("ba,kbc,cd->kad", rotation, diagonal, rotation)
         _check_passive_jones(jones, "Mirror")
-        image = rotation.T @ np.diag([-1.0, 1.0]) @ rotation
+        image = self._image(frame)
         flips = (False, False)
         if isinstance(state.space, FreeGrid):
             flips = _mirror_flips(state.space, image)
@@ -2087,6 +2225,19 @@ class Mirror:
             element="Mirror",
             extras=_Extras(notes=("p = s x k for both beams; no conjugation",)),
         )
+
+    def _rotation(self, frame: Float[np.ndarray, "3 3"]) -> Float[np.ndarray, "2 2"]:
+        """Return the incoming p and s directions, the rows, on a frame's x and y."""
+        incident, _, s_axis = self._geometry()
+        p_in = np.cross(s_axis, incident)
+        return np.array(
+            [[p_in @ frame[0], p_in @ frame[1]], [s_axis @ frame[0], s_axis @ frame[1]]]
+        )
+
+    def _image(self, frame: Float[np.ndarray, "3 3"]) -> Float[np.ndarray, "2 2"]:
+        """Return the map of positions, on a frame's x and y, that reverses p."""
+        rotation = self._rotation(frame)
+        return rotation.T @ np.diag([-1.0, 1.0]) @ rotation
 
 
 def _mirror_flips(

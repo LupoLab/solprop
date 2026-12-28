@@ -22,6 +22,9 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.off_axis`: :class:`~solprop.coupling.off_axis.Recentre` puts a
+  beam back on its path axis, and the ledger behind the warning of a beam off it
+  (SEP 62).
 - :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
   move out of the time window.
 - :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
@@ -72,6 +75,7 @@ from solprop.coupling.models import (
     CouplingModel,
     ScalarModeBasis,
 )
+from solprop.coupling.off_axis import Recentre
 from solprop.coupling.outcouple import Outcouple, OutcoupleResult
 from solprop.coupling.plane import (
     PLANE_KINDS,
@@ -141,6 +145,7 @@ __all__ = [
     "PlaneProvenance",
     "PlaneReference",
     "PolarisationTransform",
+    "Recentre",
     "RegridReport",
     "ScalarModeBasis",
     "SpectralCalibration",
