@@ -606,6 +606,15 @@ class GasFlowWarning(SolpropWarning):
     """A steady-flow gas fill leaves the regime its laminar continuum law describes."""
 
 
+class RadialPlateWarning(SolpropWarning):
+    """A plate on a radial plane does not keep the field axisymmetric.
+
+    Issued by :func:`solprop.coupling.plate_radial.radial_plate` where the error of
+    keeping it so, computed from the plane's own light, exceeds the warning level or has
+    not converged (SEP 62 section 4.7). The remedy is a Cartesian plane.
+    """
+
+
 class RamanTemperatureWarning(SolpropWarning):
     """Rotational Raman populations are held at one temperature; the gas's varies."""
 

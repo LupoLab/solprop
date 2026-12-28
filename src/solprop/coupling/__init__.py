@@ -28,6 +28,8 @@
   energy flux, and the share of it that a move carries past the window's edge (SEP 62).
 - :mod:`~solprop.coupling.plate_wrap`: the shares that a birefringent plate moves out of
   the window in time and in space (SEP 62).
+- :mod:`~solprop.coupling.plate_radial`: an untilted plate on a radial plane, one matrix
+  a ring, with the error of keeping the field axisymmetric (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
 spatial plane's power metric is its exact axial Poynting flux
