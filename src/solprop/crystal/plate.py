@@ -47,6 +47,7 @@ although a wave propagates inside (``masked``; SEP 8 section 4.5).
 
 import dataclasses
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal, NamedTuple, get_args
 
@@ -506,16 +507,53 @@ class PlateSolver:
             If a medium has no positive real index at a bin, the plate has gain, or a
             crystal's index models do not hold there.
         """
-        arrays = (np.asarray(which), np.asarray(kappa_x), np.asarray(kappa_y))
-        shape = np.broadcast_shapes(*(array.shape for array in arrays))
-        flat = (np.broadcast_to(array, shape).reshape(-1) for array in arrays)
-        transfer = self._solve_flat(self._bins(omega, moves), omega, *flat)
-        shaped = {
-            name: value.reshape(shape + value.shape[1:])
-            for name, value in vars(transfer).items()
-            if value is not None
-        }
-        return dataclasses.replace(transfer, **shaped)
+        return self.at(omega, moves=moves)(which, kappa_x, kappa_y)
+
+    def at(
+        self, omega: Float[np.ndarray, " n_bin"], *, moves: bool = False
+    ) -> Callable[[np.ndarray, np.ndarray, np.ndarray], PlateTransfer]:
+        """Evaluate the media at some frequencies, for solves in several calls.
+
+        A solve in blocks evaluates the index models once this way, and may run its
+        blocks in threads: a crystal's evaluation sets warning filters, which belong to
+        the whole process.
+
+        Parameters
+        ----------
+        omega : numpy.ndarray
+            The angular frequencies of the bins, as for :meth:`solve`.
+        moves : bool, optional
+            As for :meth:`solve`. Default False.
+
+        Returns
+        -------
+        callable
+            :meth:`solve` on these bins, as a function of `which`, `kappa_x` and
+            `kappa_y`.
+
+        Raises
+        ------
+        CrystalError
+            As :meth:`solve`.
+        """
+        bins = self._bins(omega, moves)
+
+        def _solve(
+            which: np.ndarray, kappa_x: np.ndarray, kappa_y: np.ndarray
+        ) -> PlateTransfer:
+            """Solve some waves on these bins."""
+            arrays = (np.asarray(which), np.asarray(kappa_x), np.asarray(kappa_y))
+            shape = np.broadcast_shapes(*(array.shape for array in arrays))
+            flat = (np.broadcast_to(array, shape).reshape(-1) for array in arrays)
+            transfer = self._solve_flat(bins, omega, *flat)
+            shaped = {
+                name: value.reshape(shape + value.shape[1:])
+                for name, value in vars(transfer).items()
+                if value is not None
+            }
+            return dataclasses.replace(transfer, **shaped)
+
+        return _solve
 
     def centre(
         self, omega0: float, kappa: tuple[float, float] = (0.0, 0.0)
