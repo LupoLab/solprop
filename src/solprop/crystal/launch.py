@@ -166,7 +166,7 @@ class ExternalBeam:
     def __post_init__(self) -> None:
         """Refuse a direction, polarisation or azimuth that is not one."""
         needed = "each of the two finite tilts of angle"
-        if np.shape(self.angle) != (2,):
+        if _shape(self.angle) != (2,):
             msg = f"angle must be two finite tilts, got {self.angle!r}"
             raise CrystalError(msg)
         # Adding 0.0 turns -0.0 into 0.0: one direction has one record.
@@ -815,7 +815,7 @@ class CrystalLaunch(Displayed):
         >>> launch.members[0].external.angle
         (0.05, 0.0)
         """
-        if np.ndim(angle) == 0:
+        if _shape(angle) == ():
             angle = finite_real(angle, "angle", CrystalError)
             if azimuth is None:
                 msg = (
@@ -1070,6 +1070,14 @@ def _refuse_non_energy(pulse: Pulse) -> None:
             "(J, J/m or J/m^2 by grid)"
         )
         raise CrystalError(msg)
+
+
+def _shape(value: object) -> tuple[int, ...] | None:
+    """Return a value's shape as an array, ``None`` for a ragged sequence."""
+    try:
+        return np.shape(cast("np.ndarray", value))
+    except ValueError:
+        return None
 
 
 def _two_components(jones: object) -> tuple[complex, complex] | None:
