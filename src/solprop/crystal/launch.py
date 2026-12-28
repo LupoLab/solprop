@@ -222,6 +222,12 @@ class SampledLaunch:
     Two sampled launches compare by identity. The run's record holds everything but
     the array, which its digest stands for (section 6.6).
 
+    The values are coefficients of the raw (unscaled) forward transforms in time and
+    across the beam, so their scale depends on the grid. The run's grid must have the
+    spacings and windows of the grid they were sampled on: only the shape can be
+    checked, and samples from another grid of the same shape are launched with another
+    energy, unrefused.
+
     Attributes
     ----------
     samples : numpy.ndarray
@@ -819,6 +825,10 @@ class CrystalLaunch(Displayed):
         gauge: str | None = None,
     ) -> "CrystalLaunch":
         """Return a launch of a sampled field inside the crystal, used as given.
+
+        The values are raw forward-transform coefficients in time and across the beam,
+        whose scale depends on the grid. The run's grid must have the same spacings
+        and windows as theirs, not only the same shape, which is all that is checked.
 
         Parameters
         ----------
