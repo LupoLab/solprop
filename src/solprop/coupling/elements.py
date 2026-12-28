@@ -49,7 +49,13 @@ from scipy.special import j0
 from solprop import fourier
 from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
-from solprop.coupling.flux import column_flux
+from solprop.coupling.flux import (
+    column_flux,
+    equal_flux_frame,
+    per_component_flux,
+    polarised_density,
+    polarised_weights,
+)
 from solprop.coupling.moves import share_outside_window
 from solprop.exceptions import (
     CouplingError,
@@ -74,7 +80,6 @@ from solprop.spatial import (
     SpatialMedium,
     aperture_outline,
     aperture_profile,
-    spatial_energy,
 )
 
 __all__ = [
@@ -284,25 +289,35 @@ class ScreenCertificate:
     r"""The single-field thin-screen admission record of SEP 31 §4.6.
 
     A thin screen is exact in the local reference measure
-    :math:`U_0=\int Y_0|\tilde E|^2\,d\kappa\,d\omega/2` with
-    :math:`Y_0=\operatorname{Re}n\,\varepsilon_0c`; the physical axial energy
-    :math:`U_Y` weighs each plane wave by :math:`\cos\theta` in a transparent
-    medium. With :math:`1-\cos\theta_*=\epsilon_m/8`, the defect
-    :math:`d(E)=(1-\cos\theta_*)U_{0,\rm cone}+U_{0,\rm tail}` bounds
-    :math:`U_0-U_Y`, and the screen is admitted when
-    :math:`[d(E_{\rm in})+d(E_{\rm out})]/U_Y(E_{\rm in})` plus the numerical
-    error is at most :math:`\epsilon_m`.
+    :math:`U_0=\int Y_0|\tilde{\mathbf E}_\perp|^2\,d\kappa\,d\omega/2` with
+    :math:`Y_0=\operatorname{Re}n\,\varepsilon_0c`, which weighs every plane wave
+    alike. The energy :math:`U` is the exact axial flux, in which an s wave weighs
+    :math:`\cos\theta` of that and a p wave :math:`1/\cos\theta` in a transparent
+    medium. The defect (SEP 62 section 4.2)
+
+    .. math::
+
+        d(E)=\tfrac12\int Y_0\left[(1-\cos\theta)|\tilde{\mathbf E}_s|^2
+        +\left(\frac1{\cos\theta}-1\right)|\tilde{\mathbf E}_q|^2\right]
+        d\kappa\,d\omega,
+
+    with :math:`\tilde{\mathbf E}_q` and :math:`\tilde{\mathbf E}_s` the parts of the
+    transverse field along and across the wave's transverse wave vector, bounds
+    :math:`|U_0-U|`. An absorbing medium takes its own two weights
+    (:func:`solprop.coupling.flux.polarised_weights`), and an evanescent wave, which
+    carries no flux, counts whole. The two parts are added in magnitude, since their
+    signed sum cancels on a ring. The screen is admitted when
+    :math:`[d(E_{\rm in})+d(E_{\rm out})]/U(E_{\rm in})` plus the numerical error is at
+    most :math:`\epsilon_m`.
 
     Attributes
     ----------
     model_error : float
         The required budget :math:`\epsilon_m`, in (0, 1).
-    cone_cosine : float
-        :math:`\cos\theta_* = 1 - \epsilon_m/8`.
     defect_in, defect_out : float
         :math:`d(E)` of the input and output fields, J (reference measure).
     reference_energy : float
-        :math:`U_Y(E_{\rm in})`, J.
+        :math:`U(E_{\rm in})`, the input plane's energy, J.
     numerical_error : float
         Relative numerical and domain error added to the ratio: the transform
         round trip's energy discrepancy bound :math:`2\delta+\delta^2` plus the
@@ -317,7 +332,6 @@ class ScreenCertificate:
     """
 
     model_error: float
-    cone_cosine: float
     defect_in: float
     defect_out: float
     reference_energy: float
@@ -401,7 +415,10 @@ class ElementReport:
         True for an operation that is not a passive physical element: a negative
         length, an inverse phase or a backward propagation.
     diagnostics : collections.abc.Mapping
-        Element-specific numbers (sampling and wrap shares, bounds), read-only.
+        ``per_component_in`` and ``per_component_out``, the plane energies without the
+        axial field component's share (SEP 34's measure,
+        :meth:`solprop.coupling.plane.FieldPlane.component_energy`), in the same unit,
+        and element-specific numbers (sampling and wrap shares, bounds). Read-only.
     notes : tuple of str
         Element-specific statements, such as the factors of a chain.
     """
@@ -561,10 +578,13 @@ class _Measured:
         Total energy in J.
     spectrum : numpy.ndarray
         Energy per bin in J.
+    component : float
+        Total without the axial field component's share, J: a diagnostic.
     """
 
     energy: float
     spectrum: Float[np.ndarray, " n_omega"]
+    component: float
 
 
 def _measure(
@@ -575,90 +595,67 @@ def _measure(
     """Measure the physical energy of a state, its axial field component included.
 
     - ``spectrum``: another spectrum on the state's plane; the state's own by default.
-    - Returns: total and per-bin energy, J.
+    - Returns: total and per-bin energy, J, and the total without the axial component.
     """
     grid, space = state.grid, state.space
     spectrum = state.spectrum if spectrum is None else spectrum
-    total = np.zeros(grid.n_omega)
+    total, component = np.zeros(grid.n_omega), np.zeros(grid.n_omega)
     for columns in flux.chunks():
-        density = column_flux(
-            spectrum[columns],
-            flux.admittance(columns),
-            grid.omega,
-            space,
-            columns=columns,
-        )
-        total += np.sum(space.spectral_weights[columns, None] * density, axis=0)
+        samples, admittance = spectrum[columns], flux.admittance(columns)
+        density = column_flux(samples, admittance, grid.omega, space, columns=columns)
+        parseval = space.spectral_weights[columns, None]
+        total += np.sum(parseval * density, axis=0)
+        component += np.sum(parseval * per_component_flux(samples, admittance), axis=0)
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
     bins = flux.energy_scale * weights * total
-    return _Measured(float(np.sum(bins)), bins)
+    reading = float(np.sum(flux.energy_scale * weights * component))
+    return _Measured(float(np.sum(bins)), bins, reading)
 
 
 @dataclass(frozen=True)
-class _Angular:
-    """The reference-measure content of a plane split by propagation angle.
+class _Reference:
+    """A plane's content in the local reference measure, and its defect.
 
     Attributes
     ----------
-    cone : float
-        Content of propagating columns inside the cone, J.
-    tail : float
-        Content outside the cone, nonpropagating columns included, J.
+    total : float
+        The whole content ``U_0``, J.
     evanescent : float
-        Content of nonpropagating columns, J; part of `tail`.
+        Content of nonpropagating columns, J; part of `total` and of `defect`.
+    defect : float
+        The bound on ``|U_0 - U|``, ``U`` the plane's energy, J.
     """
 
-    cone: float
-    tail: float
+    total: float
     evanescent: float
-
-    @property
-    def total(self) -> float:
-        """Return the whole reference-measure content.
-
-        - Returns: ``cone + tail`` in J.
-        """
-        return self.cone + self.tail
+    defect: float
 
 
-def _angular_content(
-    state: SpatialState, flux: SpatialFlux, cone_cosine: float
-) -> _Angular:
-    r"""Split the local reference measure :math:`U_0` by propagation angle.
+def _reference_content(state: SpatialState, flux: SpatialFlux) -> _Reference:
+    r"""Compare the local reference measure :math:`U_0` with the exact flux.
 
-    :math:`U_0` weighs each column with :math:`Y_0=\operatorname{Re}n\,\varepsilon_0c`
-    in place of the axial admittance; the obliquity of a propagating column is the
-    admittance over the index, :math:`\cos\theta`.
-
-    - ``cone_cosine``: :math:`\cos\theta_*`; columns with a smaller obliquity are the
-      tail.
-    - Returns: the split content, J.
+    :math:`U_0` weighs each column with :math:`Y_0=\operatorname{Re}n\,\varepsilon_0c`.
+    An s wave's flux is below its content and a p wave's above it. The two differences
+    are added in magnitude: their signed sum bounds the energy too, but it cancels to
+    second order in the angle on a circular wave or a radial ring, and would certify a
+    steep one.
     """
-    grid = state.grid
+    grid, space = state.grid, state.space
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
     index = np.real(_index(state.medium, grid))
-    cone = tail = evanescent = 0.0
+    total = evanescent = defect = 0.0
     for columns in flux.chunks():
-        density = np.sum(np.abs(state.spectrum[columns]) ** 2, axis=1)
-        content = (
-            flux.energy_scale
-            * state.space.spectral_weights[columns, None]
-            * (weights * index)
-            * density
+        scale = flux.energy_scale * weights * space.spectral_weights[columns, None]
+        parts = polarised_density(state.spectrum[columns], space, columns=columns)
+        measures = polarised_weights(
+            flux.admittance(columns), grid.omega, space, columns=columns
         )
-        admittance = np.real(flux.admittance(columns))
-        cosine = np.divide(
-            admittance,
-            index,
-            out=np.zeros_like(admittance),
-            where=index > 0,
-        )
-        propagating = admittance > 0
-        inside = propagating & (cosine >= cone_cosine)
-        cone += float(np.sum(content[inside]))
-        tail += float(np.sum(content[~inside]))
-        evanescent += float(np.sum(content[~propagating]))
-    return _Angular(cone, tail, evanescent)
+        content = scale * index * (parts[0] + parts[1])
+        total += float(np.sum(content))
+        evanescent += float(np.sum(content[measures[0] <= 0]))
+        for part, measure in zip(parts, measures, strict=True):
+            defect += float(np.sum(scale * np.abs(measure - index) * part))
+    return _Reference(total, evanescent, defect)
 
 
 def _reference_norm(
@@ -783,6 +780,8 @@ def _report(
 ) -> ElementReport:
     """Close an element's ledger and build its report.
 
+    The diagnostics gain both planes' readings without the axial component.
+
     - ``specified_loss``: declared loss, J.
     - ``removed``: intentional removal, J.
     - ``numerical_error``: estimated numerical error, J.
@@ -803,7 +802,11 @@ def _report(
         certificate=extras.certificate,
         calibration=extras.calibration,
         reconstruction=extras.reconstruction,
-        diagnostics=extras.diagnostics,
+        diagnostics={
+            "per_component_in": measured_in.component,
+            "per_component_out": measured_out.component,
+            **extras.diagnostics,
+        },
         notes=extras.notes,
     )
 
@@ -938,16 +941,17 @@ def _apply_screen(
     # Numerical and domain error: the synthesis round trip, plus the field at the
     # window's edge before and after, which the representation may wrap or clip.
     numerical = _round_trip_error(state) + _edge_share(state) + _edge_share(after)
-    certificate = _screen_certificate(
-        state, after, flux, model_error=model_error, numerical=numerical
+    content_in, content_out = (
+        _reference_content(plane, flux) for plane in (state, after)
     )
-    local_loss = 0.0
-    if not phase_only:
-        cosine = certificate.cone_cosine
-        local_loss = (
-            _angular_content(state, flux, cosine).total
-            - _angular_content(after, flux, cosine).total
-        )
+    certificate = _screen_certificate(
+        content_in,
+        content_out,
+        measured_in.energy,
+        model_error=model_error,
+        numerical=numerical,
+    )
+    local_loss = 0.0 if phase_only else content_in.total - content_out.total
     report = _report(
         element,
         measured_in,
@@ -962,39 +966,34 @@ def _apply_screen(
 
 
 def _screen_certificate(
-    before: SpatialState,
-    after: SpatialState,
-    flux: SpatialFlux,
+    before: _Reference,
+    after: _Reference,
+    energy: float,
     *,
     model_error: float,
     numerical: float,
 ) -> ScreenCertificate:
-    """Evaluate the thin-screen defect on input and output and admit or refuse.
+    """Admit or refuse a screen by the defects of its input and output.
 
+    - ``energy``: the input plane's energy, J.
     - ``model_error``: the budget in (0, 1).
     """
-    cosine = 1 - model_error / 8
-    if not np.any(before.spectrum):
-        return ScreenCertificate(model_error, cosine, 0.0, 0.0, 0.0, 0.0, 0.0, True)
-    content_in = _angular_content(before, flux, cosine)
-    content_out = _angular_content(after, flux, cosine)
-    defect_in = (1 - cosine) * content_in.cone + content_in.tail
-    defect_out = (1 - cosine) * content_out.cone + content_out.tail
-    reference = spatial_energy(before.spectrum, flux)
-    if reference <= 0:
+    if before.total == 0:
+        return ScreenCertificate(model_error, 0.0, 0.0, 0.0, 0.0, 0.0, True)
+    if energy <= 0:
         msg = "a thin screen's input carries no forward flux to certify against"
         raise CouplingError(msg)
-    ratio = (defect_in + defect_out) / reference + numerical
+    ratio = (before.defect + after.defect) / energy + numerical
     if ratio > model_error:
         msg = (
             f"the thin-screen defect is {ratio:.3e} of the input energy, beyond "
-            f"model_error={model_error:g}: the field leaves the paraxial cone "
-            "cos(theta*) = 1 - model_error/8 or the transform is not resolved; "
+            f"model_error={model_error:g}: the field before or after the screen holds "
+            "waves too steep for a thin screen, or the transform is not resolved; "
             "relax the budget only if a larger axial-flux error is acceptable"
         )
         raise CouplingError(msg)
     return ScreenCertificate(
-        model_error, cosine, defect_in, defect_out, reference, numerical, ratio, False
+        model_error, before.defect, after.defect, energy, numerical, ratio, False
     )
 
 
@@ -1644,6 +1643,10 @@ class Alignment:
             element=label,
             energy_out=measured_out.energy,
             spectrum_out=measured_out.spectrum,
+            diagnostics={
+                **result.report.diagnostics,
+                "per_component_out": measured_out.component,
+            },
             approximation_error=measured_out.energy
             - measured_in.energy
             + result.report.specified_loss,
@@ -1666,7 +1669,8 @@ def _uniform_result(
     """Account for a spatially uniform map.
 
     A uniform map commutes with the transverse transform: on one medium every
-    column keeps its obliquity, the loss per bin is the energy change per bin and
+    column keeps its obliquity, and a passive map its flux or less
+    (:func:`_apply_jones`), so the loss per bin is the energy change per bin and
     the ledger closes to rounding. Across a medium change the loss is the declared
     reflection and the rest is obliquity.
 
@@ -1699,25 +1703,84 @@ def _uniform_result(
 
 
 def _apply_jones(
-    state: SpatialState, jones: Complex[np.ndarray, "n_band 2 2"]
+    state: SpatialState,
+    jones: Complex[np.ndarray, "n_band 2 2"],
+    flips: tuple[bool, bool] = (False, False),
 ) -> Complex[np.ndarray, "n_modes n_components n_omega"]:
     """Apply an optics-convention Jones matrix per band bin to the stored spectrum.
 
-    A scalar state is polarised along x. It stays scalar when the map creates no
-    y component and becomes a two-component state otherwise.
+    On a Cartesian or line plane the matrix acts on equal-flux amplitudes,
+    ``S(q_out)^-1 J S(q_in)`` (:func:`solprop.coupling.flux.equal_flux_frame`), so a
+    passive matrix never raises the flux of any column (SEP 62 section 4.2). On a radial
+    plane, whose mean metric is the same for both components, in an evanescent column,
+    and where it is a multiple of the identity with no image, it acts on the field.
 
+    A scalar state is polarised along x. It stays scalar when the map creates no y
+    component, or one below the rounding of its energy, and becomes a two-component
+    state otherwise.
+
+    - ``flips``: the axes, x and y, that a mirror images. Each column then lands on its
+      image and takes that column's own ``S``. An even axis' Nyquist column is its own
+      image, and ``S`` of itself on both sides keeps its flux.
     - Returns: the new internal spectrum, shape ``(n_modes, 1 or 2, n_omega)``.
     """
-    band = _band(state.grid)
     stored = np.zeros((state.grid.n_omega, 2, 2), dtype=np.complex128)
     stored[:] = np.eye(2)
-    stored[band] = fourier.to_internal(jones)
-    spectrum = state.spectrum
-    if state.n_pol == 1:
-        if not np.any(stored[:, 1, 0]):
+    stored[_band(state.grid)] = fourier.to_internal(jones)
+    spectrum, space = state.spectrum, state.space
+    scalar = state.n_pol == 1
+    multiple = np.array_equal(stored, stored[:, :1, :1] * np.eye(2))
+    # A reflected wave has another direction, so even the identity needs both S.
+    if isinstance(space, RadialGrid) or (multiple and not any(flips)):
+        if scalar and not np.any(stored[:, 1, 0]):
             return stored[None, None, :, 0, 0] * spectrum
+        return np.einsum("kab,jbk->jak", stored[:, :, : state.n_pol], spectrum)
+    if scalar:
         spectrum = np.concatenate([spectrum, np.zeros_like(spectrum)], axis=1)
-    return np.einsum("kab,jbk->jak", stored, spectrum)
+    amplitudes = _equal_flux(state, spectrum)
+    mapped = _imaged(space, np.einsum("kab,jbk->jak", stored, amplitudes), flips)
+    result = _equal_flux(state, mapped, inverse=True)
+    if scalar:
+        kept, made = (float(np.sum(np.abs(result[:, i]) ** 2)) for i in (0, 1))
+        if made <= _EPS * kept:
+            return result[:, :1]
+    return result
+
+
+def _equal_flux(
+    state: SpatialState,
+    spectrum: Complex[np.ndarray, "n_modes 2 n_omega"],
+    *,
+    inverse: bool = False,
+) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
+    """Turn a spectrum on the state's plane into equal-flux amplitudes, or back."""
+    space, flux = state.space, _flux(state)
+    assert isinstance(space, FreeGrid)  # a radial plane takes the plain map
+    out = np.empty_like(spectrum)
+    for columns in flux.chunks():
+        weights = polarised_weights(
+            flux.admittance(columns), state.grid.omega, space, columns=columns
+        )
+        out[columns] = equal_flux_frame(
+            spectrum[columns], weights, space, columns=columns, inverse=inverse
+        )
+    return out
+
+
+def _imaged(
+    space: FreeGrid,
+    spectrum: Complex[np.ndarray, "n_modes n_components n_omega"],
+    flips: tuple[bool, bool],
+) -> Complex[np.ndarray, "n_modes n_components n_omega"]:
+    """Reverse a spectrum's x and y axes where asked, ``X[k]`` to ``X[-k]``.
+
+    The mirror image of the samples about the node at zero, exact on the DFT's columns.
+    """
+    cube = spectrum.reshape(space.n_y, space.n_x, *spectrum.shape[1:])
+    for axis, count, flip in ((1, space.n_x, flips[0]), (0, space.n_y, flips[1])):
+        if flip:
+            cube = np.take(cube, (-np.arange(count)) % count, axis=axis)
+    return cube.reshape(spectrum.shape)
 
 
 def _check_passive_jones(
@@ -1736,7 +1799,17 @@ def _check_passive_jones(
 
 @dataclass(frozen=True, eq=False)
 class PolarisationTransform:
-    """A spatially uniform Jones matrix in the plane's local ``(x, y)`` axes.
+    r"""A spatially uniform Jones matrix in the plane's local ``(x, y)`` axes.
+
+    On a Cartesian or line plane the matrix acts on each plane wave's equal-flux
+    amplitudes (SEP 62 section 4.2): the wave's transverse field is turned to the
+    plane's axis, mapped, and turned back to the wave's direction, which the element
+    leaves alone. A passive matrix therefore never raises the energy of any wave, and a
+    unitary one conserves it. The map differs from the same matrix on
+    :math:`(E_x,E_y)` at second order in the wave's angle to the axis, and not at all
+    for a multiple of the identity. One component becomes two where the map mixes them,
+    which off the grid's axes a diagonal matrix does too, at the fourth order of the
+    angle in energy. On a radial plane the matrix acts on :math:`(E_x,E_y)`.
 
     Attributes
     ----------
@@ -1878,6 +1951,13 @@ class Mirror:
     :math:`r_p=-r_s`; coefficients calibrated in another p/s convention must be
     converted first.
 
+    On a Cartesian or line plane the coefficients act on equal-flux amplitudes, as a
+    :class:`PolarisationTransform` does, with the incoming wave's metric on one side and
+    the reflected wave's on the other, so a lossless mirror keeps the energy of every
+    wave. The perfect conductor's map is the plain one in every column but the Nyquist
+    one of the p axis, whose reflected direction is not on the grid and which keeps its
+    energy instead.
+
     Attributes
     ----------
     reflectivity_p, reflectivity_s : complex or callable
@@ -1963,10 +2043,11 @@ class Mirror:
         diagonal[:, 1, 1] = r_s
         jones = np.einsum("ba,kbc,cd->kad", rotation, diagonal, rotation)
         _check_passive_jones(jones, "Mirror")
-        spectrum = _apply_jones(state, jones)
+        flips = (False, False)
         if isinstance(state.space, FreeGrid):
             image = rotation.T @ np.diag([-1.0, 1.0]) @ rotation
-            spectrum = _mirror_image(state.space, spectrum, image)
+            flips = _mirror_flips(state.space, image)
+        spectrum = _apply_jones(state, jones, flips)
         new_frame = np.array(
             [
                 rotation[0, 0] * p_out + rotation[1, 0] * s_axis,
@@ -1983,36 +2064,30 @@ class Mirror:
         )
 
 
-def _mirror_image(
-    space: FreeGrid,
-    spectrum: Complex[np.ndarray, "n_modes n_components n_omega"],
-    image: Float[np.ndarray, "2 2"],
-) -> Complex[np.ndarray, "n_modes n_components n_omega"]:
-    """Reflect a Cartesian field's transverse pattern through a local axis.
+def _mirror_flips(
+    space: FreeGrid, image: Float[np.ndarray, "2 2"]
+) -> tuple[bool, bool]:
+    """Return which of the grid's axes, x and y, a mirror image reverses.
 
     - ``image``: the 2x2 position map, ``diag(-1, 1)`` or ``diag(1, -1)`` to rounding.
     """
-    flips = np.round(np.diag(image))
-    if np.max(np.abs(image - np.diag(flips))) > _FRAME_TOLERANCE:
+    signs = np.round(np.diag(image))
+    if np.max(np.abs(image - np.diag(signs))) > _FRAME_TOLERANCE:
         msg = (
             "this mirror image is a reflection through an axis oblique to the grid; "
             "align the s axis with the local x or y axis, or build the plane on a "
             "Cartesian FreeGrid whose x or y axis is the mirror's s axis"
         )
         raise CouplingError(msg)
-    shape = (space.n_y, space.n_x, *spectrum.shape[1:])
-    samples = _to_field(space, spectrum).reshape(shape)
-    for axis, count, flip in ((1, space.n_x, flips[0]), (0, space.n_y, flips[1])):
-        # A line's one y sample, of a field uniform in y, is its own mirror image.
-        if flip < 0 and not (axis == 0 and isinstance(space, LineGrid)):
-            if count % 2:
-                msg = (
-                    "an odd sample count places no sample at zero, so the mirror "
-                    "image is not on the grid; use an even count"
-                )
-                raise CouplingError(msg)
-            samples = np.take(samples, (-np.arange(count)) % count, axis=axis)
-    return _to_spectrum(space, samples.reshape(spectrum.shape))
+    # A line's one y sample, of a field uniform in y, is its own mirror image.
+    flips = (bool(signs[0] < 0), bool(signs[1] < 0) and not isinstance(space, LineGrid))
+    if (flips[0] and space.n_x % 2) or (flips[1] and space.n_y % 2):
+        msg = (
+            "an odd sample count places no sample at zero, so the mirror "
+            "image is not on the grid; use an even count"
+        )
+        raise CouplingError(msg)
+    return flips
 
 
 @dataclass(frozen=True, eq=False)
@@ -2648,7 +2723,7 @@ class FreeSpace:
 
         - Returns: the retained plane and the physical energy removed, J.
         """
-        content = _angular_content(state, flux, 1.0)
+        content = _reference_content(state, flux)
         if self.band_limit is None:
             tolerance = self.evanescent_tolerance
             if tolerance is None:

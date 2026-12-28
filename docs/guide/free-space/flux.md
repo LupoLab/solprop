@@ -133,8 +133,12 @@ Where each measure is used:
   {py:func}`~solprop.coupling.coupler.couple` that are taken in a spatial plane's own
   metric, and every energy a {py:func}`solprop.coupling.transport` report gives are the
   exact flux ({py:func}`solprop.coupling.flux.column_flux`).
+- A thin screen's
+  [certificate](../workflows/coupling.md#transporting-a-plane-between-planes) bounds the
+  change of the exact flux, and a uniform Jones map acts on the amplitudes whose squares
+  are that flux.
 - `FieldPlane.component_energy()` is the scalar, per-component reading of the same
-  plane, as a diagnostic.
+  plane, as a diagnostic; a transport element's report has it in its diagnostics.
 - A run's launch, its `stats/energy`, and the functions of {py:mod}`solprop.spatial`
   keep the per-component measure, which is the one the scalar forward equation
   conserves. **A run's energy statistic and the energy of the plane read from it

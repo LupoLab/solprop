@@ -367,6 +367,26 @@ def test_an_attenuator_takes_its_fraction_of_every_bin(
     assert abs(report.approximation_error) <= 1e-14 * report.energy_in
 
 
+def test_a_lossless_map_of_an_oblique_beam_has_no_loss(grid: EnvelopeGrid):
+    # The map turns an s beam at 0.1 rad into a p beam. On (E_x, E_y) as they are it
+    # would raise the flux by 1 / cos^2, a specified loss of -1.0 % of the input.
+    state = _steep(grid, LineGrid(0.2e-3, 512), 0.1, 40e-6)
+    upright = np.zeros_like(state.spectrum)
+    upright[:, 1] = state.spectrum[:, 0]
+    swap = PolarisationTransform(np.array([[0.0, 1.0], [1.0, 0.0]]))
+    result = swap.apply(state.with_spectrum(upright))
+    report = result.report
+    # Sums over 512 columns, each mapped with a few roundings.
+    assert abs(report.specified_loss) <= 1e-13 * report.energy_in
+    np.testing.assert_allclose(report.spectrum_out, report.spectrum_in, rtol=1e-13)
+    assert not np.any(result.state.spectrum[:, 1])
+    # Read without the axial field, the p beam has lost sin^2(0.1).
+    readings = report.diagnostics
+    assert readings["per_component_out"] / readings["per_component_in"] == (
+        pytest.approx(1 - math.sin(0.1) ** 2, abs=1e-4)
+    )
+
+
 def test_an_attenuator_closed_and_open(grid: EnvelopeGrid):
     pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
     plane = FieldPlane.from_pulse(
@@ -671,6 +691,9 @@ def test_the_delay_share_is_what_a_long_window_finds_outside(name: str):
     # The share in a steep tail moves by 1 % for a boundary moved by 0.1 fs. Below 1e-7
     # the two windows' own tails, of the band's hard edges, differ.
     assert share == pytest.approx(outside, rel=0.03, abs=1e-7)
+    # Every output holds the whole beam, the Fresnel one 3.5 mm off the axis: its energy
+    # is kept to the obliquity's 1e-3 that the paraxial kernel leaves in the angle.
+    assert report.energy_out == pytest.approx(report.energy_in, rel=5e-3)
 
 
 def test_a_chain_of_gaps_warns_where_the_light_leaves(long_grid: EnvelopeGrid):
