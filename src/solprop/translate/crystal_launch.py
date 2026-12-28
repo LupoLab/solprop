@@ -443,7 +443,7 @@ def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
     """
     omega = np.asarray(grid.omega)
     lowest, highest = float(np.min(omega)), float(np.max(omega))
-    for wavelength in _carriers(member.beam):
+    for wavelength in _carriers(cast("SpatialPulse | Pulse", member.beam)):
         carrier = 2.0 * math.pi * C / wavelength
         if not lowest <= carrier <= highest:
             msg = (
@@ -486,7 +486,7 @@ def _shape(
     One component for a labelled member, the laboratory ``x`` and ``y`` for a
     laboratory-field member.
     """
-    beam = member.beam
+    beam = cast("SpatialPulse | Pulse", member.beam)
     if isinstance(beam, SpatialPulse):
         # A FreeGrid here: _refuse_grids keeps the plane wave's beams temporal.
         assert isinstance(space, FreeGrid)
@@ -877,7 +877,7 @@ def _scaled(
 
     `unit` is the unit of the run's energies, for the refusal's text.
     """
-    beam = member.beam
+    beam = cast("SpatialPulse | Pulse", member.beam)
     temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
     target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)

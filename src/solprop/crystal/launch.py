@@ -4,10 +4,10 @@
 
 """The input field of a crystal run, stated by branch or by laboratory field (SEP 8).
 
-A :class:`CrystalLaunch` says what light enters the crystal (SEP 8 section 5.2); it
-holds no array. Its realisation on a run's grid and branch tables is
+A :class:`CrystalLaunch` says what light enters the crystal (SEP 8 section 5.2,
+SEP 62 sections 5.2 and 5.3). Its realisation on a run's grid and branch tables is
 :func:`solprop.translate.crystal_launch.crystal_launch_state`. Each
-:class:`LaunchMember` is one beam, launched one of two ways:
+:class:`LaunchMember` is one beam or one sampled field, launched one of four ways:
 
 - **on one branch**, named by a polarisation label
   (:data:`~solprop.crystal.labels.BranchLabel`: "ordinary", "extraordinary",
@@ -18,7 +18,15 @@ holds no array. Its realisation on a run's grid and branch tables is
 - **as laboratory fields**: the beam's two optics-convention Jones components are the
   laboratory ``x`` and ``y`` fields inside the crystal, projected on the two forward
   branches at each sample by the 2 x 2 inverse of the ``x`` and ``y`` rows of the
-  branch field map.
+  branch field map;
+- **from outside**, through the run's entrance face: the beam lies in the medium
+  before the face, its direction and polarisation stated by an :class:`ExternalBeam`
+  and its energy measured there, before the face;
+- **as a sampled field** inside the crystal, a :class:`SampledLaunch`: an array of
+  branch amplitudes or of laboratory fields, used as given and never rescaled.
+
+An external member is described by :class:`ExternalBeam`; the rest of this
+description is of members on a branch or as laboratory fields, which hold no array.
 
 The beam is a :class:`~solprop.pulses.SpatialPulse` on a line or Cartesian grid, and a
 temporal :class:`~solprop.pulses.Pulse` on the plane wave. What each member requests is
@@ -39,7 +47,7 @@ whose request is not an energy (a
 :class:`~solprop.pulses.ShapedPulse` given ``peak_power``, or a
 :class:`~solprop.pulses.CWPulse`) is refused by name.
 
-The launch lies **inside** the crystal, at its entrance plane: no Fresnel factor of a
+Such a member lies **inside** the crystal, at its entrance plane: no Fresnel factor of a
 crossing from outside is applied. As for :class:`~solprop.pulses.SpatialPulse` on the
 free-space route, a beam's `tilt` and `displacement` are applied at the launch plane,
 after `propz`: the beam's centre enters at `displacement`, and `propz` carries the
@@ -61,12 +69,16 @@ wavelength; any other launch states its frame.
 """
 
 import cmath
+import math
 import numbers
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, cast, get_args
 
+import numpy as np
+
 from solprop._display import Displayed, line
+from solprop.coupling.plane import quantised_digest
 from solprop.crystal.labels import BranchLabel
 from solprop.exceptions import CrystalError
 from solprop.pulses import (
@@ -79,7 +91,14 @@ from solprop.pulses import (
     SpatialPulseSum,
 )
 
-__all__ = ["CrystalLaunch", "LaunchLabel", "LaunchMember"]
+__all__ = [
+    "CrystalLaunch",
+    "ExternalBeam",
+    "LaunchLabel",
+    "LaunchMember",
+    "SampledLaunch",
+    "member_text",
+]
 
 type LaunchLabel = BranchLabel | Literal["slow", "fast"]
 """The branch of a labelled launch member: a polarisation label or a root order."""
@@ -91,34 +110,227 @@ _LABELS: tuple[str, ...] = (
 )
 """Every accepted label, polarisation labels first."""
 
+_NO_TILT = 1e-15
+"""A sine of a tilt below this in magnitude, from one angle and its azimuth, is 0."""
+
+
+@dataclass(frozen=True)
+class ExternalBeam:
+    """The direction and polarisation of a beam outside the crystal (SEP 62 5.2).
+
+    Attributes
+    ----------
+    angle : tuple of float
+        The external direction, two tilts ``(theta_x, theta_y)`` in rad: the beam's
+        axis in the outside medium is ``(sin(theta_x), sin(theta_y),
+        sqrt(1 - sin^2(theta_x) - sin^2(theta_y)))``. A positive ``theta_x`` puts the
+        content at physical ``q_x > 0``.
+    polarisation : str or tuple of complex
+        "s" or "p" of the beam's central plane of incidence, or an optics-convention
+        Jones vector in the beam's own transverse axes: the laboratory ``x`` and
+        ``y`` carried by the least rotation that takes ``z`` to the beam's axis.
+    azimuth : float or None, optional
+        The azimuth of the plane of incidence in rad, from ``x`` towards ``y``, for
+        "s" or "p" at normal incidence, where the tilts name no plane. None
+        (default) takes "s" along ``y`` and "p" along ``x`` there.
+
+    Raises
+    ------
+    CrystalError
+        If the tilts are not two finite angles below pi/2 naming a direction, the
+        polarisation is none of the three forms, or `azimuth` is not finite or is
+        given where it decides nothing.
+
+    Examples
+    --------
+    >>> from solprop.crystal import ExternalBeam
+    >>> ExternalBeam((0.1, 0.0), (1.0, 1j)).polarisation
+    ((1+0j), 1j)
+    """
+
+    angle: tuple[float, float]
+    polarisation: Literal["s", "p"] | tuple[complex, complex]
+    azimuth: float | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a direction, polarisation or azimuth that is not one."""
+        # Adding 0.0 turns -0.0 into 0.0: one direction has one record.
+        angle = tuple(float(value) + 0.0 for value in self.angle)
+        if len(angle) != 2 or not all(math.isfinite(value) for value in angle):
+            msg = f"angle must be two finite tilts, got {self.angle!r}"
+            raise CrystalError(msg)
+        if any(abs(value) >= math.pi / 2 for value in angle):
+            msg = f"each tilt must be below pi/2 in magnitude, got {self.angle!r}"
+            raise CrystalError(msg)
+        if sum(math.sin(value) ** 2 for value in angle) >= 1.0:
+            msg = (
+                "the tilts name no direction: they need sin^2(theta_x) + "
+                f"sin^2(theta_y) < 1, got {self.angle!r}"
+            )
+            raise CrystalError(msg)
+        object.__setattr__(self, "angle", angle)
+        linear = isinstance(self.polarisation, str)
+        if linear:
+            if self.polarisation not in ("s", "p"):
+                msg = (
+                    "polarisation must be 's', 'p' or a Jones vector, got "
+                    f"{self.polarisation!r}"
+                )
+                raise CrystalError(msg)
+        else:
+            components = _two_components(self.polarisation)
+            if (
+                components is None
+                or not all(cmath.isfinite(value) for value in components)
+                or not any(components)
+            ):
+                msg = (
+                    "a Jones polarisation needs two finite components, not both zero, "
+                    f"got {self.polarisation!r}"
+                )
+                raise CrystalError(msg)
+            object.__setattr__(self, "polarisation", components)
+        if self.azimuth is None:
+            return
+        if not math.isfinite(self.azimuth):
+            msg = f"azimuth must be finite, got {self.azimuth!r}"
+            raise CrystalError(msg)
+        object.__setattr__(self, "azimuth", float(self.azimuth) + 0.0)
+        if not linear or any(angle):
+            msg = (
+                "azimuth is kept only for 's' or 'p' at normal incidence, where the "
+                f"tilts name no plane of incidence, got azimuth={self.azimuth!r} with "
+                f"angle={angle!r} and polarisation={self.polarisation!r}"
+            )
+            raise CrystalError(msg)
+
+
+@dataclass(frozen=True, eq=False)
+class SampledLaunch:
+    """A sampled field inside the crystal, launched as given (SEP 62 section 5.3).
+
+    Two sampled launches compare by identity. The run's record holds everything but
+    the array, which its digest stands for (section 6.6).
+
+    Attributes
+    ----------
+    samples : numpy.ndarray
+        Complex128, shape ``(n_modes, 2, n_omega)``: a read-only copy of the array
+        given, on the grid's stored transverse columns and frequency bins. For
+        "branches" the two rows are the equal-flux branch amplitudes (SEP 8
+        section 4.4); for "fields" the laboratory ``E_x`` and ``E_y`` in V/m.
+    kind : str
+        "branches" or "fields".
+    convention : str
+        "optics" or "internal" (the kernel's conjugate), as the array is stated.
+    gauge : str or None
+        The identifier of the branch amplitudes' gauge (SEP 8 section 6.3),
+        required for "branches" and None for "fields". Its value is checked where
+        the launch is realised.
+    digest : str
+        The shape and the :func:`~solprop.coupling.plane.quantised_digest` of the
+        real and imaginary parts, ``"(n_modes, 2, n_omega):<hex>"``; a value given
+        is replaced by it. It is not proof against last-bit differences in a large
+        array: with 40 of 53 significant bits kept, a change of one unit in the last
+        place alters the rounding of about one value in 8192, so another machine's
+        recomputed array gives another key and a refused resume, never a wrong
+        result.
+
+    Raises
+    ------
+    CrystalError
+        If `kind` or `convention` is not one, the gauge does not suit the kind, or
+        the array does not have three axes with a middle one of 2, is not finite or
+        is all zero.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import SampledLaunch
+    >>> sampled = SampledLaunch(np.ones((1, 2, 4)), "fields", "optics", None)
+    >>> sampled.samples.dtype.name, sampled.digest[:10]
+    ('complex128', '(1, 2, 4):')
+    """
+
+    samples: np.ndarray = field(metadata={"record": False}, repr=False)
+    kind: Literal["branches", "fields"]
+    convention: Literal["optics", "internal"]
+    gauge: str | None
+    digest: str = ""
+
+    def __post_init__(self) -> None:
+        """Copy the array, refuse a malformed statement and form the digest."""
+        if self.kind not in ("branches", "fields"):
+            msg = f"kind must be 'branches' or 'fields', got {self.kind!r}"
+            raise CrystalError(msg)
+        if self.convention not in ("optics", "internal"):
+            msg = f"convention must be 'optics' or 'internal', got {self.convention!r}"
+            raise CrystalError(msg)
+        if self.kind == "branches" and not self.gauge:
+            msg = (
+                "branch amplitudes mean nothing without their basis: a sampled "
+                f"launch of branches needs the gauge they are stated in, got "
+                f"{self.gauge!r}"
+            )
+            raise CrystalError(msg)
+        if self.kind == "fields" and self.gauge is not None:
+            msg = f"laboratory fields take no gauge, got {self.gauge!r}"
+            raise CrystalError(msg)
+        samples = np.array(self.samples, dtype=np.complex128)
+        if samples.ndim != 3 or samples.shape[1] != 2:
+            msg = (
+                f"the sampled {self.kind} must have shape (n_modes, 2, n_omega), "
+                f"got shape {samples.shape}"
+            )
+            raise CrystalError(msg)
+        if not np.all(np.isfinite(samples)):
+            msg = f"the sampled {self.kind} must be finite"
+            raise CrystalError(msg)
+        if not np.any(samples):
+            msg = f"the sampled {self.kind} are all zero: there is no light to launch"
+            raise CrystalError(msg)
+        samples.setflags(write=False)
+        object.__setattr__(self, "samples", samples)
+        # Adding 0.0 turns -0.0 into 0.0, which the digest would tell apart.
+        parts = np.stack([samples.real, samples.imag]) + 0.0
+        object.__setattr__(self, "digest", f"{samples.shape}:{quantised_digest(parts)}")
+
 
 @dataclass(frozen=True, eq=False)
 class LaunchMember:
-    """One beam of a :class:`CrystalLaunch`, on a branch or as laboratory fields.
+    """One beam or sampled field of a :class:`CrystalLaunch`.
 
     Build members through :class:`CrystalLaunch`'s constructors; a member made
     directly is checked alike. Two members compare by identity.
 
     Attributes
     ----------
-    beam : SpatialPulse or Pulse
+    beam : SpatialPulse or Pulse or None
         The beam: a :class:`~solprop.pulses.SpatialPulse` for a line or Cartesian
         grid, a temporal pulse for the plane wave. Its temporal pulse's energy is
-        the member's requested energy (J, J/m or J/m^2 by grid).
+        the member's requested energy (J, J/m or J/m^2 by grid). None for a sampled
+        member alone.
     label : str or None
         The branch the beam is launched on ("ordinary", "extraordinary",
         "in_plane", "out_of_plane", "slow" or "fast"), or None for laboratory
-        ``x``/``y`` fields.
+        ``x``/``y`` fields, an external member or a sampled one.
     jones : tuple of complex or None
         For laboratory fields, the optics-convention ``(x, y)`` components: a
         spatial beam's own two-component Jones vector, or the one given beside a
-        temporal pulse. None for a labelled member.
+        temporal pulse. None for every other member.
+    external : ExternalBeam or None
+        How a beam from outside the crystal is aimed and polarised, or None. Such a
+        beam is scalar and untilted in itself; its `displacement` is where its axis
+        crosses the face, and `propz` the distance from its waist to the face.
+    sampled : SampledLaunch or None
+        The sampled field of a member that has no beam, or None.
 
     Raises
     ------
     CrystalError
         Naming the beam, label or polarisation, if a check of
-        :class:`CrystalLaunch` fails.
+        :class:`CrystalLaunch` fails, or if the parts of an external or sampled
+        member contradict each other.
 
     Examples
     --------
@@ -129,13 +341,18 @@ class LaunchMember:
     'ordinary'
     """
 
-    beam: SpatialPulse | Pulse
+    beam: SpatialPulse | Pulse | None
     label: LaunchLabel | None
     jones: tuple[complex, complex] | None = None
+    external: ExternalBeam | None = None
+    sampled: SampledLaunch | None = None
 
     def __post_init__(self) -> None:
         """Refuse a beam, label or polarisation the launch cannot carry."""
         beam = self.beam
+        if self.sampled is not None:
+            _refuse_beside_sampled(self)
+            return
         if isinstance(beam, SpatialPulseSum):
             msg = (
                 "a launch member is one beam, got a SpatialPulseSum: give each beam as "
@@ -157,7 +374,10 @@ class LaunchMember:
             raise CrystalError(msg)
         spatial = isinstance(beam, SpatialPulse)
         temporal = beam.temporal if isinstance(beam, SpatialPulse) else beam
-        _refuse_non_energy(temporal)
+        _refuse_non_energy(cast("Pulse", temporal))
+        if self.external is not None:
+            _refuse_external(self)
+            return
         if self.label is not None:
             if self.label not in _LABELS:
                 msg = f"label must be one of {_LABELS!r} or None, got {self.label!r}"
@@ -207,19 +427,19 @@ class LaunchMember:
 
 @dataclass(frozen=True, eq=False)
 class CrystalLaunch(Displayed):
-    """The light launched into a crystal: beams on branches or as laboratory fields.
+    """The light launched into a crystal: beams and sampled fields.
 
     A launch of one or more :class:`LaunchMember`, built with :meth:`branch` (or its
     shorthands :meth:`ordinary`, :meth:`extraordinary`, :meth:`slow` and
-    :meth:`fast`) and :meth:`fields`, and combined with ``+``. Each member is
-    normalised to its own requested energy (module docstring); members on one branch
-    with overlapping spectra then interfere, as fields do. Two launches compare by
-    identity.
+    :meth:`fast`), :meth:`fields`, :meth:`external` and :meth:`sampled`, and combined
+    with ``+``. Each beam is normalised to its own requested energy and a sampled
+    field is used as given (module docstring); members with overlapping spectra then
+    interfere, as fields do. Two launches compare by identity.
 
     Attributes
     ----------
     members : tuple of LaunchMember
-        The beams, at least one.
+        The beams and sampled fields, at least one.
 
     Raises
     ------
@@ -468,6 +688,145 @@ class CrystalLaunch(Displayed):
             vector = cast("tuple[complex, complex]", values)
         return cls((LaunchMember(beam, None, vector),))
 
+    @classmethod
+    def external(
+        cls,
+        beam: SpatialPulse | Pulse,
+        *,
+        angle: float | tuple[float, float],
+        polarisation: Literal["s", "p"] | tuple[complex, complex],
+        azimuth: float | None = None,
+    ) -> "CrystalLaunch":
+        """Return a launch of one beam from outside, through the entrance face.
+
+        The beam lies in the medium outside the run's entrance face, and its energy
+        is measured there, before the face (SEP 62 section 4.5).
+
+        Parameters
+        ----------
+        beam : SpatialPulse or Pulse
+            A spatial beam with a one-component Jones vector and no tilt, or, on the
+            plane wave, a temporal pulse. Its `displacement` (m) is where its axis
+            crosses the face, and its waist lies `propz` metres before the face along
+            its axis.
+        angle : float or tuple of float
+            The external direction in rad: two tilts ``(theta_x, theta_y)``, or one
+            angle from ``z`` in ``[0, pi/2)`` with `azimuth`.
+        polarisation : str or tuple of complex
+            "s", "p" or a Jones vector in the beam's own transverse axes
+            (:class:`ExternalBeam`).
+        azimuth : float or None, optional
+            The azimuth of the plane of incidence in rad, from ``x`` towards ``y``:
+            required with one `angle`, refused with two tilts. Default None.
+
+        Returns
+        -------
+        CrystalLaunch
+            The launch of one external member.
+
+        Raises
+        ------
+        CrystalError
+            If `angle` and `azimuth` do not state one direction, and as
+            :class:`ExternalBeam` and :class:`LaunchMember`.
+
+        Examples
+        --------
+        >>> from solprop.crystal import CrystalLaunch
+        >>> from solprop.pulses import GaussianPulse, SpatialPulse
+        >>> beam = SpatialPulse(
+        ...     GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 100e-6)
+        >>> launch = CrystalLaunch.external(beam, angle=(0.05, 0.0), polarisation="p")
+        >>> launch.members[0].external.angle
+        (0.05, 0.0)
+        """
+        if not isinstance(angle, Iterable):
+            if azimuth is None:
+                msg = (
+                    "one angle needs the azimuth of its plane of incidence: give "
+                    f"azimuth (rad), or angle as two tilts, got angle={angle!r}"
+                )
+                raise CrystalError(msg)
+            if not 0.0 <= angle < math.pi / 2:
+                msg = f"one angle must satisfy 0 <= angle < pi/2, got {angle!r}"
+                raise CrystalError(msg)
+            if not math.isfinite(azimuth):
+                msg = f"azimuth must be finite, got {azimuth!r}"
+                raise CrystalError(msg)
+            sine = math.sin(angle)
+            sines = (sine * math.cos(azimuth), sine * math.sin(azimuth))
+            theta_x, theta_y = (
+                0.0 if abs(value) < _NO_TILT else math.asin(value) for value in sines
+            )
+            tilts = (theta_x, theta_y)
+            # Kept where it still says something: s or p with no tilt.
+            kept = azimuth if isinstance(polarisation, str) and not any(tilts) else None
+        else:
+            if azimuth is not None:
+                msg = (
+                    "two tilts take no azimuth, which they already state: got "
+                    f"angle={angle!r} with azimuth={azimuth!r}"
+                )
+                raise CrystalError(msg)
+            tilts, kept = angle, None
+        crossing = ExternalBeam(tilts, polarisation, kept)
+        return cls((LaunchMember(beam, None, external=crossing),))
+
+    @classmethod
+    def sampled(
+        cls,
+        *,
+        branches: np.ndarray | None = None,
+        fields: np.ndarray | None = None,
+        convention: Literal["optics", "internal"],
+        gauge: str | None = None,
+    ) -> "CrystalLaunch":
+        """Return a launch of a sampled field inside the crystal, used as given.
+
+        Parameters
+        ----------
+        branches : numpy.ndarray or None, optional
+            Equal-flux branch amplitudes, shape ``(n_modes, 2, n_omega)``. Give this
+            or `fields`.
+        fields : numpy.ndarray or None, optional
+            The laboratory ``E_x`` and ``E_y`` in V/m, the same shape.
+        convention : str
+            "optics" or "internal", as the array is stated.
+        gauge : str or None, optional
+            The identifier of the amplitudes' gauge: required with `branches`,
+            refused with `fields`. Default None.
+
+        Returns
+        -------
+        CrystalLaunch
+            The launch of one sampled member.
+
+        Raises
+        ------
+        CrystalError
+            If not exactly one of `branches` and `fields` is given, and as
+            :class:`SampledLaunch`.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from solprop.crystal import CrystalLaunch
+        >>> launch = CrystalLaunch.sampled(
+        ...     fields=np.ones((1, 2, 4)), convention="optics")
+        >>> launch.members[0].sampled.kind
+        'fields'
+        """
+        if (branches is None) == (fields is None):
+            msg = "a sampled launch takes exactly one of branches and fields"
+            raise CrystalError(msg)
+        if branches is not None:
+            sampled = SampledLaunch(branches, "branches", convention, gauge)
+        else:
+            sampled = SampledLaunch(
+                cast("np.ndarray", fields), "fields", convention, gauge
+            )
+        return cls((LaunchMember(None, None, sampled=sampled),))
+
     def __add__(self, other: "CrystalLaunch") -> "CrystalLaunch":
         """Return the launch of both launches' members, this one's first.
 
@@ -493,17 +852,14 @@ class CrystalLaunch(Displayed):
         return None
 
     def __repr__(self) -> str:
-        """Return a one-line description: the members' labels.
+        """Return a one-line description: the members' labels or kinds.
 
         Returns
         -------
         str
             For example ``CrystalLaunch(members=ordinary + fields)``.
         """
-        names = " + ".join(
-            "fields" if member.label is None else member.label
-            for member in self.members
-        )
+        names = " + ".join(_kind(member) for member in self.members)
         return line("CrystalLaunch", [("members", names)])
 
     def _describe(self) -> tuple[str, list[tuple[str, object]]]:
@@ -512,17 +868,92 @@ class CrystalLaunch(Displayed):
         - Returns: the title and one ``(key, value)`` row per member.
         """
         rows: list[tuple[str, object]] = [
-            (
-                f"member {index}",
-                (
-                    f"{member.label} branch: {member.beam!r}"
-                    if member.label is not None
-                    else f"laboratory fields {member.jones!r}: {member.beam!r}"
-                ),
-            )
+            (f"member {index}", member_text(member))
             for index, member in enumerate(self.members)
         ]
         return "CrystalLaunch: the light launched into a crystal", rows
+
+
+def member_text(member: LaunchMember) -> str:
+    """Return a member's description, as a printed launch shows it.
+
+    Parameters
+    ----------
+    member : LaunchMember
+        The member.
+
+    Returns
+    -------
+    str
+        Its branch, laboratory fields or direction outside (rad), then its beam; for
+        a sampled member its kind, convention, gauge and digest.
+
+    Examples
+    --------
+    >>> from solprop.crystal import CrystalLaunch
+    >>> from solprop.crystal.launch import member_text
+    >>> from solprop.pulses import GaussianPulse
+    >>> pulse = GaussianPulse(wavelength=1030e-9, fwhm=50e-15, energy=1.0)
+    >>> member_text(CrystalLaunch.slow(pulse).members[0])[:24]
+    'slow branch: GaussianPul'
+    """
+    if member.sampled is not None:
+        sampled = member.sampled
+        gauge = "" if sampled.gauge is None else f", gauge {sampled.gauge!r}"
+        return (
+            f"sampled {sampled.kind} in the {sampled.convention} convention{gauge}, "
+            f"as given: samples {sampled.digest}"
+        )
+    if member.external is not None:
+        crossing = member.external
+        azimuth = (
+            "" if crossing.azimuth is None else f", azimuth {crossing.azimuth!r} rad"
+        )
+        return (
+            f"from outside at {crossing.angle!r} rad, {crossing.polarisation!r}"
+            f"{azimuth}: {member.beam!r}"
+        )
+    if member.label is not None:
+        return f"{member.label} branch: {member.beam!r}"
+    return f"laboratory fields {member.jones!r}: {member.beam!r}"
+
+
+def _kind(member: LaunchMember) -> str:
+    """Return a member's one word: its label, "external", "sampled" or "fields"."""
+    if member.label is not None:
+        return member.label
+    if member.sampled is not None:
+        return "sampled"
+    return "fields" if member.external is None else "external"
+
+
+def _refuse_beside_sampled(member: LaunchMember) -> None:
+    """Refuse a sampled member that also states a beam or how to launch one."""
+    parts = (member.beam, member.label, member.jones, member.external)
+    if any(part is not None for part in parts):
+        msg = (
+            "a sampled member holds its field itself: beam, label, jones and "
+            f"external must be None, got {parts!r}"
+        )
+        raise CrystalError(msg)
+
+
+def _refuse_external(member: LaunchMember) -> None:
+    """Refuse an external member with a label, a jones or a beam that aims itself."""
+    if member.label is not None or member.jones is not None:
+        msg = (
+            "a member from outside takes its polarisation from its ExternalBeam: "
+            f"label and jones must be None, got {member.label!r} and {member.jones!r}"
+        )
+        raise CrystalError(msg)
+    beam = member.beam
+    if isinstance(beam, SpatialPulse) and (any(beam.tilt) or len(beam.jones) != 1):
+        msg = (
+            "a beam from outside takes its direction from angle and its polarisation "
+            "from polarisation: its SpatialPulse is untilted with a one-component "
+            f"jones, got tilt={beam.tilt!r} and jones={beam.jones!r}"
+        )
+        raise CrystalError(msg)
 
 
 def _refuse_non_energy(pulse: Pulse) -> None:

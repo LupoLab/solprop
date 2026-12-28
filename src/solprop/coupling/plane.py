@@ -69,6 +69,7 @@ __all__ = [
     "basis_identity",
     "lattice_identity",
     "modal_basis_identity",
+    "quantised_digest",
     "reference_at",
     "space_record",
 ]
@@ -156,7 +157,7 @@ def basis_identity(route: PlaneKind, record: Mapping[str, object]) -> str:
 
 
 _QUANTUM_BITS = 40
-"""Significant bits a modal basis's sampled quantities enter its identity with.
+"""Significant bits sampled quantities enter an identity with.
 
 The same guide evaluated at the same plane agrees to a few ulp whatever path led
 there (a constant fill of another length, a gradient met at the same pressure); forty
@@ -164,11 +165,36 @@ bits (a relative step of 9e-13, about twelve digits) sit well above that and far
 any physical difference of guide."""
 
 
-def _quantised(values: np.ndarray) -> str:
-    """Return the digest of values rounded to :data:`_QUANTUM_BITS` significant bits.
+def quantised_digest(values: np.ndarray) -> str:
+    """Return the digest of real values rounded to 40 significant bits.
 
     The rounding is exact binary arithmetic (scaling by powers of two and rounding
-    half to even), so every platform gives the same bytes.
+    half to even), so every platform gives the same bytes. The values are read flat,
+    in C order: the shape is not part of the digest.
+
+    It is not proof against last-bit differences in a large array. With 40 of the 53
+    significant bits kept, a change of one unit in the last place alters the rounding
+    of about one value in 8192, so another machine's recomputed array of that size
+    can give another digest. As the key of a run, that refuses a resume; it never
+    accepts a wrong result.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Real numbers of any shape and any unit, read as float64.
+
+    Returns
+    -------
+    str
+        Sixty-four lowercase hexadecimal characters.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.plane import quantised_digest
+    >>> one = quantised_digest(np.array([1.0]))
+    >>> len(one), one == quantised_digest(np.array([1.0 + 2**-52]))
+    (64, True)
     """
     mantissa, exponent = np.frexp(np.ravel(np.asarray(values, dtype=np.float64)))
     rounded = np.ldexp(
@@ -207,8 +233,8 @@ def modal_basis_identity(modes: Sequence[Mode], grid: TimeGrid, z: float) -> str
             {
                 "kind": f"{type(mode).__module__}.{type(mode).__qualname__}",
                 "label": dict(mode.channel_label.as_mapping()),
-                "aeff": _quantised(np.array([mode.aeff(z)])),
-                "neff": _quantised(np.real(np.asarray(mode.neff(omega, z)))),
+                "aeff": quantised_digest(np.array([mode.aeff(z)])),
+                "neff": quantised_digest(np.real(np.asarray(mode.neff(omega, z)))),
             }
             for mode in modes
         ],
