@@ -738,10 +738,10 @@ The result is the same, to the last bit, as from the plane that was not saved.
 #### A beam at an angle
 
 A crystal's grid is narrow, and a tilted beam soon walks off it. The tilted run above leaves at
-0.1 rad on a line 0.4 mm wide, and a gap of 1 mm on that line is refused. The Fresnel output is
-refused too, at any distance, since the line's 1.48 µm spacing is too coarse for it. The crystal
-need not be run again: a gap of zero length puts the plane on another line, wider or finer, and
-adds nothing to the field.
+0.1 rad on a line 0.4 mm wide, and a gap of 1 mm on that line is refused. The Fresnel output, on
+a screen that reaches the beam, is refused at any distance: the line's 1.48 µm spacing is too
+coarse for it. The crystal need not be run again: a gap of zero length puts the plane on another
+line, wider or finer, and adds nothing to the field.
 
 ```python
 from solprop.constants import C
@@ -759,9 +759,7 @@ exact, _ = transport(tilted_plane, [wider, FreeSpace(distance, air, frame_delay=
 # A finer line, and a Fresnel screen.
 finer = FreeSpace(0.0, air, output=LineGrid(200e-6, 600))
 screen = LineGrid(2.4e-3, 1600)
-gap = FreeSpace(
-    distance, air, output=screen, output_method="fresnel", frame_delay=late
-)
+gap = FreeSpace(distance, air, output=screen, output_method="fresnel", frame_delay=late)
 paraxial, ledger = transport(tilted_plane, [finer, gap])
 print(f"phase bound {ledger.elements[1].diagnostics['fresnel_phase_bound']:.0f} rad")
 ```
@@ -771,9 +769,8 @@ Without the `frame_delay`, light at 0.1 rad would come 0.33 ps late and leave th
 
 **Which to take.** The wider line, as long as the grid stays affordable: it keeps the
 crystal's spacing, and its half-width must leave the beam, at $L\tan\theta$, clear of the
-outer tenth of the window.
-Further out, the Fresnel output. The nodes of its source line must resolve the phase of the
-field and of the kernel together, which needs
+outer tenth of the window. Further out, the Fresnel output. The nodes of its source line must
+resolve the phase of the field and of the kernel together, which needs
 
 $$\Delta x<\frac{\lambda_{\min}}{2\,[\sin\theta+(X+r)/L]},$$
 
@@ -816,9 +813,11 @@ def read(plane):
     x, k_x = plane.basis.space.x, plane.basis.space.k_x
     nodes = np.sum(np.abs(plane.node_spectra()[:, :, lit]) ** 2, axis=(1, 2))
     waves = np.sum(np.abs(plane.samples[:, :, lit]) ** 2, axis=1)
-    sine = -k_x[:, None] * C / (w * air.index(w).real)  # the stored k_x has the other sign
+    # The stored k_x has the other sign.
+    sine = -k_x[:, None] * C / (w * air.index(w).real)
     place = np.sum(x * nodes) / np.sum(nodes)  # m
-    tilt = math.asin(np.sum(sine * waves) / np.sum(waves))  # rad, towards +x if positive
+    # In rad, towards +x if positive.
+    tilt = math.asin(np.sum(sine * waves) / np.sum(waves))
     spectrum = plane.spectral_energy()[lit]  # J/m in each frequency bin
     return place, tilt, 2 * math.pi * C * np.sum(spectrum) / np.sum(w * spectrum)
 

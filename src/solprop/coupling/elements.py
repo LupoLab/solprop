@@ -2464,11 +2464,11 @@ class FreeSpace:
     uses its own kernel's :math:`k-\kappa^2/2k`. Above 1e-6 a
     :class:`~solprop.exceptions.WindowDelayWarning` is issued: the remedy is a longer
     time window or, if all the light is late together, a `frame_delay` at its arrival,
-    about :math:`\beta_1L(1+\theta^2/2)`. The count covers the pulse's duration, chirp and place in the window,
-    and so every gap of a chain; light that wrapped in an earlier gap is taken where
-    the window shows it, the ringing in time of an angular band that `band_limit` or
-    `beyond_window` cuts is not counted on its own, and other elements, a
-    :class:`SpectralTransfer` among them, are not checked.
+    about :math:`\beta_1L(1+\theta^2/2)`. The count covers the pulse's duration, chirp
+    and place in the window, and so every gap of a chain; light that wrapped in an
+    earlier gap is taken where the window shows it, the ringing in time of an angular
+    band that `band_limit` or `beyond_window` cuts is not counted on its own, and other
+    elements, a :class:`SpectralTransfer` among them, are not checked.
 
     Attributes
     ----------
@@ -2722,12 +2722,13 @@ class FreeSpace:
             f"the gap, relative to the {report.diagnostics['delay_removed']:.4g} s it "
             "removes, so it wraps round the window and is read at a wrong time. Use a "
             "longer time window, or, if all the light is late together, a frame_delay "
-            "at its arrival, about beta1 L (1 + theta^2 / 2) for light at an angle theta"
+            "at its arrival, about beta1 L (1 + theta^2 / 2) for light at an angle "
+            "theta"
         )
         if not math.isclose(report.diagnostics["delay_removed"], own, rel_tol=1e-9):
             msg += (
-                ". The spectrum stays exact. If only the phase k L is wanted, remove the "
-                "arrival delay and read plane.absolute(), which restores the phase"
+                ". The spectrum stays exact. If only the phase k L is wanted, remove "
+                "the arrival delay and read plane.absolute(), which restores the phase"
             )
         warnings.warn(WindowDelayWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 

@@ -1031,7 +1031,7 @@ def test_the_sum_frequency_leaves_at_the_sum_of_the_wavevectors():
         return _sfg_moments(q_x, np.sum(spectral(plane, selected), axis=-1))
 
     first, second = (moments(planes[0], selected)[0] for selected in bands[:2])
-    # The inputs keep their own sides of the axis, so a mirrored exit fails here. A beam's
+    # The inputs keep their own sides of the axis, so a mirrored exit fails. A beam's
     # angular spread moves its mean q by a share of some 1 / (k w)^2: 5e-6 measured.
     for found, centre, tilt in zip(
         (first, second), _SFG_OMEGA, (0.01, -0.01), strict=True

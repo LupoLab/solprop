@@ -875,7 +875,8 @@ longer = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 2e-12)
 moved, _ = regrid(plane, longer)
 _, clear = transport(moved, [gap])  # does not
 arrival = 0.1 / 299792458 * (1 + 0.05**2 / 2)  # s; beta_1 is 1/c here
-_, followed = transport(plane, [FreeSpace(0.1, air, frame_delay=arrival)])  # nor does this
+late_gap = FreeSpace(0.1, air, frame_delay=arrival)
+_, followed = transport(plane, [late_gap])  # nor does this
 for ledger in (wrapped, clear, followed):
     print(f"{ledger.elements[0].diagnostics['delay_wrap_share']:.1e}")
 ```
