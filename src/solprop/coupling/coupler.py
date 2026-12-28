@@ -410,9 +410,10 @@ def couple(
     ------
     CouplingError
         If a line plane is coupled into anything but a line run of its own basis,
-        the port does not admit the model, the lattice, orientation or band
-        differ, the pair is not one the model is qualified for, or an admission
-        item or the total budget is exceeded.
+        the port does not admit the model, the plane holds a shift
+        (:attr:`~solprop.coupling.plane.PlaneGeometry.held`), the lattice,
+        orientation or band differ, the pair is not one the model is qualified for,
+        or an admission item or the total budget is exceeded.
     """
     _refuse_line(plane, port)
     if model.kind not in port.models:
@@ -456,8 +457,33 @@ def _refuse_line(plane: FieldPlane, port: InputPort) -> None:
     raise CouplingError(msg)
 
 
+def _refuse_held(plane: FieldPlane) -> None:
+    """Refuse a plane that holds a shift: its samples alone would put it on the axis."""
+    x, y = plane.geometry.held
+    if max(abs(x), abs(y)) <= 1e-12:  # m, as for a plane's origin and axes
+        return
+    if plane.kind == "cartesian":
+        remedy = (
+            "put it on the axis with Recentre() before the coupling, or with "
+            'displacement="recentre" in the plate that moved it; displacement="window" '
+            "keeps the beam off the axis, in a window wide enough for the shift"
+        )
+    else:
+        remedy = (
+            f"a {plane.kind} plane cannot be moved across it. If the beam is really on "
+            "the axis, declare the plane with held=(0.0, 0.0) in its geometry; if not, "
+            "use a Cartesian plane"
+        )
+    msg = (
+        f"the plane's beam is held ({1e6 * x:+.4g}, {1e6 * y:+.4g}) µm off the "
+        f"entrance's axis: {remedy}"
+    )
+    raise CouplingError(msg)
+
+
 def _check_common(plane: FieldPlane, port: InputPort) -> None:
-    """Refuse a plane on another lattice, orientation or outside the port's band."""
+    """Refuse a plane on another lattice, position or outside the port's band."""
+    _refuse_held(plane)
     if lattice_identity(plane.grid) != port.lattice or not np.array_equal(
         plane.grid.omega, port.grid.omega
     ):

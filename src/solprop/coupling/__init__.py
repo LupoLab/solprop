@@ -26,6 +26,10 @@
   two isotropic media, for :class:`~solprop.coupling.elements.PlanarInterface`.
 - :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
   move out of the time window.
+- :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
+  energy flux, and the share of it that a move carries past the window's edge (SEP 62).
+- :mod:`~solprop.coupling.plate_wrap`: the shares that a birefringent plate moves out of
+  the window in time and in space (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
 spatial plane's power metric is its exact axial Poynting flux

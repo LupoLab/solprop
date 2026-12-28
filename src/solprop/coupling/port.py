@@ -112,7 +112,8 @@ class InputPort:
     shape : tuple of int
         The launch's ``(n_modes, n_pol, n_omega)``.
     geometry : PlaneGeometry
-        The entrance plane: its position along the receiving path and side.
+        The entrance plane: its position along the receiving path and side. It holds
+        no shift: a run's axis is its window's centre.
     frame : PlaneReference
         The receiving run's own frame accumulated from its path origin to the
         entrance, without any inherited origin: zero at a path's start.
@@ -156,7 +157,8 @@ class InputPort:
     Raises
     ------
     CouplingError
-        If the shape disagrees with the grid or the basis kind with the route.
+        If the shape disagrees with the grid or the basis kind with the route, or the
+        entrance holds a shift.
     """
 
     route: PlaneKind
@@ -175,7 +177,13 @@ class InputPort:
     channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None = None
 
     def __post_init__(self) -> None:
-        """Check the shape, the basis and the reference index."""
+        """Check the entrance, the shape, the basis and the reference index."""
+        if any(self.geometry.held):
+            msg = (
+                "a port's entrance holds no shift, since a run's axis is its window's "
+                f"centre; got held={self.geometry.held} m"
+            )
+            raise CouplingError(msg)
         if self.basis.kind != self.route:
             msg = f"a {self.route} port needs a {self.route} basis"
             raise CouplingError(msg)

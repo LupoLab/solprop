@@ -47,8 +47,13 @@ from solprop.spatial import SpatialFlux, SpatialMedium
 
 __all__ = ["PLANE_FILE_SCHEMA", "load_field_plane", "save_field_plane"]
 
-PLANE_FILE_SCHEMA = 1
-"""The layout of a field-plane file this release writes and reads."""
+PLANE_FILE_SCHEMA = 2
+"""The newest layout of a field-plane file; this release reads every one from 1.
+
+Only a plane that holds a shift (:attr:`~solprop.coupling.plane.PlaneGeometry.held`) is
+written as 2. Any other is written as 1, which releases that know of no held shift read;
+they refuse 2, where they would lose the shift.
+"""
 
 _SCHEMA_KEY = "field_plane_schema"
 _SCALARS_KEY = "scalars"
@@ -188,6 +193,8 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             tuple(cast("Sequence[float]", geometry["origin"])),  # pyright: ignore[reportArgumentType] - three
             tuple(cast("Sequence[float]", geometry["normal"])),  # pyright: ignore[reportArgumentType] - three
             tuple(cast("Sequence[float]", geometry["x_axis"])),  # pyright: ignore[reportArgumentType] - three
+            # A file of a release that knew of no held shift has none.
+            tuple(cast("Sequence[float]", geometry.get("held", (0.0, 0.0)))),  # pyright: ignore[reportArgumentType] - two
         ),
         PlaneMetric(
             metric["kind"],  # pyright: ignore[reportArgumentType] - checked
@@ -284,7 +291,9 @@ def save_field_plane(plane: FieldPlane, path: Path | str) -> None:
     record = _record(plane)
     try:
         with h5py.File(path, "x") as file:
-            file.attrs[_SCHEMA_KEY] = PLANE_FILE_SCHEMA
+            file.attrs[_SCHEMA_KEY] = (
+                PLANE_FILE_SCHEMA if any(plane.geometry.held) else 1
+            )
             _write(file, record)
     except OSError as error:
         msg = f"cannot create the field-plane file {path}: {error}"
@@ -321,7 +330,7 @@ def load_field_plane(
         plane was saved in, or is given for a plane whose metric is not a medium's.
     OutputError
         If the file cannot be read, is not a field-plane file, declares a schema
-        other than :data:`PLANE_FILE_SCHEMA`, or is damaged.
+        outside 1 to :data:`PLANE_FILE_SCHEMA`, or is damaged.
     """
     try:
         with h5py.File(path, "r") as file:
@@ -329,10 +338,10 @@ def load_field_plane(
             if declared is None:
                 msg = f"{path} is not a field-plane file"
                 raise OutputError(msg)
-            if int(declared) != PLANE_FILE_SCHEMA:
+            if not 1 <= int(declared) <= PLANE_FILE_SCHEMA:
                 msg = (
                     f"{path} declares field-plane schema {declared}, and this release "
-                    f"of solprop reads schema {PLANE_FILE_SCHEMA} only: read it with "
+                    f"of solprop reads schemas 1 to {PLANE_FILE_SCHEMA}: read it with "
                     "the solprop version that wrote it"
                 )
                 raise OutputError(msg)

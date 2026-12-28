@@ -66,6 +66,8 @@ from solprop.coupling.interface import (
     refuse_absorption,
 )
 from solprop.coupling.moves import share_outside_window
+from solprop.coupling.plane import _frozen
+from solprop.coupling.position import edge_nodes, translation_factor
 from solprop.exceptions import (
     CouplingError,
     ObliqueInterfaceWarning,
@@ -153,6 +155,8 @@ class SpatialState:
     component of a scalar state (``n_pol = 1``) is polarised along the frame's x
     axis; two components are the optics-convention ``(x, y)`` Jones components
     stored conjugated, as :meth:`solprop.pulses.SpatialPulse.build` stores them.
+    An element returns ``state.with_spectrum(...)``, which keeps the frame and the held
+    shift; a state built anew has neither.
 
     Attributes
     ----------
@@ -172,12 +176,16 @@ class SpatialState:
         Right-handed orthonormal local frame in laboratory coordinates, shape
         ``(3, 3)``: the rows are the transverse x and y axes and the forward
         propagation direction. Default: the identity. Stored as a read-only copy.
+    held : tuple of float
+        Held shift ``(h_x, h_y)`` along the frame's x and y axes, m
+        (:attr:`solprop.coupling.plane.PlaneGeometry.held`): the point ``(x, y)`` of the
+        window lies at ``(h_x + x, h_y + y)`` from the path axis. Default ``(0, 0)``.
 
     Raises
     ------
     CouplingError
-        If the representation, the spectrum's shape, finiteness or band, or the
-        frame is invalid, or the medium varies along z.
+        If the representation, the spectrum's shape, finiteness or band, the frame or
+        the held shift is invalid, or the medium varies along z.
     """
 
     grid: TimeGrid
@@ -185,9 +193,10 @@ class SpatialState:
     spectrum: Complex[np.ndarray, "n_modes n_pol n_omega"]
     medium: SpatialMedium
     frame: Float[np.ndarray, "3 3"] = field(default_factory=lambda: np.eye(3))
+    held: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
-        """Validate and freeze the representation, the spectrum and the frame."""
+        """Validate and freeze the representation, the spectrum and the position."""
         space = self.space
         if not isinstance(space, RadialGrid | FreeGrid):  # a LineGrid is a FreeGrid
             msg = (
@@ -223,9 +232,11 @@ class SpatialState:
             )
             raise CouplingError(msg)
         frame = _unit_frame(self.frame)
+        held = _frozen(self.held, float, "a spatial state's held shift", (2,))
         spectrum.setflags(write=False)
         object.__setattr__(self, "spectrum", spectrum)
         object.__setattr__(self, "frame", frame)
+        object.__setattr__(self, "held", (float(held[0]), float(held[1])))
 
     @property
     def n_pol(self) -> int:  # numpydoc ignore=RT01
@@ -242,6 +253,7 @@ class SpatialState:
         space: RadialGrid | FreeGrid | None = None,
         medium: SpatialMedium | None = None,
         frame: Float[np.ndarray, "3 3"] | None = None,
+        held: tuple[float, float] | None = None,
     ) -> "SpatialState":
         """Return a state with a new spectrum and, optionally, new plane data.
 
@@ -255,6 +267,8 @@ class SpatialState:
             New medium; None keeps this one.
         frame : numpy.ndarray or None, optional
             New local frame, shape ``(3, 3)``; None keeps this one.
+        held : tuple of float or None, optional
+            New held shift along the new frame's axes, m; None keeps this one.
 
         Returns
         -------
@@ -267,6 +281,7 @@ class SpatialState:
             spectrum,
             self.medium if medium is None else medium,
             self.frame if frame is None else frame,
+            self.held if held is None else held,
         )
 
 
@@ -430,7 +445,10 @@ class ElementReport:
         ``per_component_in`` and ``per_component_out``, the plane energies without the
         axial field component's share (SEP 34's measure,
         :meth:`solprop.coupling.plane.FieldPlane.component_energy`), in the same unit,
-        and element-specific numbers (sampling and wrap shares, bounds). Read-only.
+        and element-specific numbers (sampling and wrap shares, bounds). An element
+        with a length of its own gives the distance its output plane lies ahead of its
+        input plane, m, as ``axial_advance``, by which
+        :func:`~solprop.coupling.transport` moves the plane on. Read-only.
     notes : tuple of str
         Element-specific statements, such as the factors of a chain.
     """
@@ -696,23 +714,6 @@ def _reference_norm(
     return float(np.sum(space.spectral_weights[:, None] * (weights * index) * density))
 
 
-def _edge_nodes(space: RadialGrid | FreeGrid) -> Bool[np.ndarray, " n_nodes"]:
-    """Return the nodes of the window's outer band.
-
-    The room outside the requested size where the grid has some, otherwise the
-    outer tenth of each half-width.
-    """
-    if space.collar_fraction > 0:
-        return np.asarray(space.window < 1)
-    if isinstance(space, RadialGrid):
-        return np.asarray(space.r > 0.9 * space.outer_radius)
-    x, y = _nodes(space)
-    return np.asarray(
-        (np.abs(x) > 0.9 * np.max(np.abs(space.x)))
-        | (np.abs(y) > 0.9 * np.max(np.abs(space.y)))
-    )
-
-
 def _node_content(
     space: RadialGrid | FreeGrid,
     grid: TimeGrid,
@@ -743,7 +744,7 @@ def _edge_share(state: SpatialState) -> float:
     total = float(np.sum(content))
     if total == 0:
         return 0.0
-    return float(np.sum(content[_edge_nodes(state.space)])) / total
+    return float(np.sum(content[edge_nodes(state.space)])) / total
 
 
 def _round_trip_error(state: SpatialState) -> float:
@@ -1646,13 +1647,7 @@ class Alignment:
                 gradient=np.broadcast_to(slope * wavenumber, (x.size, wavenumber.size)),
             )
             current = result.state
-        shift = np.exp(
-            -1j
-            * (
-                np.tile(space.k_x, space.n_y) * self.displacement[0]
-                + np.repeat(space.k_y, space.n_x) * self.displacement[1]
-            )
-        )
+        shift = translation_factor(space, self.displacement)
         moved = current.with_spectrum(shift[:, None, None] * current.spectrum)
         flux = _flux(state)
         measured_in = _measure(state, flux)
@@ -1975,7 +1970,8 @@ class Mirror:
     :math:`(r_pE_p,r_sE_s)` on :math:`(\hat p_{\rm out},\hat s)`; there is no
     conjugation. The outgoing local axes have the same p/s components as the
     incoming ones, so the frame stays right-handed, and the improper reflection
-    appears as a mirror image of the transverse pattern along p (SEP 31 §4.6).
+    appears as a mirror image of the transverse pattern, and of the plane's held
+    shift, along p (SEP 31 §4.6, SEP 62 section 4.7).
     In this convention a perfect conductor at any incidence has
     :math:`r_s=-1, r_p=+1`, and a dielectric at normal incidence
     :math:`r_p=-r_s`; coefficients calibrated in another p/s convention must be
@@ -2078,9 +2074,9 @@ class Mirror:
         diagonal[:, 1, 1] = r_s
         jones = np.einsum("ba,kbc,cd->kad", rotation, diagonal, rotation)
         _check_passive_jones(jones, "Mirror")
+        image = rotation.T @ np.diag([-1.0, 1.0]) @ rotation
         flips = (False, False)
         if isinstance(state.space, FreeGrid):
-            image = rotation.T @ np.diag([-1.0, 1.0]) @ rotation
             flips = _mirror_flips(state.space, image)
         spectrum = _apply_jones(state, jones, flips)
         new_frame = np.array(
@@ -2090,7 +2086,12 @@ class Mirror:
                 outgoing,
             ]
         )
-        after = state.with_spectrum(spectrum, frame=new_frame)
+        # The held shift is a position, imaged as the pattern is; 0.0 + keeps a zero's
+        # sign out of the plane's record.
+        held = 0.0 + image @ np.array(state.held)
+        after = state.with_spectrum(
+            spectrum, frame=new_frame, held=(float(held[0]), float(held[1]))
+        )
         return _uniform_result(
             state,
             after,

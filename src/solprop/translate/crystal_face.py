@@ -47,6 +47,7 @@ from solprop.crystal.face import (
     FaceMaps,
     branch_vectors,
     face_maps,
+    inhomogeneity,
     outside_vectors,
 )
 from solprop.exceptions import TranslationError
@@ -185,20 +186,9 @@ def complex_outside_index(
     >>> index[grid.active_mask][0].item(), index[0].item()
     ((1.5+1e-05j), (1+0j))
     """
-    varying = [
-        name for name, path in medium.parameter_paths.items() if not path.is_constant
-    ]
-    if varying:
-        msg = (
-            "a face's outside medium must be homogeneous, but its "
-            f"{', '.join(varying)} varies along z: give a constant one"
-        )
-        raise TranslationError(msg)
-    if medium.profile is not None:
-        msg = (
-            "a face's outside medium must be homogeneous, but its index varies across "
-            f"the beam: got profile={medium.profile!r}"
-        )
+    varies = inhomogeneity(medium)
+    if varies is not None:
+        msg = f"a face's outside medium must be homogeneous, but {varies}"
         raise TranslationError(msg)
     active = active_bins(grid)
     omega = np.asarray(grid.omega, dtype=np.float64)[active]

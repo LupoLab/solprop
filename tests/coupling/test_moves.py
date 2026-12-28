@@ -11,6 +11,7 @@ import pytest
 from scipy.special import erf
 
 from solprop.coupling.moves import energy_outside, share_outside_window
+from solprop.exceptions import CouplingError
 
 WINDOW = 1e-12
 N_BAND = 121
@@ -76,6 +77,24 @@ def test_a_dark_plane_moves_nothing():
         return np.zeros((2, 1, N_BAND), complex), np.full((2, 1, N_BAND), 1.0)
 
     assert share_outside_window(parts, [slice(0, 2)], 0.0, WINDOW) == 0.0
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+@pytest.mark.parametrize("name", ["amplitudes", "delays"])
+def test_values_that_are_not_finite_are_refused(name: str, bad: float):
+    """On one bin of one of two columns: the share would be undefined."""
+    values = {
+        "amplitudes": np.stack([_pulse(), _pulse()])[:, None],
+        "delays": np.zeros((2, 1, N_BAND)),
+    }
+    values["amplitudes"][1, 0, 3] = 0
+    values[name][1, 0, 3] = bad
+
+    def parts(columns: slice) -> tuple[np.ndarray, np.ndarray]:
+        return values["amplitudes"][columns], values["delays"][columns]
+
+    with pytest.raises(CouplingError, match=f"{name} .* not finite"):
+        share_outside_window(parts, [slice(0, 1), slice(1, 2)], 0.0, WINDOW)
 
 
 def test_a_sign_flip_in_the_band_reads_light_outside():

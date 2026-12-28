@@ -631,6 +631,8 @@ MODULES = {
                 "elements",
                 "interface",
                 "moves",
+                "position",
+                "plate_wrap",
             ),
         ),
         Module(
@@ -706,6 +708,8 @@ MODULES = {
                 "frame",
                 "poynting",
                 "face",
+                "uniaxial",
+                "plate",
                 "launch",
             ),
         ),

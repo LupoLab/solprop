@@ -46,6 +46,7 @@ __all__ = [
     "NoZeroDispersionError",
     "NoiseError",
     "ObliqueInterfaceWarning",
+    "OffAxisWarning",
     "OpticsGeometryError",
     "OutputError",
     "OutputRequestError",
@@ -54,6 +55,7 @@ __all__ = [
     "PolarisationError",
     "ProcessingError",
     "PulseError",
+    "RadialPlateWarning",
     "RamanTemperatureWarning",
     "ResponseBudgetError",
     "RunTerminated",
@@ -74,6 +76,7 @@ __all__ = [
     "ToolsError",
     "TranslationError",
     "WindowDelayWarning",
+    "WindowShiftWarning",
 ]
 
 
@@ -607,6 +610,15 @@ class GasFlowWarning(SolpropWarning):
     """A steady-flow gas fill leaves the regime its laminar continuum law describes."""
 
 
+class RadialPlateWarning(SolpropWarning):
+    """A plate on a radial plane does not keep the field axisymmetric.
+
+    Issued by :func:`solprop.coupling.plate_radial.radial_plate` where the error of
+    keeping it so, computed from the plane's own light, exceeds the warning level or has
+    not converged (SEP 62 section 4.7). The remedy is a Cartesian plane.
+    """
+
+
 class RamanTemperatureWarning(SolpropWarning):
     """Rotational Raman populations are held at one temperature; the gas's varies."""
 
@@ -628,6 +640,16 @@ class ObliqueInterfaceWarning(SolpropWarning):
     remedy is ``model="fresnel"``, on a Cartesian or line grid. Where most of
     that error comes from light that is evanescent in the first medium, to which the
     coefficient gives energy in the second, the remedy is to remove that light first.
+    """
+
+
+class OffAxisWarning(SolpropWarning):
+    """A lens, aperture or mask on the path axis meets a beam that lies off it.
+
+    Issued by :func:`solprop.coupling.transport`, at most once for each element, where
+    the beam's centroid is more than a tenth of its rms radius from the axis and the
+    element has no stated centre (SEP 62 section 5.5). The remedies are to bring the
+    beam back onto the axis, or to state the element's centre.
     """
 
 
@@ -669,4 +691,14 @@ class WindowDelayWarning(SolpropWarning):
     the light's duration and place in the window at its input, so that it appears at a
     wrong time (SEP 62 section 5.5). The remedy is a longer window or, if
     all the light is late together, a ``frame_delay`` at its arrival.
+    """
+
+
+class WindowShiftWarning(SolpropWarning):
+    """Part of a transported beam is moved sideways past the edge of the space window.
+
+    The counterpart in space of :class:`WindowDelayWarning`. A tilted or birefringent
+    plate moves each plane wave by its own distance, and light moved past an edge comes
+    back in at the other side (counted as in SEP 62 section 4.7). Issued where a plate
+    does so with more than 1e-4 of the energy. The remedy is a wider window.
     """
