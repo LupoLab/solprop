@@ -746,9 +746,10 @@ node and passes what a 10 µm slit would. The report gives `realised_width`, and
 {py:class}`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off the
 width asked for. The slit is half-open, $X-D_x/2\le x<X+D_x/2$, so a width of a whole
 number of spacings keeps that number of nodes wherever its centre $X$ is. Refine the grid,
-or use a soft edge at least about one grid spacing wide. A soft edge narrower than that is
-not resolved and passes the wrong share of the light, without a warning. A slit that keeps
-no node is refused.
+or use a soft edge about one grid spacing wide on a slit at least two spacings wide. A soft
+slit that is narrower, or has a much sharper edge, is not resolved; the same warning says so
+where its nodes pass more than 5 % more or less light than its profile. A slit that keeps no
+node is refused.
 
 **Mirrors and Jones frames.** A mirror takes its incoming and outgoing propagation
 directions and an s axis perpendicular to both (at normal incidence the s axis
@@ -950,7 +951,7 @@ for:
 | {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. |
 | {py:class}`~solprop.exceptions.OutputSpacingWarning` | An angular `output=` grid is too coarse for the angle of more than $10^{-4}$ of the light, the `output_folded_share`. The field at its nodes is right, but it is read at another angle there and by every later element. A Fresnel output reports the share and does not warn, since a coarse, distant screen is ordinary use: read its profile, and don't carry the field on from it. | Use an output at least as fine as the spacing in the message. |
 | {py:class}`~solprop.exceptions.OutputWindowWarning` | More than 1 % of the energy that arrives falls outside a Fresnel `output=` grid, the `output_missed_share`. The field on the grid is right, and the rest is counted as `removed`. A screen smaller than the beam on purpose warns too. | Widen the output until it holds the light, whose centre and rms radius the message gives, or turn the beam onto it with the tilt of an `Alignment`. |
-| {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
+| {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. Or a soft slit is too narrow or too sharp for the grid, and passes more than 5 % more or less light than its profile. | Use a finer grid, a width of a whole number of spacings, or a soft edge about one spacing wide on a slit of at least two. |
 
 A beam at 0.05 rad over 0.1 m, with each remedy:
 

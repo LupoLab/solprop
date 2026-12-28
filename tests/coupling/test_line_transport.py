@@ -585,6 +585,46 @@ def test_a_slit_near_the_spacing_warns_of_what_it_passes(
     assert "realised_width" not in soft.report.diagnostics
 
 
+@pytest.mark.parametrize("cartesian", [False, True], ids=["line", "cartesian"])
+def test_a_soft_slit_the_grid_does_not_resolve_warns(
+    beam: BeamFactory, cartesian: bool
+):
+    space = FreeGrid(1.2e-3, 240, 1.2e-3, 16) if cartesian else LineGrid(1.2e-3, 240)
+    waist = 300e-6
+    state = beam(space, waist)
+
+    def soft(width: float, edge: float, kind: str = "tanh", **options) -> float:
+        slit = _slit(width, edge=edge, kind=kind, **options)
+        report = slit.apply(state).report
+        return 1 - report.specified_loss / report.energy_in
+
+    # A 4 um slit on a node of the 10 um grid: the light of 10 um passes.
+    with pytest.warns(SlitWidthWarning, match=r"slit of 4e-06 m.*of 1e-05 m.*two sp"):
+        share = soft(4e-6, 1e-6, "rcos")
+    # Of a Gaussian beam, sqrt(2/pi) d / w to second order in the slit's width d.
+    assert share == pytest.approx(math.sqrt(2 / math.pi) * 1e-5 / waist, rel=1e-3)
+    unresolved = (
+        (15e-6, 1e-6, "tanh", {}),  # narrow, with a sharp edge
+        (15e-6, 10e-6, "tanh", {}),  # an edge of a spacing on too narrow a slit
+        (0.1e-6, 0.01e-6, "rcos", {}),  # narrower than any sampling of the profile
+        (55e-6, 0.5e-6, "tanh", {"centre": (5e-6, 0.0)}),  # a wide one, off by a node
+    )
+    for width, edge, kind, options in unresolved:
+        with pytest.warns(SlitWidthWarning) as caught:
+            soft(width, edge, kind, **options)
+        assert not caught[0].filename.startswith(PACKAGE_FILES)
+    # The remedy the message names, in both weightings and wherever the centre lies.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for weighting in ("amplitude", "quadrature"):
+            for centre in (0.0, 2.5e-6, 5e-6):
+                for kind in ("tanh", "rcos"):
+                    options = {"weighting": weighting, "centre": (centre, 0.0)}
+                    soft(20e-6, 10e-6, kind, **options)
+        soft(3e-3, 1e-6)  # wider than the window, it clips nothing
+        soft(60e-6, 4.0, "supergauss")
+
+
 @pytest.mark.parametrize("nodes", [5, 6, 10, 20])
 def test_a_slit_of_whole_spacings_keeps_as_many_nodes_wherever_it_is(
     beam: BeamFactory, nodes: int

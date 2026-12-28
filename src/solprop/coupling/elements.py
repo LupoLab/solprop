@@ -130,7 +130,9 @@ _OUTPUT_MISSED = 0.01
 _OBLIQUE_DEPARTURE = 0.01
 """Error of the normal-incidence coefficient, over the input, above which it warns."""
 _SLIT_WIDTH = 0.05
-"""Relative departure of a hard slit's realised width above which it warns."""
+"""Relative error of the light a slit passes on its grid above which it warns."""
+_SLIT_SAMPLES = 64
+"""Samples per node spacing that the light through a soft slit is judged against."""
 _SLIT_ROUNDING = 1e-6
 """Share of the node spacing by which a hard slit's edges give way to rounding."""
 
@@ -1226,10 +1228,11 @@ class Aperture:
     is the light of its realised width, the nodes kept times the spacing. The report
     gives that as ``realised_width`` (m) in its diagnostics, and
     :class:`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off
-    `extent`, unless the slit keeps every node and clips nothing. A soft edge has no
-    such number: the grid resolves a soft edge at least about one grid spacing wide,
-    and a narrower one passes the wrong share of the light, without a warning. A slit
-    that keeps no node, hard or soft, is refused.
+    `extent`, unless the slit keeps every node and clips nothing. A soft slit has no
+    such number. It warns alike where the light that its nodes pass, of an even
+    illumination, is more than 5 % off its profile's own: a slit at least two spacings
+    wide, with an edge of about one, is resolved wherever its centre is. A slit that
+    keeps no node, hard or soft, is refused.
 
     Attributes
     ----------
@@ -1306,7 +1309,8 @@ class Aperture:
         -----
         SlitWidthWarning
             If a hard slit's realised width is more than 5 % off the requested one
-            and it does not keep every node.
+            and it does not keep every node, or the nodes of a soft one pass a share of
+            the light that is as far off its profile's.
         """
         if self.weighting not in ("amplitude", "quadrature"):
             msg = f"weighting is 'amplitude' or 'quadrature', got {self.weighting!r}"
@@ -1350,6 +1354,8 @@ class Aperture:
             width = self._realised_width(state.space, weight)
             if self.kind == "hard":
                 realised["realised_width"] = width
+            else:
+                self._check_soft_slit(state.space, amplitude)
         result = _apply_screen(
             state,
             transmission,
@@ -1384,8 +1390,8 @@ class Aperture:
         if kept == 0:
             msg = (
                 f"a {self.kind} slit of {asked:.4g} m keeps no node of a grid of "
-                f"{spacing:.3g} m spacing: refine the grid, or use a soft edge at "
-                "least about one grid spacing wide"
+                f"{spacing:.3g} m spacing: refine the grid until the slit is at least "
+                "two spacings wide, with any soft edge about one grid spacing wide"
             )
             raise CouplingError(msg)
         width = kept * spacing
@@ -1398,10 +1404,37 @@ class Aperture:
                 f"a hard slit of {asked:.4g} m keeps {kept} of the grid's nodes "
                 f"in x, {spacing:.3g} m apart, and passes the light of one of "
                 f"{width:.4g} m: refine or widen the grid, ask for a width it "
-                "realises, or use a soft edge at least about one grid spacing wide"
+                "realises, or, on a slit at least two spacings wide, use a soft edge "
+                "about one grid spacing wide"
             )
             warnings.warn(SlitWidthWarning(msg), skip_file_prefixes=PACKAGE_FILES)
         return width
+
+    def _check_soft_slit(
+        self, space: FreeGrid, amplitude: Float[np.ndarray, " n_nodes"]
+    ) -> None:
+        """Warn where the nodes pass another share of the light than a soft profile.
+
+        - ``amplitude``: the slit's field transmission at the nodes.
+        """
+        spacing, half = float(space.x[1] - space.x[0]), self._slit_width() / 2
+        count = space.n_x * _SLIT_SAMPLES
+        offsets = (np.arange(count) + 0.5) / _SLIT_SAMPLES - 0.5
+        distance = np.abs(space.x[0] + spacing * offsets - self.centre[0])
+        assert self.kind != "hard"
+        profile = aperture_profile(distance, half, self.edge, self.kind)
+        power = profile if self.weighting == "quadrature" else profile**2
+        due = float(np.sum(power)) * spacing / _SLIT_SAMPLES
+        passed = float(np.sum(amplitude[: space.n_x] ** 2)) * spacing
+        if abs(passed - due) <= _SLIT_WIDTH * due:
+            return
+        msg = (
+            f"a {self.kind} slit of {2 * half:.4g} m passes the light of {passed:.3g} "
+            f"m of the beam on a grid of {spacing:.3g} m spacing, and its profile that "
+            f"of {due:.3g} m: refine the grid until the slit is at least two spacings "
+            "wide and its edge about one"
+        )
+        warnings.warn(SlitWidthWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 
     def _slit_width(self) -> float:
         """Return a slit's requested full width, m, once checked."""

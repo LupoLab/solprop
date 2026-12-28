@@ -3229,7 +3229,8 @@ run of this code; what is inferred is said to be.*
     the crystal was launched from, which needs Phase 4.
   - *A hard slit keeps the nodes with $X-D_x/2\le x<X+D_x/2$* (§5.5). With a closed rule rounding
     set their number: a 60 µm slit passed 50 to 70 µm. The report gives the width realised, and
-    a warning is issued beyond 5 %. A slit wider than the window clips nothing and does not warn.
+    a warning is issued beyond 5 %; a soft slit that the grid does not resolve warns where the
+    light it passes is as far off. A slit wider than the window clips nothing and does not warn.
   - *The two-dimensional Fresnel output is divided by its own sum over $y$ in V19* (§7). The
     Cartesian window's edge in $y$ changes it by up to 31 %, which is not an error of the line.
   - *V12's gap is behind a filter* (§7). The two inputs leave at 17 mrad and put $1.7\times10^{-4}$ of the
@@ -3342,8 +3343,6 @@ run of this code; what is inferred is said to be.*
     it. It should refuse it, as the crystal's faces do.
   - A gap warns when the light leaves the time window. Other elements that delay light,
     `SpectralTransfer` among them, do not, and light that had wrapped before is not seen.
-  - A slit with a soft edge narrower than the grid spacing passes the wrong share without a
-    warning.
   - A `FreeSpace` over a long negative distance fails with a message on a non-finite spectrum
     when empty columns lie beyond cutoff: at −100 µm for a 5 µm beam. The code before this SEP
     does the same, and it is not mended here.

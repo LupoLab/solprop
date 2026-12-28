@@ -653,11 +653,12 @@ class OutputWindowWarning(SolpropWarning):
 
 
 class SlitWidthWarning(SolpropWarning):
-    """A hard slit on a transverse grid is not as wide as the one asked for.
+    """A slit on a transverse grid passes more or less light than the one asked for.
 
-    It keeps whole nodes, so its width is their number times the spacing. Issued by
-    :class:`solprop.coupling.elements.Aperture` where that is more than 5 % off the
-    requested width (SEP 62 section 5.5).
+    A hard slit keeps whole nodes, so its width is their number times the spacing. A
+    soft one narrower than about two spacings, or with a much sharper edge than one, is
+    not resolved. Issued by :class:`solprop.coupling.elements.Aperture` where the width,
+    or the light a soft slit passes, is more than 5 % off (SEP 62 section 5.5).
     """
 
 
