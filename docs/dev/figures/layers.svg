@@ -146,7 +146,7 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="578.0" y="359.5" font-size="12" class="dim">models · coupler · outcouple</text>
 <text x="578.0" y="375.0" font-size="12" class="dim">envelopes · transport · elements</text>
 <text x="578.0" y="390.5" font-size="12" class="dim">moves · position · plate</text>
-<text x="578.0" y="406.0" font-size="12" class="dim">plate_wrap</text>
+<text x="578.0" y="406.0" font-size="12" class="dim">plate_wrap · plate_radial</text>
 <rect x="307.0" y="429.0" width="218.00000000000003" height="143.5" rx="7" ry="7" class="fill-p" />
 <text x="317.0" y="451.0" font-size="15" class="bold ink-p">physdata/</text>
 <text x="317.0" y="466.5" font-size="12" class="dim">sellmeier · equation_of_state</text>

@@ -43,6 +43,8 @@ K0 = OMEGA / C
 AIR = SpatialMedium(material=1.0 + 0j)
 X, Y, Z = np.eye(3)
 NAMES = ("slow", "fast", "x", "y")
+CONSTANT = "give a constant pressure or density"
+FLAT = "give a medium without a profile"
 
 ROUNDING = 1e-12
 """Relative tolerance for 2 x 2 algebra on entries of order one: about 4500 units."""
@@ -539,6 +541,24 @@ def test_dark_waves_are_told_apart(medium, axis):
         assert np.all(np.isfinite(values)), name
 
 
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+@pytest.mark.parametrize("index", [1.3, 1.45, 1.5])
+def test_a_wave_along_the_far_side_is_totally_reflected(index, face):
+    # Q = n omega / c: K_z is zero and the delay infinite. Rounding puts K_z^2 on
+    # either side of zero, by a few parts in 1e16 of k^2, from azimuth to azimuth.
+    dense = SpatialMedium(material=1.8 + 0j)
+    medium = SpatialMedium(material=index + 0j)
+    plate = _plate(medium, 1e-4, outside=dense, face=face)
+    phi = 2 * np.pi * np.arange(256) / 256
+    transfer = _many(plate, index * np.cos(phi), index * np.sin(phi), moves=True)
+    assert np.all(transfer.totally_reflected)
+    assert not np.any(transfer.live)
+    np.testing.assert_array_equal(transfer.attenuation, 1.0)
+    np.testing.assert_array_equal(transfer.delay, 0.0)
+    # A part in 1e12 inside the cutoff the wave is there.
+    assert np.all(_many(plate, [index * (1 - 1e-12)], 0.0).live)
+
+
 @pytest.mark.parametrize(
     ("medium", "axis", "both"),
     [
@@ -935,10 +955,16 @@ def test_a_delay_names_no_mode():
         ({"orientation": CrystalOrientation(np.eye(3))}, "no orientation"),
         ({"medium": CALCITE}, "needs its orientation"),
         ({"rotation": np.diag([1.0, 1.0, -1.0])}, "rotation"),
-        ({"medium": GRADED}, "the plate's medium .* its index varies across the beam"),
-        ({"outside": GRADED}, "the outside medium .* its index varies across the beam"),
-        ({"medium": RAMPED}, "the plate's medium .* its density varies along z"),
-        ({"outside": RAMPED}, "the outside medium .* its density varies along z"),
+        ({"medium": GRADED}, f"the plate's medium .* across the beam, .*: {FLAT}$"),
+        ({"outside": GRADED}, f"the outside medium .* across the beam, .*: {FLAT}$"),
+        (
+            {"medium": RAMPED},
+            f"the plate's medium .* density varies along z: {CONSTANT}$",
+        ),
+        (
+            {"outside": RAMPED},
+            f"the outside medium .* density varies along z: {CONSTANT}$",
+        ),
     ],
 )
 def test_a_plate_that_is_none_is_refused(options, message):

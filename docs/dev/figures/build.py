@@ -633,6 +633,7 @@ MODULES = {
                 "position",
                 "plate",
                 "plate_wrap",
+                "plate_radial",
             ),
         ),
         Module(
