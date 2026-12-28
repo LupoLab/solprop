@@ -22,12 +22,14 @@ import pytest
 from optmat.solid.models.registry import default_model
 
 from crystal_route_cases import THRESHOLDS
+from plate_cases import BK7, GLASS, index_at
 from solprop import fourier
 from solprop.constants import C
 from solprop.coupling import (
     Attenuator,
     FieldPlane,
     FreeSpace,
+    LinearPlate,
     Mirror,
     PlaneGeometry,
     PlaneReference,
@@ -328,6 +330,60 @@ def test_both_storages_of_a_converging_beam_launch_one_state():
     held = dataclasses.replace(focused, geometry=_held(SHIFT))
     stored = dataclasses.replace(focused, samples=moved)
     assert _relative(_launched(held), _launched(stored)) < 1e-12  # rounding
+
+
+TILT = 0.5
+"""The plate's tilt about y, rad."""
+
+
+def _plate(displacement, thickness: float = 1e-3, tilt: float = TILT) -> LinearPlate:
+    """A slab of BK7 in the planes' air, which displaces a beam towards positive x."""
+    return LinearPlate(
+        GLASS,
+        thickness,
+        outside=AIR,
+        face="reflectionless",
+        tilt=("y", tilt),
+        displacement=displacement,
+    )
+
+
+def _refracted() -> float:
+    """The ray's displacement by the plate at the carrier, d sin(a - b) / cos(b), m."""
+    inside = math.asin(math.sin(TILT) / index_at(BK7))
+    return 1e-3 * math.sin(TILT - inside) / math.cos(inside)
+
+
+@pytest.mark.parametrize("beside", ["pump", "plane", "nothing behind a lens"])
+def test_a_plate_s_storage_of_its_displacement_changes_no_launch(beside):
+    # V26 with the plate itself: a beam through it, beside a pump on the axis; beside
+    # the beam that crossed as long a path in the same glass, untilted; and alone,
+    # behind a lens on the path's axis, which it meets displaced.
+    signal = _signal()
+    bypass, _ = transport(signal, [_plate("window", 1e-3 * math.cos(TILT), 0.0)])
+    after = {"nothing behind a lens": [ThinLens(0.5, model_error=0.5, centre=(0, 0))]}
+    found = []
+    for displacement in ("origin", "window"):
+        path = [_plate(displacement), *after.get(beside, [])]
+        plane, _ = transport(signal, path)
+        assert (plane.geometry.held == (0.0, 0.0)) is (displacement == "window")
+        launch = CrystalLaunch.plane(plane)
+        if beside == "pump":
+            launch += _pump()
+        elif beside == "plane":
+            launch += CrystalLaunch.plane(bypass)
+        found.append((_realise(launch, budget=1e-9).state, plane))
+    (held, plane), (stored, _) = found
+    # Rounding, and behind the lens that of the screen's own phases.
+    assert _relative(held, stored) < (1e-12 if after.get(beside) else ROUNDING)
+    if beside == "nothing behind a lens":
+        return
+    first = _launched(plane, budget=1e-9)
+    other = held - first
+    offset = _centroid(first)[0] - _centroid(other)[0]
+    # The colours of a 50 fs pulse are displaced a little apart.
+    assert offset == pytest.approx(_refracted(), rel=1e-5)
+    assert _refracted() == pytest.approx(SHIFT, rel=1e-4)
 
 
 def test_a_path_origin_and_a_held_shift_add():

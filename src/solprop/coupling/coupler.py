@@ -667,9 +667,9 @@ def _warn_off_axis(plane: FieldPlane, beam: _Beam) -> None:
         return
     msg = (
         "the port is centred on the plane's path axis, but the beam's centroid lies "
-        f"{_in_microns(beam.offset)} {_in_radii(beam.offset, beam, axes)} off it, of "
-        f"which the plane holds {_in_microns(np.array(plane.geometry.held))}: it "
-        "couples as a displaced beam. To centre it, add Recentre() to the transport "
+        f"{_in_microns(beam.offset)} {_in_radii(beam.offset, beam, axes)} off it, the "
+        f"plane's held shift of {_in_microns(np.array(plane.geometry.held))} included: "
+        "it couples as a displaced beam. To centre it, add Recentre() to the transport "
         'before the port; LinearPlate(..., displacement="recentre") takes away the '
         "held part alone, where a plate made it"
     )
@@ -727,7 +727,10 @@ def _path_remedy(plane: FieldPlane, entrance: PlaneGeometry) -> str:
         )
     else:
         restated = "transport(plane, [], geometry=port.geometry)"
-    remedy = f"Declare the plane in the port's coordinates with {restated}"
+    remedy = (
+        f"Declare the plane in the port's coordinates with {restated}, which says that "
+        f"the run's entrance is at the plane's origin, {here.origin}"
+    )
     if turned:
         remedy += (
             ". That is right where the run is mounted along the beam, its x axis along "
