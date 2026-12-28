@@ -37,7 +37,7 @@ import math
 import warnings
 from collections.abc import Sequence
 from dataclasses import KW_ONLY, dataclass, field
-from typing import Final, Literal, NamedTuple
+from typing import Final, Literal, NamedTuple, NoReturn
 
 import numpy as np
 from jaxtyping import Complex, Float
@@ -74,6 +74,7 @@ from solprop.crystal.plate import (
 from solprop.exceptions import (
     CouplingError,
     CrystalError,
+    MaterialError,
     WindowDelayWarning,
     WindowShiftWarning,
 )
@@ -92,8 +93,10 @@ _LARGEST_LOSS: Final = 1e-4
 """Largest energy-averaged ``|Im n| / (Re n cos^2)`` that the real-index faces admit."""
 _GRAZING: Final = 0.1
 """Cosine to the face's normal below which a wave grazes it."""
+_WEAK: Final = 0.01
+"""Largest content floor that a message offers: more would drop the light itself."""
 _RANGE_FLOOR: Final = 1e-12
-"""Largest share of the strongest sample dropped outside a crystal's index range."""
+"""Largest share of the strongest sample dropped where a medium has no index."""
 _LATE: Final = 1e-6
 """Energy share moved out of the time window above which the plate warns."""
 _SHIFTED: Final = 1e-4
@@ -183,8 +186,10 @@ class LinearPlate:
       in space, zero when recentred) and ``recentred_x``, each with its ``_y``. On an
       optic axis the side shift is the modes' mean;
     - ``face_loss``, ``absorbed`` and ``totally_reflected``, which add up to the
-      specified loss; ``out_of_range_energy`` outside a crystal's index models,
-      ``floor_energy`` below the content floor, and ``evanescent_energy``, the
+      specified loss; ``out_of_range_energy`` where a medium has no real
+      index or a crystal's models do not reach, at most 1e-12 (or `content_floor`) of
+      the strongest plane wave in each wave, more being refused; ``floor_energy`` below
+      the content floor; and ``evanescent_energy``, the
       ``n |E|^2`` of waves that decay outside and carry no flux;
     - ``back_facing_share`` that would meet the other face, ``grazing_share`` within
       5.7 degrees of a face outside or inside, and ``masked_share`` with only one
@@ -193,7 +198,9 @@ class LinearPlate:
     - ``wrap_share_space``, the input that the modes' shifts at the beam's centre carry
       past the window's edge; ``delay_wrap_share`` and ``shift_wrap_share_x`` and
       ``_y``, the energy that leaves the window when every wave moves by its own delay
-      and shift; ``edge_share`` of the output; and ``solved_samples``;
+      and shift, by its split into the two modes on entry: with Fresnel faces wrong by
+      about the relative difference of their transmittances; ``edge_share`` of the
+      output; and ``solved_samples``;
     - on a radial plane only, ``radial_error_estimate``, the rms relative field error,
       the ``radial_azimuths`` a ring behind it, and ``walkoff_over_radius_slow`` and
       ``_fast`` with ``light_share_slow`` and ``_fast``: each mode's walk-off over the
@@ -298,7 +305,7 @@ class LinearPlate:
             the output fills the window's outer band.
         CrystalError
             If the plate does not carry the central wave at the carrier; if `reference`
-            names no mode there; or if a crystal has no index where there is light.
+            names no mode there; or if a medium has no index where there is light.
 
         Warns
         -----
@@ -313,8 +320,8 @@ class LinearPlate:
         space, omega0 = state.space, float(state.grid.omega0)
         frame = self._frame(self._solver.centre(omega0), omega0, space)
         light = _Light.of(state)
-        self._check_losses(light)
         solvable = self._solvable(light)
+        self._check_losses(light, solvable.bins)
         wrapped, own = 0.0, {}
         if isinstance(space, FreeGrid):
             wrapped = self._check_wrap(light, space, frame, omega0)
@@ -344,7 +351,7 @@ class LinearPlate:
             "face_loss": counts.face_loss if self.face == "fresnel" else 0.0,
             "absorbed": counts.absorbed,
             "totally_reflected": counts.totally_reflected,
-            "out_of_range_energy": float(np.sum(light.energy[:, ~solvable.bins])),
+            "out_of_range_energy": solvable.out_of_range + float(np.sum(light.dark[1])),
             "floor_energy": solvable.floor_energy,
             "evanescent_energy": light.decaying + counts.evanescent,
             **shares,
@@ -356,7 +363,9 @@ class LinearPlate:
             "solved_samples": solvable.samples.size * own.get("radial_azimuths", 1.0),
             **own,
         }
-        return ElementResult(after, self._account(state, after, counts, known))
+        return ElementResult(
+            after, self._account(state, after, solvable, counts, known)
+        )
 
     # ------------------------------------------------------------ before the solve
 
@@ -429,14 +438,16 @@ class LinearPlate:
             removed=(0.0, 0.0) if self.displacement == "window" else moved,
         )
 
-    def _check_losses(self, light: "_Light") -> None:
+    def _check_losses(self, light: "_Light", bins: np.ndarray) -> None:
         """Refuse absorption that the faces, which take real indices, do not model.
 
         They are right to ``|Im n| / (Re n cos^2)``, with the cosine to the face's
         normal in that medium (SEP 62 section 4.4), averaged here over the energy. A
         wave that does not enter the medium does not count.
+
+        - ``bins``: where both media have an index.
         """
-        lit = np.flatnonzero(np.any(light.energy > 0.0, axis=0))
+        lit = np.flatnonzero(np.any(light.energy > 0.0, axis=0) & bins)
         media = {"outside": self.outside, "plate's": self.medium}
         for name, medium in media.items():
             if isinstance(medium, CrystalMedium) or not lit.size:
@@ -472,30 +483,73 @@ class LinearPlate:
             raise CouplingError(msg)
 
     def _solvable(self, light: "_Light") -> "_Solvable":
-        """Choose the plane waves to solve; refuse light where a crystal has no index.
+        """Choose the plane waves to solve; refuse light where a medium has no index.
 
-        A crystal's index models hold over their own ranges, and a band often reaches
-        beyond them with nothing but a pulse's rounding there.
+        A band often reaches beyond a crystal's index models, or to colours where a
+        glass's formula gives no real index, with nothing but a pulse's rounding there.
         """
         energy, floor = light.energy, self.content_floor
         peak = float(np.max(energy, initial=0.0))
         inside = np.ones(light.omega.size, dtype=bool)
+        none = "has no real index there"
+        causes = [("the outside medium " + none, ~light.known, light.dark)]
+        weight = np.array([np.max(energy, axis=0, initial=0.0), np.sum(energy, axis=0)])
         if isinstance(self.medium, CrystalMedium):
             wavelength = 2 * np.pi * C / light.omega
             for model in self.medium.permittivity:
                 shortest, longest = model.wavelength_range
-                inside &= (wavelength >= shortest) & (wavelength <= longest)
-            largest = max(_RANGE_FLOOR, floor) * peak
-            occupied = ~inside & np.any(energy > largest, axis=0)
-            if np.any(occupied):
-                # Refuses, naming the model and its range.
-                self.medium.principal_permittivity(light.omega[occupied])
+                missing = (wavelength < shortest) | (wavelength > longest)
+                why = (
+                    f"{model.name} is outside its model's range, "
+                    f"{1e9 * shortest:.4g} to {1e9 * longest:.4g} nm"
+                )
+                causes.append((why, missing, weight))
+        else:
+            missing = np.any(energy > 0.0, axis=0)
+            missing[missing] = ~_has_index(self.medium, light.omega[missing])
+            causes.append(("the plate's medium " + none, missing, weight))
+        for why, missing, (strongest, sums) in causes:
+            inside &= ~missing
+            if np.any(strongest[missing] > max(_RANGE_FLOOR, floor) * peak):
+                self._refuse_unknown(why, light, peak, strongest * missing, sums)
         above = energy > floor * peak
         return _Solvable(
             bins=inside,
             samples=np.flatnonzero(above & inside),
             floor_energy=float(np.sum(energy[~above & inside])),
+            out_of_range=float(np.sum(energy[:, ~inside])),
         )
+
+    def _refuse_unknown(
+        self,
+        why: str,
+        light: "_Light",
+        peak: float,
+        strongest: np.ndarray,
+        sums: np.ndarray,
+    ) -> NoReturn:
+        """Refuse light at colours where a medium has no index.
+
+        - ``strongest``, ``sums``: per bin, the strongest plane wave, J, zero where
+          there is an index, and the sum of all, J.
+        """
+        worst = int(np.argmax(strongest))
+        share = np.sum(sums[strongest > 0.0]) / (light.total + np.sum(light.dark[1]))
+        level = strongest[worst] / peak if peak else math.inf
+        where = _nanometres(light.omega[worst])
+        msg = (
+            f"{self._label()}: {share:.3e} of the energy lies at colours that the "
+            f"plate cannot carry, most strongly near {where} nm: {why}. The strongest "
+            f"plane wave there holds {level:.3e} of the field's strongest, above "
+            f"{max(_RANGE_FLOOR, self.content_floor):g}. Keep the light clear of these "
+            "colours, or state a medium with an index there"
+        )
+        if 1.01 * level < _WEAK:
+            msg += (
+                f"; or drop every plane wave as weak as that, with "
+                f"content_floor={1.01 * level:.3g}"
+            )
+        raise CrystalError(msg)
 
     def _check_wrap(
         self, light: "_Light", space: FreeGrid, frame: "_Frame", omega0: float
@@ -650,7 +704,9 @@ class LinearPlate:
                 f"{light.window[0]:.4g} s, most strongly near {where} nm, by "
                 f"{move:.3g} s from the delay it removes. That light wraps round the "
                 "window and is read at a wrong time. Use a longer time window or, for "
-                "a pulse displaced as a whole, reference=<its arrival in seconds>"
+                "a pulse displaced as a whole, reference=<its arrival in seconds>. "
+                "Neither helps light that fills the window however long it is, such as "
+                "a noise floor: a part of it always wraps, and it reads the same after"
             )
             warnings.warn(WindowDelayWarning(msg), skip_file_prefixes=PACKAGE_FILES)
         for axis, share in enumerate(aside):
@@ -730,6 +786,7 @@ class LinearPlate:
         self,
         state: SpatialState,
         after: SpatialState,
+        solvable: "_Solvable",
         counts: "_Counts",
         known: dict[str, float],
     ) -> ElementReport:
@@ -740,8 +797,8 @@ class LinearPlate:
             for name, value in known.items()
         }
         removed = (
-            numbers["out_of_range_energy"]
-            + numbers["floor_energy"]
+            solvable.out_of_range
+            + solvable.floor_energy
             + counts.masked
             + counts.back_facing
             + counts.evanescent
@@ -798,6 +855,9 @@ def _one_tilt(
     if angle == 0.0:
         return None
     x, y = float(axis[0]), float(axis[1])
+    # cos(pi / 2) is 6e-17: a component that is rounding of the other is none.
+    rounding = 4 * np.finfo(float).eps * max(abs(x), abs(y))
+    x, y = (0.0 if abs(one) <= rounding else one for one in (x, y))
     if y < 0.0 or (y == 0.0 and x < 0.0):
         x, y, angle = -x, -y, -angle
     if abs(math.hypot(x, y) - 1.0) > 4 * np.finfo(float).eps:
@@ -807,6 +867,22 @@ def _one_tilt(
         length = math.hypot(x, y)
         x, y = x / length, y / length
     return (x + 0.0, y), angle  # + 0.0 turns -0.0 to 0.0
+
+
+def _has_index(medium: SpatialMedium, omega: Float[np.ndarray, " n_bin"]) -> np.ndarray:
+    """Return where a medium's real index is positive and finite.
+
+    A medium refuses a set of frequencies of which one has no finite index, so they are
+    then asked one by one.
+    """
+    if not omega.size:
+        return np.zeros(0, dtype=bool)
+    try:
+        return np.real(medium.index(omega)) > 0.0
+    except MaterialError:
+        if omega.size == 1:
+            return np.zeros(1, dtype=bool)
+        return np.concatenate([_has_index(medium, one) for one in omega[:, None]])
 
 
 def _material(medium: CrystalMedium | SpatialMedium) -> str:
@@ -873,10 +949,12 @@ class _Solvable(NamedTuple):
     """The plane waves to solve."""
 
     bins: np.ndarray
-    """Where the plate has an index, (n_bin,)."""
+    """Where both media have an index, (n_bin,)."""
     samples: np.ndarray
     """Flat indices into (column, bin), ascending."""
     floor_energy: float
+    out_of_range: float
+    """Axial flux at the other bins, J."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -889,6 +967,11 @@ class _Light:
     omega: np.ndarray
     wave: np.ndarray
     """Real wavenumber outside, rad/m, (n_bin,)."""
+    known: np.ndarray
+    """Where the outside medium has a positive real index, (n_bin,)."""
+    dark: np.ndarray
+    """Per bin where it has none: the strongest column's ``|E|^2`` and their sum, J at
+    an index of one, since such a field carries no flux; (2, n_bin)."""
     k_x: np.ndarray
     k_y: np.ndarray
     """Stored transverse wavenumbers of the columns, minus the physical ones; a ring's
@@ -915,8 +998,9 @@ class _Light:
         index = np.real(state.medium.index(omega)) if bins.size else omega
         flux = _flux(state)
         weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[bins]
+        known = index > 0.0
         energy = np.zeros((space.n_columns, bins.size))
-        decaying = 0.0
+        decaying, dark = 0.0, np.zeros((2, bins.size))
         for columns in flux.chunks():
             samples = spectrum[columns][:, :, bins]
             scale = flux.energy_scale * weights * space.spectral_weights[columns, None]
@@ -924,7 +1008,11 @@ class _Light:
             energy[columns] = scale * column_flux(
                 samples, admittance, omega, space, columns=columns
             )
-            content = scale * index * np.sum(np.abs(samples) ** 2, axis=1)
+            square = scale * np.sum(np.abs(samples) ** 2, axis=1)
+            unseen = np.where(known, 0.0, square)
+            dark[0] = np.maximum(dark[0], np.max(unseen, axis=0, initial=0.0))
+            dark[1] += np.sum(unseen, axis=0)
+            content = index * square
             decaying += float(np.sum(content[energy[columns] <= 0.0]))
         if isinstance(space, RadialGrid):
             k_x, k_y = np.asarray(space.k_r), np.zeros(space.n_columns)
@@ -940,6 +1028,8 @@ class _Light:
             bins=bins,
             omega=omega,
             wave=index * omega / C,
+            known=known,
+            dark=dark,
             k_x=k_x,
             k_y=k_y,
             energy=energy,

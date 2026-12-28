@@ -66,7 +66,7 @@ from solprop.exceptions import (
     WindowShiftWarning,
 )
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, RadialGrid
-from solprop.physdata import fused_silica
+from solprop.physdata import GlassIndex, fused_silica
 from solprop.processing import load_field_plane, save_field_plane
 from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
@@ -396,8 +396,10 @@ def test_two_plates_that_delay_past_the_window_warn():
 def test_a_late_pulse_delayed_further_warns():
     plane = delayed(pulsed(TIGHT), 200e-15)
     own = 1e-3 * group_index(BK7) / C
-    with pytest.warns(WindowDelayWarning):
+    with pytest.warns(WindowDelayWarning) as caught:
         _, report = run(plane, dataclasses.replace(PLATE, reference=own - 90e-15))
+    # No window holds light that fills every window, and the message says so.
+    assert "noise floor" in str(caught[0].message)
     # 290 fs against the end at 255 fs, for 30 fs.
     assert report.diagnostics["delay_wrap_share"] > 0.99
 
@@ -1400,8 +1402,117 @@ def test_a_crystal_drops_dust_outside_its_range_and_refuses_light():
         out.samples[:, :, ~beyond], whole.samples[:, :, ~beyond]
     )
     samples[:, :, beyond] *= 1e4
-    with pytest.raises(CrystalError, match="outside its model's range"):
-        run(with_samples(plane, samples), plate)
+    strong = with_samples(plane, samples)
+    with pytest.raises(CrystalError, match="outside its model's range") as refused:
+        run(strong, plate)
+    text = str(refused.value)
+    assert text.startswith(f"{report.element}: ")
+    _, eased = run(strong, dataclasses.replace(plate, content_floor=_offered(text)))
+    known = eased.diagnostics
+    assert eased.removed == known["out_of_range_energy"] + known["floor_energy"]
+    # The share that the refusal gave, to its four digits.
+    share = float(re.findall(r"(\S+) of the energy lies", text)[0])
+    assert known["out_of_range_energy"] == pytest.approx(
+        share * strong.energy(), rel=1e-3
+    )
+
+
+def _offered(text: str) -> float:
+    """The content floor that a message offers."""
+    return float(re.findall(r"content_floor=([0-9.e-]+)", text)[0])
+
+
+CLEAR = SpatialMedium(dataclasses.replace(BK7, wavelength_range=(1e-7, 2e-5)))
+"""BK7's formula, held to be valid all over: it gives no real index past 8.5 um."""
+
+
+def _with_a_far_colour(space, medium: SpatialMedium, level: float) -> FieldPlane:
+    """An 800 nm pulse, and `level` of its strongest sample's energy near 9 um."""
+    grid = FieldGrid.from_limits(0.1, 800e-9, (200e-9, 5e-6), 400e-15)
+    plane = pulsed(space, waist=60e-6, grid=grid, medium=medium)
+    samples = np.array(plane.samples)
+    strength = np.sum(np.abs(samples) ** 2, axis=1)
+    strength *= space.spectral_weights[:, None]
+    column, peak = np.unravel_index(np.argmax(strength), strength.shape)
+    far = int(np.argmin(np.abs(np.asarray(grid.omega) - 2 * np.pi * C / 9.03e-6)))
+    # One wave, that of the strongest sample. What the outside medium has no index for
+    # is weighed at an index of one, and the peak at its own.
+    index = float(np.real(medium.index(np.asarray(grid.omega)[[peak]]))[0])
+    samples[:, :, far] = 0.0
+    samples[column, :, far] = np.sqrt(level * index) * samples[column, :, peak]
+    return with_samples(plane, samples)
+
+
+@filled
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+@pytest.mark.parametrize("side", ["plate", "outside"])
+@pytest.mark.parametrize(
+    "space",
+    [FreeGrid(300e-6, 24, 300e-6, 24), LineGrid(300e-6, 64), RadialGrid(300e-6, 32)],
+)
+def test_colours_without_a_real_index_are_dropped_or_refused(space, side, face):
+    medium, outside = (CLEAR, AIR) if side == "plate" else (glass(1.3), CLEAR)
+    plate = LinearPlate(medium, 1e-4, outside=outside, face=face)
+    assert not np.real(CLEAR.index(np.array([2 * np.pi * C / 9.03e-6])))[0] > 0.0
+    for level in (0.0, 0.95e-12):
+        plane = _with_a_far_colour(space, outside, level)
+        out, report = run(plane, plate)
+        far = 2 * np.pi * C / np.where(plane.grid.omega > 0, plane.grid.omega, 1.0)
+        assert not np.any(out.samples[:, :, (far > 8.5e-6) & (far < 1e-5)])
+        dropped = report.diagnostics["out_of_range_energy"]
+        assert (dropped > 0.0) == bool(level) or side == "plate"
+        assert dropped < 1e-12 * plane.energy()
+        # A field with no index outside carries no flux, and is not in the account.
+        assert report.removed == (dropped if side == "plate" else 0.0)
+        assert abs(report.approximation_error) < LEDGER * plane.energy()
+    # A ring's wave is a degree or two off the axis at 9 um: 5 % is ample for that.
+    for level in (1.05e-12, 1e-5):
+        plane = _with_a_far_colour(space, outside, level)
+        with pytest.raises(CrystalError, match=r"no real index there") as refused:
+            run(plane, plate)
+        text = str(refused.value)
+        assert "9035 nm" in text
+        assert ("the outside medium" in text) == (side == "outside")
+        run(plane, dataclasses.replace(plate, content_floor=_offered(text)))
+
+
+def test_no_floor_is_offered_that_would_drop_the_beam():
+    plane = _with_a_far_colour(LineGrid(300e-6, 64), AIR, 1.0)
+    with pytest.raises(CrystalError, match="no real index there") as refused:
+        run(plane, LinearPlate(CLEAR, 1e-4, outside=AIR, face="fresnel"))
+    assert "content_floor" not in str(refused.value)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class _TabulatedGlass(GlassIndex):
+    """An index of 1.5 up to 860 nm, and none beyond."""
+
+    name: str = "a table"
+    source: str = "a table for a test"
+    wavelength_range: tuple[float, float] = (1e-7, 2e-5)
+    citation: str = "none"
+
+    def _index_and_derivative(self, omega):
+        known = omega > 2 * np.pi * C / 860e-9
+        return np.where(known, 1.5 + 0j, np.nan), np.where(known, 0j, np.nan)
+
+
+def test_an_index_that_is_not_a_number_is_none():
+    grid = FieldGrid.from_limits(0.1, 800e-9, (400e-9, 2e-6), 400e-15)
+    plane = pulsed(TIGHT, grid=grid)
+    plate = LinearPlate(
+        SpatialMedium(_TabulatedGlass()),
+        1e-5,
+        outside=AIR,
+        face="fresnel",
+    )
+    with pytest.raises(CrystalError, match="no real index there") as refused:
+        run(plane, plate)
+    floor = _offered(str(refused.value))
+    out, report = run(plane, dataclasses.replace(plate, content_floor=floor))
+    beyond = np.abs(np.asarray(plane.grid.omega)) < 2 * np.pi * C / 860e-9
+    assert not np.any(out.samples[:, :, beyond])
+    assert report.diagnostics["out_of_range_energy"] > 0.0
 
 
 @filled
@@ -1479,6 +1590,13 @@ def test_a_choice_that_is_none_is_refused(change, said):
 
 def test_a_line_takes_a_tilt_about_y_only():
     plane = pulsed(TIGHT)
+    # y to rounding is y, and x to rounding is x.
+    for turn, name in ((math.pi / 2, "y"), (0.0, "x"), (math.pi, "x")):
+        axis = (math.cos(turn), math.sin(turn))
+        sign = -1.0 if turn == math.pi else 1.0
+        named = dataclasses.replace(PLATE, tilt=(name, sign * 0.1))
+        assert dataclasses.replace(PLATE, tilt=(axis, 0.1)).tilt == named.tilt
+    run(plane, dataclasses.replace(PLATE, tilt=((math.cos(math.pi / 2), 1.0), 0.1)))
     for axis in ("x", (1.0, 1.0)):
         with pytest.raises(CouplingError, match="about y only"):
             run(plane, dataclasses.replace(PLATE, tilt=(axis, 0.1)))
