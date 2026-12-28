@@ -3347,6 +3347,10 @@ run of this code; what is inferred is said to be.*
     when empty columns lie beyond cutoff: at −100 µm for a 5 µm beam. The code before this SEP
     does the same, and it is not mended here.
   - The interface on $256^2$ columns and 71 frequencies takes 1.6 to 1.7 s with six threads.
+  - The exact energy costs time in every element. On $256^2$ columns and 216 frequencies, with
+    four threads, a gap takes 3.8 s where it took 2.7 s, the default interface 2.3 s where it
+    took 1.2 s, and `plane.energy()` 0.19 s where it took 0.06 s. These are the shortest of five
+    runs each, before (a47882c36) and after, on a laptop with other work on it.
     The exit's memory is 1.05 times the state's on $256^2$ columns and 193 frequencies.
 - **Open questions:** Q5 and Q19 are closed, as above. No new question is raised.
 - **Cost:** net lines added from a47882c36 to f625b6597, counted as `poe size` counts them:
