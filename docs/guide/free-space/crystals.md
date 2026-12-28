@@ -735,7 +735,7 @@ near, _ = transport(kept, [FreeSpace(1e-3, air)])  # 1 mm behind the crystal
 
 The result is the same, to the last bit, as from the plane that was not saved.
 
-#### A beam at an angle
+### A beam that leaves at an angle
 
 A crystal's grid is narrow, and a tilted beam soon walks off it. The tilted run above leaves at
 0.1 rad on a line 0.4 mm wide, and a gap of 1 mm on that line is refused. The Fresnel output, on
@@ -797,9 +797,7 @@ holds the beam and resolves its angle, with nodes closer than $\lambda L/2X$;
 right profile, but not the light's direction, so don't carry the field on from it. The screen
 above, 3 µm apart, resolves the pump's angle and not the harmonic's.
 
-(one-colour-or-one-beam)=
-
-#### One colour or one beam
+### One colour or one beam
 
 An `Attenuator` with a function of the angular frequency is a colour filter. Beams of one colour
 that cross in the crystal have separated some way behind it, and a slit centred on one of them
