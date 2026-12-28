@@ -33,6 +33,7 @@ from solprop.crystal.face import (
     face_maps,
     outside_vectors,
     overlap,
+    sp_frame,
 )
 from solprop.exceptions import CrystalError
 from solprop.physdata import OptmatGlass
@@ -45,8 +46,8 @@ UNIT = EPS0 * C / 2.0
 """The equal-flux unit ``eps0 c / 2``, W/m^2 per (V/m)^2."""
 
 ROUNDING = 1e-12
-"""Relative tolerance for 2 x 2 and 4 x 4 algebra on O(1) entries: a few hundred
-rounding units, far above the measured 1e-15 and far below any model difference."""
+"""Relative tolerance for 2 x 2 and 4 x 4 algebra on O(1) entries: about
+4500 rounding units, far above the measured 1e-15 and far below any model difference."""
 
 
 def _bbo() -> CrystalMedium:
@@ -147,6 +148,79 @@ def test_outside_vectors_are_eigenvectors_with_unit_flux():
         )
 
 
+@pytest.mark.parametrize("direction", [1, -1])
+def test_outside_vectors_have_the_signs_of_the_s_and_p_convention(direction):
+    # Section 4.2, the signs included: s = z x q_hat, p = s x k_hat, and
+    # H = n eps0 c k_hat x E, from cross products of 3-vectors. The flux and the
+    # eigenvalues leave each column's sign free, but a field is projected on s and p
+    # by them. The first column is q = 0, where s = y and p = +-x.
+    n_a = 1.5
+    q = n_a * OMEGA / C * np.array([[0.0, 0.0], [0.3, 0.5], [-0.6, 0.2], [0.4, -0.8]])
+    q_x, q_y = q.T
+    omega = np.full(4, OMEGA)
+    psi, eta, _ = outside_vectors(np.full(4, n_a), omega, q_x, q_y, direction=direction)
+    z = np.array([0.0, 0.0, 1.0])
+    wavenumber = n_a * OMEGA / C
+    size = np.hypot(q_x, q_y)
+    q_hat = np.stack([q_x, q_y, np.zeros(4)], axis=-1)
+    q_hat[1:] /= size[1:, None]
+    q_hat[0] = [1.0, 0.0, 0.0]
+    k_z = direction * np.sqrt(wavenumber**2 - size**2)
+    k_hat = (size[:, None] * q_hat + k_z[:, None] * z) / wavenumber
+    s = np.cross(z, q_hat)
+    p = np.cross(s, k_hat)
+    np.testing.assert_array_equal(s[0], [0.0, 1.0, 0.0])
+    np.testing.assert_array_equal(p[0], [direction, 0.0, 0.0])
+    root = np.sqrt(n_a * np.abs(k_z) / wavenumber)[:, None]
+    np.testing.assert_allclose(np.sqrt(eta), root[:, 0], rtol=ROUNDING)
+    for column, field in enumerate((s, p)):
+        electric = field / root
+        magnetic = n_a * np.cross(k_hat, field) / root  # over eps0 c, so O(1)
+        np.testing.assert_allclose(
+            psi[:, :2, column], electric[:, :2], rtol=0, atol=ROUNDING
+        )
+        np.testing.assert_allclose(
+            psi[:, 2:, column] / (EPS0 * C), magnetic[:, :2], rtol=0, atol=ROUNDING
+        )
+    s_frame, q_frame = sp_frame(q_x, q_y)
+    np.testing.assert_allclose(s_frame, s[:, :2], rtol=0, atol=ROUNDING)
+    np.testing.assert_allclose(q_frame, q_hat[:, :2], rtol=0, atol=ROUNDING)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+@pytest.mark.parametrize("name", ["index", "omega", "q_x", "q_y"])
+def test_outside_vectors_refuse_a_non_finite_argument(name, bad):
+    # Never taken for an evanescent sample: a NaN index compares false with any |q|.
+    arguments = {
+        "index": np.ones(2),
+        "omega": np.full(2, OMEGA),
+        "q_x": np.zeros(2),
+        "q_y": np.zeros(2),
+    }
+    arguments[name][1] = bad
+    with pytest.raises(CrystalError, match=rf"^{name} must be finite, got {bad}"):
+        outside_vectors(**arguments)
+
+
+@pytest.mark.parametrize("model", ["fresnel", "reflectionless"])
+def test_face_maps_refuse_a_live_sample_without_a_forward_pair(model):
+    # The mask is the joint one: a sample off the crystal's mask has a zero inside
+    # pair, and one outside column repeated has a singular overlap.
+    omega, zero = np.full(2, OMEGA), np.zeros(2)
+    outside, _, live = outside_vectors(np.ones(2), omega, zero, zero)
+    inside, _, _ = outside_vectors(np.full(2, 1.5), omega, zero, zero)
+    repeated = inside.copy()
+    repeated[1, :, 1] = repeated[1, :, 0]
+    missing = inside.copy()
+    missing[1] = 0.0
+    for pair in (repeated, missing):
+        with pytest.raises(CrystalError, match=r"singular.* at sample \(1,\)"):
+            face_maps(outside, pair, live, model)
+        # Off the joint mask the same sample is an exact zero.
+        maps = face_maps(outside, pair, live & np.array([True, False]), model)
+        assert not np.any(maps.entrance[1]) and not np.any(maps.exit[1])
+
+
 def test_vectors_and_maps_vanish_where_the_outside_is_evanescent():
     # Section 4.2: an evanescent column has no equal-flux outside basis. Its vectors
     # and maps are exact zeros, never NaN, while the medium inside (n = 2) propagates.
@@ -210,8 +284,8 @@ def _byrnes(n_1, n_2, theta_1):
 @pytest.mark.parametrize(("n_1", "n_2"), [(1.0, 1.5), (1.5, 1.0), (1.0, 2.2)])
 def test_fresnel_isotropic_limit_against_byrnes(n_1, n_2):
     # V3: on equal-flux amplitudes the transmission is sqrt(eta_2 / eta_1) t and the
-    # reflection r; R + T = 1; r_p = 0 at Brewster's angle. Angles to grazing (89.9
-    # deg) or to just below the critical angle.
+    # reflection r; R + T = 1; r_p = 0 at Brewster's angle. Angles towards grazing
+    # (89.55 deg) or to just below the critical angle.
     limit = math.pi / 2 if n_1 <= n_2 else math.asin(n_2 / n_1)
     theta = np.linspace(0.0, limit, 200)[:-1]
     theta = np.append(theta, math.atan(n_2 / n_1) if n_1 < n_2 else theta[0])
@@ -275,7 +349,7 @@ def test_face_against_the_four_by_four_solve(crystal, n_a):
     np.testing.assert_allclose(
         np.sum(np.abs(b) ** 2, -1),
         np.sum(np.abs(a) ** 2, -1) + np.sum(np.abs(rho) ** 2, -1),
-        rtol=tolerance,
+        rtol=ROUNDING,
     )
     # Exit: [Psi_+ , -V_-] (tau, a_-) = V_+ a, with the eigensolver's backward pair.
     a = rng.normal(size=(q_x.size, 2)) + 1j * rng.normal(size=(q_x.size, 2))
@@ -471,7 +545,7 @@ def test_the_closed_polar_factor_is_the_singular_value_one():
     # Conditioned by the sum of the singular values, not by the smaller; its sign is
     # lost to rounding only below 1e-15.
     np.testing.assert_allclose(factor, expected, rtol=0, atol=3e-15)
-    np.testing.assert_array_equal(_polar_factor(np.zeros((2, 2))), np.eye(2))
     # No -0.0 on a diagonal overlap, whose bytes would differ from the identity's.
-    diagonal = _polar_factor(np.diag([1.25, 1.5]))
-    assert diagonal.tobytes() == np.eye(2).tobytes()
+    for corner in (0.0, -0.0):
+        diagonal = _polar_factor(np.array([[1.25, corner], [corner, 1.5]]))
+        assert diagonal.tobytes() == np.eye(2).tobytes()

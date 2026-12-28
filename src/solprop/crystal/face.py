@@ -19,7 +19,7 @@ real, so a map applies unchanged to amplitudes in the kernel's (conjugate) conve
 **The outside basis** (SEP 62 section 4.2). For a forward wave of index ``n`` with
 ``q != 0``, ``s = z x q_hat``, ``k_hat = (q, k_z) / (n omega / c)`` and
 ``p = s x k_hat = cos(theta) q_hat - sin(theta) z``. At ``q = 0`` the code takes
-``s = y`` (so ``q_hat = x`` and ``p = x``). The equal-flux amplitudes are
+``s = y`` (so ``q_hat = x``, and ``p = x`` forwards). The equal-flux amplitudes are
 ``b = sqrt(eta) E`` with ``eta = n cos(theta) = c k_z / omega``, so that
 ``S_z = (eps0 c / 2) |b|^2``, the measure of SEP 8's branch amplitudes. As 4-vectors
 ``psi = (E_x, E_y, H_x, H_y)`` (:func:`outside_vectors`) they carry
@@ -57,6 +57,7 @@ from typing import Literal, get_args
 import numpy as np
 from jaxtyping import Bool, Float, Inexact
 
+from solprop._validation import real_finite
 from solprop.constants import EPS0, C
 from solprop.crystal.branches import FLUX_FORM
 from solprop.crystal.poynting import magnetic_map
@@ -182,11 +183,11 @@ def outside_vectors(
     Parameters
     ----------
     index : numpy.ndarray
-        The real, positive refractive index, shape (...).
+        The real, positive refractive index, shape (...), finite.
     omega : numpy.ndarray
-        The angular frequency, rad/s, positive, shape (...).
+        The angular frequency, rad/s, positive, shape (...), finite.
     q_x, q_y : numpy.ndarray
-        The physical transverse wavevector, rad/m, shape (...).
+        The physical transverse wavevector, rad/m, shape (...), finite.
     direction : {1, -1}, optional
         1 for the forward waves (default), -1 for the backward ones.
 
@@ -199,6 +200,11 @@ def outside_vectors(
         ``c k_z / omega = n cos(theta)``, shape (...); zero off the mask.
     propagating : numpy.ndarray
         Whether ``|q| < n omega / c``, shape (...).
+
+    Raises
+    ------
+    CrystalError
+        If an argument is complex or has a non-finite entry.
 
     Examples
     --------
@@ -213,8 +219,12 @@ def outside_vectors(
     >>> np.round(flux, 12).tolist(), bool(ok)
     ([[1.0, 0.0], [0.0, 1.0]], True)
     """
+    # A NaN would compare false with any |q|, and so pass for an evanescent sample.
     index, omega, q_x, q_y = np.broadcast_arrays(
-        *(np.asarray(v, dtype=np.float64) for v in (index, omega, q_x, q_y))
+        real_finite(index, "index", CrystalError),
+        real_finite(omega, "omega", CrystalError),
+        real_finite(q_x, "q_x", CrystalError),
+        real_finite(q_y, "q_y", CrystalError),
     )
     wavenumber = index * omega / C
     q_squared = q_x**2 + q_y**2
@@ -342,11 +352,12 @@ class FaceMaps:
         (..., 2, 2), real; zero off `propagating`.
     exit : numpy.ndarray
         Inside amplitudes to outside ``(s, p)``, ``b = exit @ a``, shape (..., 2, 2),
-        real; zero off `propagating` (total internal reflection at an exit).
+        real; zero off `propagating`, as in total internal reflection at an exit.
     overlap : numpy.ndarray
         ``C``, shape (..., 2, 2); zero off `propagating`.
     propagating : numpy.ndarray
-        Where the outside medium propagates the sample, shape (...).
+        The joint mask the maps were formed on, shape (...): where the outside medium
+        propagates the sample and the inside pair exists.
     model : str
         "reflectionless" or "fresnel".
 
@@ -378,22 +389,19 @@ def _polar_factor(matrix: Float[np.ndarray, "... 2 2"]) -> Float[np.ndarray, "..
 
     ``A + sign(det A) cof A`` is the factor times the sum of the singular values, so
     the sum loses no precision however close to singular ``A`` is: ``U V^T`` of the
-    singular-value decomposition, without one per sample. A zero matrix, which has no
-    unique factor, gives the identity.
+    singular-value decomposition, without one per sample. The matrix must not be
+    zero: that has no unique factor.
     """
     a, b = matrix[..., 0, 0], matrix[..., 0, 1]
     c, d = matrix[..., 1, 0], matrix[..., 1, 1]
     sign = np.where(a * d < b * c, -1.0, 1.0)
     along, across = a + sign * d, b - sign * c
     size = np.hypot(along, across)
-    zero = size == 0.0
-    along = np.where(zero, 1.0, along) / np.where(zero, 1.0, size)
-    across = across / np.where(zero, 1.0, size)
+    along, across = along / size, across / size
     factor = np.empty_like(matrix)
     factor[..., 0, 0], factor[..., 0, 1] = along, across
-    # Subtracted from zero, so that a diagonal factor holds 0.0 and never -0.0.
-    factor[..., 1, 0], factor[..., 1, 1] = 0.0 - sign * across, sign * along
-    return factor
+    factor[..., 1, 0], factor[..., 1, 1] = -sign * across, sign * along
+    return factor + 0.0  # turns -0.0 into 0.0, so that equal factors have equal bytes
 
 
 def face_maps(
@@ -414,8 +422,9 @@ def face_maps(
     inside : numpy.ndarray
         ``V_+`` of the inside medium, shape (..., 4, 2).
     propagating : numpy.ndarray
-        Where the outside basis exists (and the inside one is a forward pair), shape
-        (...). Elsewhere every map is zero.
+        The joint mask, shape (...): where the outside medium propagates the sample
+        and the inside pair exists (a crystal's sample is on its mask, an isotropic
+        inside medium propagates it). Elsewhere every map is zero.
     model : str
         "reflectionless" or "fresnel".
 
@@ -427,7 +436,8 @@ def face_maps(
     Raises
     ------
     CrystalError
-        If `model` is neither.
+        If `model` is neither, or, naming the first such sample, if the overlap is
+        singular at a sample of `propagating`.
 
     Examples
     --------
@@ -448,6 +458,20 @@ def face_maps(
         msg = f"model must be one of {_MODELS!r}, got {model!r}"
         raise CrystalError(msg)
     matrix = overlap(outside, inside)
+    # The singular values of C are at least 1 between two equal-flux forward pairs
+    # (SEP 62 section 4.4), so |det C| >= 1: half of that is far from rounding, and
+    # only a missing or degenerate pair falls below it. A NaN fails it too.
+    determinant = matrix[..., 0, 0] * matrix[..., 1, 1]
+    determinant = determinant - matrix[..., 0, 1] * matrix[..., 1, 0]
+    singular = propagating & ~(np.abs(determinant) >= 0.5)
+    if np.any(singular):
+        sample = tuple(int(i) for i in np.argwhere(singular)[0])
+        msg = (
+            "the overlap of the outside and inside pairs is singular where propagating "
+            f"is true, at sample {sample}: propagating must leave out every sample "
+            "without a forward pair on each side"
+        )
+        raise CrystalError(msg)
     eye = np.broadcast_to(np.eye(2), matrix.shape)
     live = propagating[..., None, None]
     safe = np.where(live, matrix, eye)
