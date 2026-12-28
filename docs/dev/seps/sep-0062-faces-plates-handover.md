@@ -2850,8 +2850,8 @@ run of this code; what is inferred is said to be.*
   (status), da7762a2f and 73392d53a (the face), 5c3c4b96b and c30341478 (the records),
   53f0ad688, c71f81d06 and 7ce8b1f60 (the tilted beam), b74539ad2, e677a7175 and 8759be4c1
   (the launch through the face), ac3aaa1a7 and 84dbda1ba (sampled fields), 0526e36d7 (the
-  run's entrance, report and file), bc7a8e199 (merge) and 70c04e91b, and the two commits
-  that add the manual and this report.
+  run's entrance, report and file), bc7a8e199 (merge), 70c04e91b and 59d2b605d (merge),
+  8e9138228 (the manual) and the commits of this report.
 - **Delivered:**
   - Physics: `src/solprop/crystal/face.py` (new): `Face`, `FaceModel`, the outside waves,
     the overlap $C$ and both entrance maps. `src/solprop/crystal/launch.py`:
@@ -2889,9 +2889,11 @@ run of this code; what is inferred is said to be.*
     tilt alone. A beam far from its waist is also late at its edge, whatever its angle.
     The rule is now $2(L+D)\le$ half the time window, with $L=n_aX\sin\theta_a/c$ for the
     footprint's reach $X$ and $D=n_a|{\tt propz}|(1/\cos\theta'_e-1)/c$, $\theta'_e$ the
-    angle beyond which $10^{-6}$ of the energy lies in the strongest bin. Of 64
-    super-Gaussian cases 27 are admitted, the worst with $8\times10^{-9}$ of its energy
-    outside the window. The lowest prediction was 55 fs for a measured 75 fs, a factor of
+    angle beyond which $10^{-6}$ of the energy lies in the strongest bin. It was tried on 64
+    super-Gaussians ($m$ = 2 to 20, waists of 5 to 30 µm, a 20 fs pulse, untilted, on line
+    grids, a window of 213 fs). 27 are admitted, the worst with $8\times10^{-9}$ of its
+    energy outside the window. The rule is conservative: of the 37 refused, seven have less
+    than $10^{-6}$ outside. The lowest prediction was 55 fs for a measured 75 fs, a factor of
     1.37, which the factor of two in the rule covers; Gaussians are predicted 1 to 15 % low.
   - *Light that no column holds is counted directly.* §4.5 judges what the mask, the box and
     grazing remove from the columns. Light beyond the grid's last column is on no column, so
@@ -2909,7 +2911,12 @@ run of this code; what is inferred is said to be.*
     requested energy then moves energy from one colour to another. In every bin whose cone
     reaches grazing the columns' energy is compared with the beam's own integral. The launch
     is refused if the summed difference exceeds $10^{-6}$ of the beam, or the launch budget
-    if that is larger. A launch with no such bin is not touched.
+    if that is larger. A launch with no such bin is not touched. Before the check, p light of
+    2 to 3 µm waist at 1.2 rad and more moved up to 0.44 of the energy between colours at a
+    budget of $10^{-6}$, and $7\times10^{-4}$ at the default budget. With it, 800 nm light of
+    3 µm waist at 1.3 rad is refused on a window of 200 µm and admitted on one of 200.2 µm,
+    with an error of $6\times10^{-9}$. A 2 µm waist at 1.25 rad stays refused on both at a
+    budget of $10^{-6}$, since the sum over the columns near grazing is itself off by more.
   - *The outside index is read on the active bins only.* A real air or glass model need not
     cover bins that hold no light.
 - **Decisions:** none needed an ADR.
@@ -2968,14 +2975,22 @@ run of this code; what is inferred is said to be.*
     and envelope grids give the same branch energies within $1.9\times10^{-14}$.
   - V3 belongs to Phase 2, but the isotropic Fresnel coefficients are already tested against
     [2] (F `test_fresnel_isotropic_limit_against_byrnes`).
-  - Tests run: the directly affected files, with every new statement and branch of the
-    translation and physics modules covered. One test failed,
-    `test_the_node_rows_follow_the_settings_node_budget[10-native]`; it fails in the same
-    way without this phase's changes. The full suite had not been run on the merged tree when
-    this report was written.
+  - Local tests, on the phase's merged code (59d2b605d): `tests/crystal`, `translate`,
+    `output`, `coupling` and `driver`, and the layer, figure, SEP, display and API tests gave
+    9099 passed, 12 skipped, 4 expected failures and 1 failure. The failure is
+    `test_the_node_rows_follow_the_settings_node_budget[10-native]`. It fails on that machine
+    at the base commit too, and it ran and passed in CI on 7ce8b1f60 (macOS arm64, Windows
+    amd64 and the coverage lane). Every new statement and branch of the translation and
+    physics modules is covered. The full suite was not run locally on the merged code.
+  - CI: on 7ce8b1f60, before the launch through the face, every lane passed, slow and
+    coverage included. **The separate `growth` check failed**: `src/solprop` had grown by 2120
+    lines net against a budget of 1500. It fails on 59d2b605d too, at 3406 lines, and needs a
+    maintainer's `size-ok` label. The other lanes on 59d2b605d had not finished when this was
+    written.
   - The native backend already takes a launch as an array of amplitudes, so a run of this
-    phase on `backend="auto"` uses it where it is installed. That path was run by hand only:
-    V6's values agree with `numpy_ref` to about $10^{-15}$. Phase 5 tests it.
+    phase on `backend="auto"` uses it where it is installed; the manual's example does. No
+    test compares the two backends on such a launch. By hand, V6's values agree with
+    `numpy_ref` to about $10^{-15}$. Phase 5 tests it.
 - **Sources checked:** the face's equations were derived again from §4 and tested against
   the 4×4 system built in the test, and the isotropic coefficients against the formulae of
   [2]. No paper was opened again for this phase, and no reference or material constant is
@@ -2987,6 +3002,13 @@ run of this code; what is inferred is said to be.*
   - The divergence delay is read at the strongest bin and grows as $\lambda^2$. The red side
     of a very broad or two-colour beam is later than the rule supposes: a 3.5 fs pulse with a
     5 µm waist is admitted with $6.1\times10^{-7}$ of its energy outside the window.
+  - With a launch budget raised above $10^{-6}$, an error in the split of energy between
+    colours next to grazing is accepted while it stays inside the budget, and
+    `removed_share` does not show it. The worst found on a line grid is $3.9\times10^{-5}$ at
+    a budget of $10^{-4}$, with a share of $1.9\times10^{-5}$; on a Cartesian grid,
+    $1.2\times10^{-5}$ with a share of $3\times10^{-8}$.
+  - A beam from outside is refused if the cutoff fraction removes either branch at its angle,
+    even one that would hold no light, and the message does not say which.
   - Only the shape of a sampled array can be checked. One from a grid with other spacings is
     launched with a wrong energy.
   - `SpatialMedium()`, `SpatialMedium(material=1)` and `SpatialMedium(material=1+0j)` are the
@@ -3006,15 +3028,16 @@ run of this code; what is inferred is said to be.*
   | Tests, all lines | 1100 | 3795 |
 
   The source is 1.6 times the estimate, the docstrings 1.9 times and the tests 3.5 times.
-  §6.9 scaled the prototype, which had none of the following: the exact transform of
-  super-Gaussians, the divergence delay, the light that no column holds, the comparison next
-  to grazing, the account per member with its report rows and file group, and the sampled
-  launches' checks on convention, gauge and carrier. The tests grew most, because each refusal
+  §6.9 was revised from a prototype of 1552 lines of source and docstrings, and its table
+  names what that left out: the sampled launches, super-Gaussian members and the run-level
+  `entrance`. These took more than was allowed for them. Not foreseen there were the
+  divergence delay, the light that no column holds, the comparison next to grazing, and the
+  account per branch and bin with its report rows and file group. The tests grew most, because each refusal
   has an independent reference and the modules are covered in every branch. The estimates of the
   later phases rest on the same prototype and should be expected to be low too.
 - **Handoff:**
-  - `src/solprop/driver/routes/crystal.py` has 3935 of the 4000 lines a module may have. It
-    needs a split before Phase 2 or Phase 4 adds to it.
+  - `src/solprop/driver/routes/crystal.py` has 3935 of the 4000 lines a module may have, 157
+    more than before this phase. It needs a split before Phase 2 or Phase 4 adds to it.
   - Phase 2 can build the exit on `crystal/face.py`: the overlap $C$ and the outside waves are
     there, and the tests already hold the 4×4 reference with the backward pair.
   - Phase 4's plane members join the kinds of `CrystalLaunch` and `MemberAccount`. They are
