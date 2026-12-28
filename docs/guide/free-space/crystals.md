@@ -481,12 +481,15 @@ face yet; the run's output is the field inside the crystal at the last plane.
   - *Refused*: the part of the pulse above a tenth of its peak power, with the front's delay
     to one side, does not fit in half the window. This holds for a pulse at the centre too.
     The message gives the `t0` that centres the pulse. If centring is not enough, widen the
-    window, undo the chirp with `phases`, or use a smaller beam or angle, as it says.
+    window, undo the chirp with `phases`, or use a smaller beam or angle, as it says. A
+    spike of noise above a tenth of the peak, which a noise floor near 1e-2 of the peak can
+    hold, counts as the pulse: cut the record to the pulse.
   - *Warned about*: fainter light is never refused for this. When more than 1e-4 of the
     energy lies beyond the window, the launch logs one warning with the share. That light
     comes back at the other end of the window. If it is a noise floor, cut the record to the
-    pulse, or for a spectrum the dark part to the lit one. If it is a second pulse, widen the
-    window. The run's own boundary check may still stop such a run.
+    pulse, or subtract the noise floor and taper the dark part of a spectrum to zero: a hard
+    cut rings at its own edge. At a floor of 1e-2 of the peak no treatment tried silenced the
+    warning for every record. If it is a second pulse, widen the window. The run's own boundary check may still stop such a run.
 
   Noise also has colours that the pulse does not. At wavelengths too short for the spacing
   they lie outside the product box, and the launch can be refused for that: remove them from

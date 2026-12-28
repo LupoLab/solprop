@@ -910,7 +910,11 @@ def refuse_wrap(
     at which its power exceeds a tenth of its peak, whether it is moved or not. Fainter
     light, a noise floor or a second pulse, is never refused: the share of the energy
     beyond the window is returned, over the footprint and with the delay of its tilt,
-    but not that of the divergence.
+    but not that of the divergence. To take a noise floor away, cut a record to the
+    pulse, or subtract the noise floor and taper the dark part of a spectrum to zero. A
+    spike of noise above a tenth of the peak counts as the pulse. Each measured part of
+    a sum is read on its own peak: a faint, late one is refused however little of the
+    sum's energy it holds.
 
     A delay inside a pulse class of the caller's own, or inside the shape of a
     :class:`~solprop.pulses.CustomPulse`, is not known, and does not count as moving
@@ -1057,6 +1061,10 @@ def _refuse_late_arrival(
             time, cause, remedy = arrival.off_centre
         elif arrival.off_centre.time >= grid.dt:
             remedy = f"{remedy}, together with {arrival.off_centre.remedy}"
+        remedy = (
+            f"{remedy}. A spike of noise above a tenth of the peak power counts as the "
+            "pulse and can cause this: if there is one, cut the record to the pulse"
+        )
     msg = (
         f"{cause} {time:.3g} s: with its own length and every other delay the pulse "
         f"reaches {reach:.3g} s from the window's centre, more than half of the "

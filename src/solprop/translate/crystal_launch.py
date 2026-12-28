@@ -550,8 +550,9 @@ def crystal_launch_state(
         logger.warning(
             "%.2g of the energy of a measured pulse launched from outside lies beyond "
             "the time window and wraps round it. If it is a noise floor, cut the "
-            "record, or the dark part of a spectrum, to the pulse; if it is a second "
-            "pulse outside the window, widen the window",
+            "record to the pulse, or subtract the noise floor and taper the dark part "
+            "of a spectrum to zero; if it is a second pulse outside the window, widen "
+            "the window",
             latest,
         )
     removed = max(account.removed_share for account in accounts)

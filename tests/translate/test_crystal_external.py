@@ -1233,6 +1233,7 @@ def test_a_chirp_held_by_measured_data_is_refused():
             _held(pulse, 0.2)
         assert "widen the window, or use phases that undo" in str(refused.value)
         assert "t0=" not in str(refused.value)
+        assert "A spike of noise above a tenth of the peak" in str(refused.value)
     # Either remedy admits it.
     _held(dataclasses.replace(chirped, phases=(0.0, 0.0, -4000e-30)), 0.2)
     wide = FieldGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 1.2e-12)
@@ -1317,6 +1318,7 @@ def test_measured_light_beyond_the_window_is_warned_about_once(caplog):
     (message,) = _warned(caplog, double)
     assert message.startswith("0.083 of the energy")
     assert "noise floor, cut the record" in message
+    assert "subtract the noise floor and taper the dark part of a spectrum" in message
     assert "second pulse outside the window, widen the window" in message
     # One warning for a launch of several members, with the largest share.
     (message,) = _warned(caplog, _record(floor=1e-3), double, _record())
