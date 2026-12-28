@@ -739,7 +739,10 @@ def test_either_remedy_the_delay_warning_names_clears_it():
         assert report.elements[0].diagnostics["delay_wrap_share"] < 1e-10
     # The window follows the light: the same field, at its true arrival.
     np.testing.assert_allclose(
-        np.abs(late.samples), np.abs(wrapped.samples), rtol=0, atol=1e-12 * np.max(np.abs(late.samples))
+        np.abs(late.samples),
+        np.abs(wrapped.samples),
+        rtol=0,
+        atol=1e-12 * np.max(np.abs(late.samples)),
     )
     assert late.reference.delay - plane.reference.delay == pytest.approx(delay)
 

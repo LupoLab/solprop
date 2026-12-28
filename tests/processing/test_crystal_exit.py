@@ -24,6 +24,7 @@ from optmat.solid.models.registry import default_model
 from scipy.spatial.transform import Rotation
 
 from backends.test_crystal_rows import (
+    _SFG_INDEX,
     _SFG_OMEGA,
     _sfg_bands,
     _sfg_moments,
@@ -1030,6 +1031,13 @@ def test_the_sum_frequency_leaves_at_the_sum_of_the_wavevectors():
         return _sfg_moments(q_x, np.sum(spectral(plane, selected), axis=-1))
 
     first, second = (moments(planes[0], selected)[0] for selected in bands[:2])
+    # The inputs keep their own sides of the axis, so a mirrored exit fails here. A beam's
+    # angular spread moves its mean q by a share of some 1 / (k w)^2: 5e-6 measured.
+    for found, centre, tilt in zip(
+        (first, second), _SFG_OMEGA, (0.01, -0.01), strict=True
+    ):
+        wave = _SFG_INDEX * centre / C * math.sin(tilt)
+        assert found == pytest.approx(wave, rel=2e-5)
     depletion = sum(
         abs(moments(planes[1], selected)[0] - before)
         for selected, before in zip(bands[:2], (first, second), strict=True)
@@ -1073,14 +1081,21 @@ def test_the_sum_frequency_leaves_at_the_sum_of_the_wavevectors():
 
 
 def test_far_field_and_aperture_readings_outside():
-    # The exit plane on a wider line 80 mm away, and the light a slit there passes.
-    plane, exit_report = crystal_exit(_output("line"), Face(AIR, "fresnel"))
-    gap, width = 80e-3, 450e-6
-    screen = LineGrid(1.2e-3, 160)
+    # The exit plane on a wider line 80 mm away, and the light a slit there passes. The
+    # beam is tilted towards +x, into an index of 1.3, so both show in where it lands.
+    tilt, refraction = 2e-3, 1.3
+    outside = SpatialMedium(material=refraction + 0j)
+    beam = CrystalLaunch.ordinary(SpatialPulse(PULSE, 60e-6, tilt=(tilt, 0.0)))
+    output = _run(space=LineGrid(300e-6, 160), launch=beam)
+    plane, exit_report = crystal_exit(output, Face(outside, "fresnel"))
+    gap, width, middle = 80e-3, 300e-6, 210e-6
+    screen = LineGrid(1.5e-3, 200)
     far, account = transport(
-        plane, [FreeSpace(gap, AIR, output=screen, output_method="fresnel")]
+        plane, [FreeSpace(gap, outside, output=screen, output_method="fresnel")]
     )
-    slit = Aperture(0.0, model_error=1e-3, shape="slit", extent=width)
+    slit = Aperture(
+        0.0, model_error=1e-3, shape="slit", extent=width, centre=(middle, 0.0)
+    )
     passed, cut = transport(far, [slit])
     transmitted = float(np.sum(exit_report.transmitted))
     # One ledger from the crystal's face to behind the slit: rounding of its sums.
@@ -1091,23 +1106,28 @@ def test_far_field_and_aperture_readings_outside():
         assert abs(report.ledger_residual) <= 1e-12 * transmitted
     # The screen misses the beam beyond 3.5 of its radii: under 1e-10 of the energy.
     assert abs(account.approximation_error) <= 1e-10 * transmitted
-    # At 800 nm the beam has the radius of a Gaussian after the crystal and the gap.
+    # At 800 nm the beam has the place and radius of a Gaussian after crystal and gap.
     at = int(np.argmin(np.abs(np.asarray(FIELD.omega) - 2 * math.pi * C / 800e-9)))
     x = np.asarray(screen.x)
     spacing = float(x[1] - x[0])
     power = np.abs(far.node_spectra()[:, 1, at]) ** 2
-    radius = 2 * math.sqrt(float(np.sum(x**2 * power) / np.sum(power)))
+    place = float(np.sum(x * power) / np.sum(power))
+    radius = 2 * math.sqrt(float(np.sum((x - place) ** 2 * power) / np.sum(power)))
     wavenumber = float(FIELD.omega[at]) / C
     index = float(_ordinary(np.array([FIELD.omega[at]]))[0])
     rayleigh = wavenumber * (60e-6) ** 2 / 2
-    spread = math.hypot(1.0, (gap + LENGTH / index) / rayleigh)
+    spread = math.hypot(1.0, (gap / refraction + LENGTH / index) / rayleigh)
+    # Snell's law; the Fresnel output puts light at an angle theta at L sin(theta).
+    landing = LENGTH * math.tan(tilt) + gap * index * math.sin(tilt) / refraction
+    assert place == pytest.approx(landing, rel=1e-5)
     # The closed form is paraxial, to 1 / (k w)^2 = 4.5e-6.
     assert radius == pytest.approx(60e-6 * spread, rel=5e-6)
     # The slit passes the light at the nodes inside it.
     weights = fourier.energy_weights(FIELD.n_omega, FIELD.dt, kind="field")
     light = np.sum(weights * np.abs(far.node_spectra()) ** 2, axis=(1, 2))
     # Its edges lie on nodes: the lower one is kept, the upper one not.
-    inside = (x > -width / 2 - spacing / 2) & (x < width / 2 - spacing / 2)
+    offset = x - middle
+    inside = (offset > -width / 2 - spacing / 2) & (offset < width / 2 - spacing / 2)
     assert np.count_nonzero(inside) * spacing == pytest.approx(width, rel=1e-12)
     share = float(np.sum(light[inside]) / np.sum(light))
     assert 0.5 < share < 0.9
