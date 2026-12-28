@@ -36,6 +36,9 @@ __all__ = [
     "translation_factor",
 ]
 
+_CELL_ROUNDING = 1e-6
+"""Share of the node spacing by which a cell's edges give way to rounding."""
+
 
 def translation_factor(
     space: FreeGrid, shift: tuple[float, float]
@@ -370,8 +373,10 @@ def _within(
     if axis.size == 1:
         return np.ones(1, dtype=bool)
     # Half a cell past the end nodes: one period for the whole axis, and no node lands
-    # on a boundary by a move of whole cells, where rounding would decide its side.
-    half = 0.5 * (axis[1] - axis[0])
+    # on a boundary by a move of whole cells, where rounding would decide its side. A
+    # move of half a cell, which centres a field that fills the window, does land there:
+    # the allowance keeps that node in.
+    half = (0.5 + _CELL_ROUNDING) * (axis[1] - axis[0])
     low = np.min(axis[kept], initial=math.inf) - half
     high = np.max(axis[kept], initial=-math.inf) + half
     moved = axis + move

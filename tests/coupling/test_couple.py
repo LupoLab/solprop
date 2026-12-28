@@ -37,9 +37,11 @@ from solprop.coupling import (
     PlaneGeometry,
     PlaneMetric,
     PlaneReference,
+    Recentre,
     ScalarModeBasis,
     basis_identity,
     couple,
+    transport,
 )
 from solprop.coupling.coupler import (
     _contrast_items,
@@ -1005,6 +1007,14 @@ def test_couple_names_a_held_shift(port, receiver):
     assert "the plane's beam is held (+185.8, -20) µm off" in message
     for name in ("Recentre()", 'displacement="recentre"', 'displacement="window"'):
         assert name in message
+    # The remedy: the beam then couples as the one on the axis does.
+    centred, _ = transport(dataclasses.replace(plane, geometry=held), [Recentre()])
+    launched = [
+        couple(each, port, model=model).report.launched_energy
+        for each in (plane, centred)
+    ]
+    # The overlaps' rounding: the beam lies within 1e-19 m of the axis.
+    assert launched[1] == pytest.approx(launched[0], rel=1e-12)
     # The shift is named even where the plane's axes differ too.
     turned = dataclasses.replace(held, x_axis=(0.0, 1.0, 0.0))
     with pytest.raises(CouplingError, match="Recentre"):

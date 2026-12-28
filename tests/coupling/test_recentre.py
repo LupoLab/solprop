@@ -210,6 +210,33 @@ def test_recentre_on_a_radial_plane_is_the_identity():
         transport(beam_plane(ROUND, held=(1e-5, 0.0)), [Recentre()])
 
 
+def test_a_beam_on_the_axis_is_reported_as_not_moved():
+    out, report = transport(beam_plane(held=(SHIFT, 5e-5)), [Recentre(), Recentre()])
+    first, second = report.elements
+    assert first.element == "Recentre(moved by (-0.00018576, -5e-05) m)"
+    # The second moves it by the rounding of the first.
+    assert second.element == "Recentre(none)"
+    assert abs(second.diagnostics["recentred_x"]) < 1e-17
+    _, report = transport(beam_plane(held=(SHIFT, 0.0)), [Recentre()])
+    assert report.elements[0].element == "Recentre(moved by (-0.00018576, 0) m)"
+    assert out.geometry.held == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("nodes", [32, 64, 90, 100, 128, 250])
+def test_a_field_that_fills_the_window_is_recentred(nodes):
+    # Its nodes' mean lies half a spacing off, a move that brings the last node to the
+    # edge of its cell and no further, on whichever side rounding puts it.
+    line = LineGrid(1e-3, nodes)
+    plane = beam_plane(line)
+    samples = np.zeros_like(plane.samples)
+    samples[0] = plane.samples[0]
+    _, report = transport(dataclasses.replace(plane, samples=samples), [Recentre()])
+    spacing = line.x[1] - line.x[0]
+    moved = report.elements[0].diagnostics
+    assert moved["recentred_x"] == pytest.approx(0.5 * spacing, rel=1e-9)  # rounding
+    assert moved["wrapped_share"] == 0.0
+
+
 def test_recentre_takes_no_arguments():
     with pytest.raises(TypeError):
         Recentre((1e-4, 0.0))  # pyright: ignore[reportCallIssue]

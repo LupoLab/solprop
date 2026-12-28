@@ -43,6 +43,7 @@ from solprop.coupling.elements import (
     _measure,
     _node_content,
     _report,
+    _spacing,
     _to_field,
     _translated,
 )
@@ -58,6 +59,9 @@ OFFSET_THRESHOLD = 0.1
 
 _PRINTED = 1e-4
 """Share of a vector's length below which a component is printed as zero."""
+
+_PLACED = 1e-9
+"""Share of the node spacing below which a move is the rounding of a beam's place."""
 
 
 def _window_centroid(state: SpatialState) -> tuple[float, float] | None:
@@ -158,7 +162,9 @@ class Recentre:
         moved = state.with_spectrum(spectrum, held=(0.0, 0.0))
         across = 0.0 if isinstance(space, LineGrid) else held[1]
         total = 0.0 - held[0] - x, 0.0 - across - y
-        name = f"moved by ({total[0]:.6g}, {total[1]:.6g}) m" if any(total) else "none"
+        floor = _PLACED * _spacing(space)
+        shown = [one if abs(one) > floor else 0.0 for one in total]
+        name = f"moved by ({shown[0]:.6g}, {shown[1]:.6g}) m" if any(shown) else "none"
         flux = _flux(state)
         report = _report(
             f"Recentre({name})",
