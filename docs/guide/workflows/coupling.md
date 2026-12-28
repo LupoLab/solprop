@@ -26,14 +26,16 @@ together with everything needed to use them:
 | `grid` | the temporal grid: field or envelope layout, time samples, the absolute frequency of every bin, the carrier |
 | `reference` | the affine reference of the stored spectrum (below) |
 | `geometry` | the plane's position, the side of a declared index jump, and its oriented right-handed transverse frame |
-| `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or the medium's axial admittance for a spatial plane ([medium flux](../free-space/flux.md)) |
+| `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or for a spatial plane the exact axial Poynting flux from the medium's axial admittance and the transverse grid ([medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)) |
 | `exterior` | whether the record is zero outside its samples or unknown there |
 | `certificate` | the scoped path certificate of a run through a gas gradient: it bounds the linear background path, not the whole nonlinear run |
 | `provenance` | the source run's configuration hash, the plane, its lineage and what was done to it |
 
 The plane owns read-only copies of its arrays, so it cannot be changed through an
 alias. `plane.energy()` is the physical energy crossing the plane in joules,
-`plane.spectral_energy()` the energy per bin.
+`plane.spectral_energy()` the energy per bin. A spatial plane's includes the axial field
+component; `plane.component_energy()` leaves it out, as the source run's `stats/energy`
+does.
 
 **The reference.** A run's spectrum is stored in its moving frame: the linear operator
 removed $R(\omega,z) = \beta_0(z) + \beta_1(z)(\omega - \omega_o)$ (the
@@ -604,8 +606,8 @@ with `field_plane(run, source=simulation)`.
 {py:class}`~solprop.optics.Chain` or any other known transfer function may stand in the
 sequence directly: it is one frequency-only block, its factors commute among
 themselves, and it is never moved past focusing, clipping, propagation or a Jones map.
-Every element reports its input and output energies in joules (the axial Poynting flux
-of the medium, [medium flux](../free-space/flux.md)), the per-frequency spectra of both,
+Every element reports its input and output energies in joules (the exact axial Poynting
+flux, [medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)), the per-frequency spectra of both,
 the declared loss, any intentional removal and the signed approximation error that
 closes its ledger. The report of the sequence chains them: each element's input energy
 is the previous one's output, losses add in joules, and broadband efficiencies are never

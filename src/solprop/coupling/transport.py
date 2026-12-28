@@ -43,6 +43,8 @@ from solprop.coupling.elements import (
     Mirror,
     SpatialState,
     SpectralTransfer,
+    _flux,
+    _measure,
 )
 from solprop.coupling.plane import (
     Calibration,
@@ -57,7 +59,7 @@ from solprop.fourier import spectrum_to_internal, spectrum_to_optics
 from solprop.grid import TimeGrid
 from solprop.linear import Frame, frame_origin
 from solprop.optics import TransferFunction
-from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium, spatial_energy
+from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 
 __all__ = ["TransportReport", "transport"]
 
@@ -227,8 +229,7 @@ def _sequence(
         energy_in = reports[0].energy_in
         energy_out = reports[-1].energy_out
     else:
-        flux = SpatialFlux.resolve(state.grid, state.space, state.medium)
-        energy_in = energy_out = spatial_energy(state.spectrum, flux)
+        energy_in = energy_out = _measure(state, _flux(state)).energy
     report = TransportReport(
         elements=tuple(reports),
         energy_in=energy_in,

@@ -144,10 +144,13 @@ def assert_coupled(report: CouplingReport, received=None) -> None:
         )
 
 
-def assert_transported(report: TransportReport) -> None:
-    """Assert a transport ledger: passive, closed and with nothing restored."""
+def assert_transported(report: TransportReport, *, gain: float = 0.0) -> None:
+    """Assert a transport ledger: passive, closed and with nothing restored.
+
+    - ``gain``: the relative rise of the energy that a tilt's certificate admits.
+    """
     # A lossless element such as FreeSpace keeps the energy to rounding.
-    assert report.energy_out <= report.energy_in * (1 + 1e-12)
+    assert report.energy_out <= report.energy_in * (1 + gain + 1e-12)
     # Each element books its change as loss, removal or signed approximation
     # error; the chain closes to the rounding of those sums.
     assert abs(report.ledger_residual) <= 1e-12 * report.energy_in
@@ -694,7 +697,13 @@ def test_a_displaced_tilted_cartesian_beam_into_a_capillary(receiving_capillary)
     )
     alignment = Alignment(displacement=(15e-6, 0.0), tilt=(2e-3, 0.0), model_error=0.05)
     aligned, ledger = transport(centred, [alignment])
-    assert_transported(ledger)
+    # Tilting a p beam raises its E_z, and so its flux, by half the tilt squared: a
+    # screen error, inside the bound its certificate reports.
+    certificate = ledger.elements[0].certificate
+    assert certificate is not None
+    assert_transported(ledger, gain=certificate.ratio)
+    # 2 mrad: 2e-6, to the few-per-cent spread of the pulse's own angles.
+    assert ledger.energy_out / ledger.energy_in - 1 == pytest.approx(2e-6, rel=0.02)
     coupled = couple(aligned, port, model=SCALAR)
     received = simulation.with_input(coupled.launch).run(progress="none")
     assert_coupled(coupled.report, received)

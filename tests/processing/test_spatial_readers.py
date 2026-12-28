@@ -255,19 +255,21 @@ def test_the_advice_names_only_what_works_on_the_route(spatial_run):
     for name in SPECTRAL:
         assert "solprop.spatial.spatial_energy_spectrum" in advice[name]
         assert "field_plane" in advice[name] and "on_axis_spectrum" in advice[name]
-    # The plane's energy per bin sums to the beam's energy: the same weighted terms
-    # accumulated per bin rather than in total, a few rounding errors apart.
-    per_bin = field_plane(output).spectral_energy()
-    assert float(np.sum(per_bin)) == pytest.approx(recorded, rel=1e-12)
+    # The plane's per-component reading is the beam's recorded energy: the same weighted
+    # terms accumulated per bin rather than in total, a few rounding errors apart.
+    plane = field_plane(output)
+    assert plane.component_energy() == pytest.approx(recorded, rel=1e-12)
     # The spatial functional the advice names first is that split, computed from the
     # stored plane and its SpatialFlux: the same weighted terms (equal to the bit on
     # each route when measured), so the bound leaves room only for a reordered sum.
     functional = spatial_energy_spectrum(stored, flux)
     assert functional.shape == (simulation.grid.n_omega,)
     assert float(np.sum(functional)) == pytest.approx(recorded, rel=1e-12)
-    np.testing.assert_allclose(
-        functional, per_bin, rtol=1e-12, atol=1e-12 * float(np.max(per_bin))
-    )
+    # The plane's energy per bin adds the axial field's share to it, in every bin that
+    # holds light, to the rounding of the two sums.
+    per_bin = plane.spectral_energy()
+    assert np.all(per_bin >= functional * (1 - 1e-12))
+    assert float(np.sum(per_bin)) > recorded
     assert on_axis_spectrum(stored, flux).shape == (simulation.grid.n_omega,)
 
 

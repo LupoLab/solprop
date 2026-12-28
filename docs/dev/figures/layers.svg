@@ -140,11 +140,11 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="317.0" y="328.5" font-size="15" class="bold ink-p">tools/</text>
 <text x="317.0" y="344.0" font-size="12" class="dim">pulse · soliton · beam · waveguide</text>
 <text x="317.0" y="359.5" font-size="12" class="dim">phase_matching · design · capillary</text>
-<rect x="568.0" y="306.5" width="224.60000000000002" height="81.5" rx="7" ry="7" class="fill-p" />
+<rect x="568.0" y="306.5" width="231.20000000000002" height="81.5" rx="7" ry="7" class="fill-p" />
 <text x="578.0" y="328.5" font-size="15" class="bold ink-p">coupling/</text>
-<text x="578.0" y="344.0" font-size="12" class="dim">plane · port · remap · models</text>
-<text x="578.0" y="359.5" font-size="12" class="dim">coupler · outcouple · envelopes</text>
-<text x="578.0" y="375.0" font-size="12" class="dim">transport · elements</text>
+<text x="578.0" y="344.0" font-size="12" class="dim">flux · plane · port · remap</text>
+<text x="578.0" y="359.5" font-size="12" class="dim">models · coupler · outcouple</text>
+<text x="578.0" y="375.0" font-size="12" class="dim">envelopes · transport · elements</text>
 <rect x="307.0" y="398.0" width="218.00000000000003" height="143.5" rx="7" ry="7" class="fill-p" />
 <text x="317.0" y="420.0" font-size="15" class="bold ink-p">physdata/</text>
 <text x="317.0" y="435.5" font-size="12" class="dim">sellmeier · equation_of_state</text>
