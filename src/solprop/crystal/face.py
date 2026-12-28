@@ -184,8 +184,8 @@ def inhomogeneity(medium: SpatialMedium) -> str | None:
     Returns
     -------
     str or None
-        The parameters that vary along z, or else the profile across the beam, as a
-        clause; None for a homogeneous medium.
+        The parameters that vary along z, or else the profile across the beam, with the
+        remedy, as a clause; None for a homogeneous medium.
 
     Examples
     --------
@@ -193,7 +193,7 @@ def inhomogeneity(medium: SpatialMedium) -> str | None:
     >>> from solprop.profiles import Linear
     >>> from solprop.spatial import SpatialMedium
     >>> inhomogeneity(SpatialMedium("Ar", pressure=Linear(0.0, 1.0, 0.1)))
-    'its density varies along z'
+    'its density varies along z: give a constant pressure or density'
     >>> inhomogeneity(SpatialMedium("Ar", pressure=1.0)) is None
     True
     """
@@ -201,9 +201,15 @@ def inhomogeneity(medium: SpatialMedium) -> str | None:
         name for name, path in medium.parameter_paths.items() if not path.is_constant
     ]
     if varying:
-        return f"its {', '.join(varying)} varies along z"
+        return (
+            f"its {', '.join(varying)} varies along z: give a constant pressure or "
+            "density"
+        )
     if medium.profile is not None:
-        return f"its index varies across the beam, profile={medium.profile!r}"
+        return (
+            f"its index varies across the beam, profile={medium.profile!r}: give a "
+            "medium without a profile"
+        )
     return None
 
 

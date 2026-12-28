@@ -43,6 +43,8 @@ K0 = OMEGA / C
 AIR = SpatialMedium(material=1.0 + 0j)
 X, Y, Z = np.eye(3)
 NAMES = ("slow", "fast", "x", "y")
+CONSTANT = "give a constant pressure or density"
+FLAT = "give a medium without a profile"
 
 ROUNDING = 1e-12
 """Relative tolerance for 2 x 2 algebra on entries of order one: about 4500 units."""
@@ -935,10 +937,16 @@ def test_a_delay_names_no_mode():
         ({"orientation": CrystalOrientation(np.eye(3))}, "no orientation"),
         ({"medium": CALCITE}, "needs its orientation"),
         ({"rotation": np.diag([1.0, 1.0, -1.0])}, "rotation"),
-        ({"medium": GRADED}, "the plate's medium .* its index varies across the beam"),
-        ({"outside": GRADED}, "the outside medium .* its index varies across the beam"),
-        ({"medium": RAMPED}, "the plate's medium .* its density varies along z"),
-        ({"outside": RAMPED}, "the outside medium .* its density varies along z"),
+        ({"medium": GRADED}, f"the plate's medium .* across the beam, .*: {FLAT}$"),
+        ({"outside": GRADED}, f"the outside medium .* across the beam, .*: {FLAT}$"),
+        (
+            {"medium": RAMPED},
+            f"the plate's medium .* density varies along z: {CONSTANT}$",
+        ),
+        (
+            {"outside": RAMPED},
+            f"the outside medium .* density varies along z: {CONSTANT}$",
+        ),
     ],
 )
 def test_a_plate_that_is_none_is_refused(options, message):
