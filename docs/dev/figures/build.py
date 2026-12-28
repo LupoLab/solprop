@@ -703,6 +703,8 @@ MODULES = {
                 "frame",
                 "poynting",
                 "face",
+                "uniaxial",
+                "plate",
                 "launch",
             ),
         ),
