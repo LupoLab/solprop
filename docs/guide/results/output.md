@@ -442,9 +442,9 @@ last for a position outside the saved planes; a NaN position is refused. Besides
 {py:func}`~solprop.processing.crystal_exit.crystal_exit` and
 {py:func}`~solprop.processing.planes.field_plane` with `exit=`, which give the field
 [outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal) and take only
-a position that was saved. Every other processing and plotting reader refuses it by name and says why: most read modal or spatial columns,
-which a crystal file does not hold; the plot of statistics reads them in the units of
-modal and spatial runs. A file's capability statement names the readers it admits,
+a position that was saved. Every other processing and plotting reader refuses it by name and
+says why: most read modal or spatial columns, which a crystal file does not hold; the plot of
+statistics reads them in the units of modal and spatial runs. A file's capability statement names the readers it admits,
 `solprop.capabilities.output(handler).admitted_readers` on a crystal file. A live view of
 a running crystal run (an `observe_plane` reporter) reads the plane's `z`, `stats` and
 `stored()`; its field and spectrum readers refuse when called, and the observer is then

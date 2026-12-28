@@ -681,8 +681,7 @@ spreads less.
   the default. `field_plane(output, exit=face)` gives the plane without the account.
 - It keeps its arrival time and its place: `exit_plane.reference.delay` is the delay that the
   run's moving frame removed, and `exit_plane.geometry.origin` lies at the length run, on the
-  $z$ axis. Walk-off is in the field, not in the origin. A crystal file written before the
-  frame was recorded gives a plane whose arrival time is marked as not calibrated.
+  $z$ axis. Walk-off is in the field, not in the origin.
 - It always has two components, so a run that takes it over on the same grid needs two.
 - A plane wave has no field plane, and is refused: run it on a line.
 
@@ -700,13 +699,15 @@ energies are arrays over frequency:
 | `round_trip`, `duration` | the time to the front face and back, slow and fast, and the pulse's length |
 
 `inside` is the sum of the next three. Reflected light is counted and not followed. The
-last row says whether that matters: here the first echo leaves 1.1 ps after a pulse of
-43 fs, so the two don't overlap. With a pulse longer than the round trip they interfere,
-which a single pass does not describe.
+last row says whether that matters: here the first echo leaves 1.1 ps after the
+pulse, whose `duration` is 43 fs, so the two don't overlap. (`duration` is twice the rms width
+of the intensity, 0.85 of the full width at half maximum of a Gaussian pulse, here 50 fs.)
+With a pulse longer than the round trip they interfere, which a single pass does not describe.
 
 **What is refused.** A reflectionless face, when more than 1e-4 of the energy leaves within
 5.7° of grazing, where a bare face reflects much of it: take `"fresnel"`. An outside
-medium that absorbs where the light is, by the rule of the entrance.
+medium that absorbs where the light is, by the rule of the entrance. A field with more than
+$10^{-12}$ of its energy in waves off the crystal's mask, for which the crystal has no modes.
 
 **Which energies are the exact flux.** The run's `energy` and `branch_energy`, the four
 energies of the account, `exit_plane.energy()` and every energy of `transport` are the
@@ -733,6 +734,118 @@ near, _ = transport(kept, [FreeSpace(1e-3, air)])  # 1 mm behind the crystal
 ```
 
 The result is the same, to the last bit, as from the plane that was not saved.
+
+#### A beam at an angle
+
+A crystal's grid is narrow, and a tilted beam soon walks off it. The tilted run above leaves at
+0.1 rad on a line 0.4 mm wide, and a gap of 1 mm on that line is refused. The Fresnel output is
+refused too, at any distance, since the line's 1.48 µm spacing is too coarse for it. The crystal
+need not be run again: a gap of zero length puts the plane on another line, wider or finer, and
+adds nothing to the field.
+
+```python
+from solprop.constants import C
+
+tilted_plane, _ = crystal_exit(tilted_output, Face(air, "fresnel"))
+distance, theta = 20e-3, 0.1
+at = np.array([omega])
+group_index = (air.index(at) + omega * air.dindex_domega(at)).real[0]
+late = distance * group_index / C * (1 + theta**2 / 2)  # s, when light at theta arrives
+
+# A wider line at the same spacing. The gap is then exact at any angle.
+wider = FreeSpace(0.0, air, output=LineGrid(3e-3, 4050))
+exact, _ = transport(tilted_plane, [wider, FreeSpace(distance, air, frame_delay=late)])
+
+# A finer line, and a Fresnel screen.
+finer = FreeSpace(0.0, air, output=LineGrid(200e-6, 600))
+screen = LineGrid(2.4e-3, 1600)
+gap = FreeSpace(
+    distance, air, output=screen, output_method="fresnel", frame_delay=late
+)
+paraxial, ledger = transport(tilted_plane, [finer, gap])
+print(f"phase bound {ledger.elements[1].diagnostics['fresnel_phase_bound']:.0f} rad")
+```
+
+Without the `frame_delay`, light at 0.1 rad would come 0.33 ps late and leave the time window
+([what the warning means](../workflows/coupling.md#transporting-a-plane-between-planes)).
+
+**Which to take.** The wider line, as long as the grid stays affordable: it keeps the
+crystal's spacing, and its half-width must leave the beam, at $L\tan\theta$, clear of the
+outer tenth of the window.
+Further out, the Fresnel output. The nodes of its source line must resolve the phase of the
+field and of the kernel together, which needs
+
+$$\Delta x<\frac{\lambda_{\min}}{2\,[\sin\theta+(X+r)/L]},$$
+
+with $X$ the half-width of the screen, $r$ the radius out to which the source plane holds light,
+$\theta$ the steepest angle in the beam and $\lambda_{\min}$ the shortest wavelength that the
+time grid keeps, in the medium. Here $\lambda_{\min}$ is 319 nm, a little below the 350 nm
+asked for, and the rule gives 0.7 µm.
+
+**What the phase bound means.** `fresnel_phase_bound` is the largest phase error of the paraxial
+kernel anywhere: for the shortest wavelength, from one edge of the source to the far edge of the
+screen. For a tilted beam it is large, 13 rad here, while the beam is hardly changed. Most of
+that phase is common to the whole beam, or a shift of it. What is left for light at
+an angle $\theta$ is
+
+- its place, short by $L(\tan\theta-\sin\theta)\approx L\theta^3/2$: 10 µm here, and 50 µm
+  at 100 mm;
+- its arrival, early by $3L\theta^4/8c$: 2.5 fs, and 12.5 fs;
+- the beam's radius far from the crystal, smaller by the share $3\theta^2/2$: 1.5 %.
+
+Look at these three, not at the bound. The energy is not affected, provided that the screen
+holds the beam and resolves its angle, with nodes closer than $\lambda L/2X$;
+`ledger.approximation_error` shows it if not. At 100 mm, nodes 11 µm apart read the energy
+0.4 % too high, and nodes 2.8 µm apart read it right to 0.01 %. A coarse screen still gives the
+right profile, but not the light's direction, so don't carry the field on from it. The screen
+above, 3 µm apart, resolves the pump's angle and not the harmonic's.
+
+#### One colour or one beam
+
+An `Attenuator` with a function of the angular frequency is a colour filter. Beams of one colour
+that cross in the crystal have separated some way behind it, and a slit centred on one of them
+takes it out. Position, angle and spectrum are read from the plane:
+
+```python
+from solprop.coupling import Attenuator
+
+
+def read(plane):
+    lit = plane.spectral_energy() > 1e-6 * plane.spectral_energy().max()
+    w = plane.grid.omega[lit]  # rad/s
+    x, k_x = plane.basis.space.x, plane.basis.space.k_x
+    nodes = np.sum(np.abs(plane.node_spectra()[:, :, lit]) ** 2, axis=(1, 2))
+    waves = np.sum(np.abs(plane.samples[:, :, lit]) ** 2, axis=1)
+    sine = -k_x[:, None] * C / (w * air.index(w).real)  # the stored k_x has the other sign
+    place = np.sum(x * nodes) / np.sum(nodes)  # m
+    tilt = math.asin(np.sum(sine * waves) / np.sum(waves))  # rad, towards +x if positive
+    spectrum = plane.spectral_energy()[lit]  # J/m in each frequency bin
+    return place, tilt, 2 * math.pi * C * np.sum(spectrum) / np.sum(w * spectrum)
+
+
+colours = {
+    "pump": Attenuator(lambda w: (w < 1.5 * omega).astype(float)),
+    "harmonic": Attenuator(lambda w: (w > 1.5 * omega).astype(float)),
+}
+for name, colour in colours.items():
+    alone, _ = transport(exact, [colour])
+    place, tilt, mean = read(alone)
+    print(f"{name}: {place * 1e3:.3f} mm, {tilt:.4f} rad, {mean * 1e9:.1f} nm")
+
+centre = (-distance * theta, 0.0)
+# A thin slit is known only to about theta^2 for light at theta: a budget above 1 %.
+around = Aperture(0.0, model_error=2e-2, shape="slit", extent=1e-3, centre=centre)
+one_beam, cut = transport(exact, [around])  # blocks a beam along z, or at +0.1 rad
+print(f"{cut.energy_out / cut.energy_in:.6f} of the tilted beam passes")
+```
+
+It prints
+
+```text
+pump: -2.013 mm, -0.1000 rad, 800.0 nm
+harmonic: -2.009 mm, -0.1000 rad, 400.0 nm
+1.000000 of the tilted beam passes
+```
 
 ## Thresholds have no defaults
 
@@ -1855,8 +1968,8 @@ record](../results/output.md#a-crystal-runs-record)). Its readers are
 `crystal_field_map`, `rebuilt_field_map` and `crystal_statistic`, beside `grid_of`,
 `nearest_plane` and `layout`, and `crystal_exit` and `field_plane` with `exit=`, which read
 [the field outside](#the-field-outside-the-crystal). Every other processing and plotting
-reader refuses a crystal file by name, and `solprop.capabilities.output(handler).admitted_readers` lists the ones
-that read it:
+reader refuses a crystal file by name, and
+`solprop.capabilities.output(handler).admitted_readers` lists the ones that read it:
 
 ```python
 from solprop.capabilities import output as statement
