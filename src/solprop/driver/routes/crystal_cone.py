@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The degeneracy cone of a crystal run's grid against the optic axes (SEP 8 section 4.5).
+"""The degeneracy cone of a crystal grid against the optic axes (SEP 8 section 4.5).
 
 :func:`cone_report` states the cone a grid admits, each optic axis's clearance, and
 the cutoff fraction and the spacing that would clear the nearest one;
