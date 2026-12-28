@@ -714,7 +714,7 @@ def _incident_launch(
 
     The beam becomes a radial :class:`~solprop.coupling.plane.FieldPlane` in the
     guide's core index (:meth:`~solprop.coupling.plane.FieldPlane.from_pulse`, its
-    request met over its whole plane in the paraxial measure), and
+    exact flux being the energy requested), and
     :func:`~solprop.coupling.coupler.couple` recovers its coordinates in the guide's
     channels under `model`. **Nothing is rescaled to the requested energy**: a
     badly captured beam launches the little the channels take, and a beam they

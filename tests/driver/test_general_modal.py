@@ -606,6 +606,20 @@ def launched(guide, grid, incident, **overrides):
     )
 
 
+def round_beam_flux_ratio(omega, waist, index):
+    """Return a round Gaussian beam's exact flux in a medium over its paraxial one.
+
+    A wave at an angle carries ``cos(theta)`` of its paraxial flux as an s wave and
+    ``1 / cos(theta)`` as a p wave, equally shared round the axis; ``(k_r w)^2 / 2`` is
+    exponentially distributed over the beam's energy.
+    """
+    nodes, weights = np.polynomial.laguerre.laggauss(24)
+    k = index * np.maximum(omega, 1.0) / C
+    cosine = np.sqrt(np.maximum(1.0 - 2.0 * nodes[:, None] / (k * waist) ** 2, 0.0))
+    ratio = np.divide(1.0, cosine, out=np.zeros_like(cosine), where=cosine > 0.0)
+    return weights @ (0.5 * (cosine + ratio))
+
+
 def account(simulation) -> CouplingReport:
     """Return the coupling report a simulation recorded."""
     report = simulation.configuration["launch"]
@@ -620,7 +634,8 @@ def test_an_incident_launch_keeps_what_the_channels_capture_under_the_runs_metri
 ):
     """`incident=` launches the recovered amplitudes, and its report says so.
 
-    The incident energy is the beam's over its whole plane in the paraxial measure;
+    The incident energy is the beam's over its whole plane in the paraxial measure,
+    in which the requested energy is short by the ratio of the two fluxes;
     the launched energy is the state's physical energy under the run's own declared
     metric, which on the dense circular basis is not the unweighted sum. Nothing is
     rescaled, so the launched energy falls short of ``energy=`` by what the
@@ -631,8 +646,10 @@ def test_an_incident_launch_keeps_what_the_channels_capture_under_the_runs_metri
     guide = incident_pair if kind == "identity" else incident_circular
     simulation = launched(guide, grid, incident_beam(3e-6))
     report = account(simulation)
-    # The beam's closed-form normalisation, then its radial plane's Parseval sum.
-    assert report.incident_energy == pytest.approx(PULSE["energy"], rel=1e-10)
+    core = INCIDENT_GUIDE["indices"][0]
+    # The request is the plane's exact flux; the report's measure is the paraxial one.
+    exact = report.incident * round_beam_flux_ratio(grid.omega, 3e-6, core)
+    assert np.sum(exact) == pytest.approx(PULSE["energy"], rel=1e-10)
     assert 0.5 * report.incident_energy < report.launched_energy
     assert report.launched_energy < report.incident_energy
     assert report.captured is None and report.uncaptured is None
