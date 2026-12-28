@@ -16,6 +16,7 @@ import functools
 import math
 import tracemalloc
 import warnings
+from types import SimpleNamespace
 from typing import Literal, cast
 
 import numpy as np
@@ -27,6 +28,7 @@ from scipy.special import erfcinv, j0
 from builders import uniaxial_medium
 from crystal_route_cases import THRESHOLDS
 from envelope_grids import state_map, twin_envelope_grid
+from runtime_types import unchecked
 from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -71,6 +73,7 @@ from solprop.translate.crystal_external import (
     central_polarisation,
     outside_amplitudes,
     refuse_wrap,
+    unreached_share,
 )
 from solprop.translate.crystal_face import (
     column_tiles,
@@ -79,7 +82,10 @@ from solprop.translate.crystal_face import (
     outside_index,
     sp_to_transverse,
 )
-from solprop.translate.crystal_launch import crystal_launch_state
+from solprop.translate.crystal_launch import (
+    _directions,  # pyright: ignore[reportPrivateUsage]
+    crystal_launch_state,
+)
 from solprop.transverse_profile import PowerLawProfile
 
 AIR = SpatialMedium(material=1.0 + 0j)
@@ -1036,14 +1042,15 @@ def _realise(
     grid: TimeGrid = GRID,
     model: FaceModel = "fresnel",
     outside: SpatialMedium = AIR,
+    medium: CrystalMedium = BBO,
     **changes,
 ):
-    """Realise a launch in BBO behind a face; the state and the branch tables."""
+    """Realise a launch in a crystal behind a face; the state and the branch tables."""
     return crystal_launch_state(
         launch,
         grid,
         space,
-        BBO,
+        medium,
         TILTED_AXIS,
         frame=CrystalFrame.branch("ordinary", wavelength=800e-9),
         thresholds=CONE,
@@ -1253,26 +1260,267 @@ def test_an_external_member_the_grid_cannot_carry_is_refused(beam, angle, space,
         _realise(launch, space)
 
 
+BAND_END = "beyond the grid's transverse band"
+"""The refusal of light that no column of the grid stands for."""
+
+
 @pytest.mark.parametrize(
     ("angle", "match"),
     [
         (0.25, "outside the product box"),
         (-0.25, "outside the product box"),
         (0.4, "outside the product box"),
-        (0.6, "window's edge"),
-        (-1.2, "window's edge"),
+        (0.6, BAND_END),
+        (-1.2, BAND_END),
     ],
 )
 def test_a_tilt_beyond_the_grid_s_band_is_refused(angle, match):
-    # The grid holds |q| up to pi / dx, the box half of that: at 800 nm the band ends
-    # at 0.52 rad and the box at 0.25. Nothing folds back into the box. Off the grid
-    # only the beam's tail is left, on the last columns, which no window holds.
+    # At 800 nm the grid's columns end at 0.52 rad and its box at 0.25. Between them the
+    # columns hold what the box cuts; past them the beam's own light is counted.
     space = LineGrid(100e-6, 250)
     band = float(np.max(np.abs(space.k_x))) / WAVENUMBER
     assert math.sin(0.4) < band < math.sin(0.6)
     with pytest.raises(TranslationError, match=match):
         _realise(_external(20e-6, (angle, 0.0)), space)
     _realise(_external(20e-6, (math.copysign(0.05, angle), 0.0)), space)
+
+
+TWO_COLOURS = PulseSum(
+    (
+        GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6),
+        GaussianPulse(wavelength=2400e-9, fwhm=80e-15, energy=1e-6),
+    )
+)
+CONSTANT = uniaxial_medium(1.66, 1.55)
+"""A dispersionless crystal: BBO's index model stops short of this band's far edge."""
+
+TWO_COLOUR_GRID = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 3.2e-6), 600e-15)
+
+
+@pytest.mark.parametrize("angle", [0.28, 0.29, 0.3, 0.31, 0.32, -0.3])
+def test_a_colour_off_the_grid_is_refused(angle):
+    # At a spacing of 1.5 um the columns end at 0.27 rad for 800 nm, and the box holds
+    # 2400 nm beyond 0.32: the grid shows a whole beam, of one colour. The other counts
+    # in full, half of the energy.
+    launch = CrystalLaunch.external(
+        SpatialPulse(TWO_COLOURS, 40e-6), angle=(angle, 0.0), polarisation="s"
+    )
+    coarse = LineGrid(300e-6, 400)
+    with pytest.raises(TranslationError, match=f"{BAND_END}.*more finely"):
+        _realise(launch, coarse, grid=TWO_COLOUR_GRID, medium=CONSTANT)
+    index = outside_index(AIR, TWO_COLOUR_GRID)
+    lost = unreached_share(launch.members[0], TWO_COLOUR_GRID, coarse, index)
+    # At 0.28 rad 1 % of the blue beam is still on the last columns.
+    assert 0.49 < lost.band < 0.5 + 1e-4
+    assert lost.grazing == 0.0
+
+
+def test_the_lost_share_is_of_the_flux_in_a_dispersive_medium():
+    # An index of 1 for 800 nm and 1.5 for 2400 nm: the flux takes the index, as it
+    # does on the columns of a grid that holds both.
+    member = CrystalLaunch.external(
+        SpatialPulse(TWO_COLOURS, 40e-6), angle=(0.3, 0.0), polarisation="s"
+    ).members[0]
+    blue = np.asarray(TWO_COLOUR_GRID.omega) > 2 * math.pi * C / 1200e-9
+    index = np.where(blue, 1.0, 1.5)
+    fine = LineGrid(300e-6, 1200)
+    formed = outside_amplitudes(member, TWO_COLOUR_GRID, fine, index)
+    energy = np.sum(equal_flux_energy(formed, TWO_COLOUR_GRID, fine), axis=0)
+    expected = np.sum(energy[blue]) / np.sum(energy)
+    assert expected == pytest.approx(0.4, rel=1e-3)
+    lost = unreached_share(member, TWO_COLOUR_GRID, LineGrid(300e-6, 400), index)
+    # The overlap of the two pulses at 1200 nm, partly on the coarse columns.
+    assert lost.band == pytest.approx(expected, rel=1e-6)
+
+
+def test_the_light_no_column_holds_is_in_the_removed_share():
+    # Three colours of equal energy: 800 nm is on no column, 1200 nm is on columns
+    # that the product box cuts, and 2400 nm is launched. Two thirds are removed.
+    blue, red = TWO_COLOURS.pulses
+    middle = GaussianPulse(wavelength=1200e-9, fwhm=80e-15, energy=1e-6)
+    launch = CrystalLaunch.external(
+        SpatialPulse(PulseSum((blue, middle, red)), 40e-6),
+        angle=(0.3, 0.0),
+        polarisation="s",
+    )
+    realised, _ = _realise(
+        launch,
+        LineGrid(300e-6, 400),
+        grid=TWO_COLOUR_GRID,
+        medium=CONSTANT,
+        launch_budget=0.9,
+    )
+    # Equal pulses make beams whose fluxes differ with their divergence, by 1e-4.
+    assert realised.removed_share == pytest.approx(2 / 3, rel=1e-3)
+
+
+def test_a_beam_without_light_in_the_band_loses_nothing():
+    member = CrystalLaunch.external(
+        SpatialPulse(_OneBin(0.0), 20e-6), angle=(0.6, 0.0), polarisation="s"
+    ).members[0]
+    assert unreached_share(member, GRID, LineGrid(100e-6, 250), INDEX) == (0.0, 0.0)
+
+
+def test_two_colours_are_launched_whole_on_a_fine_grid():
+    launch = CrystalLaunch.external(
+        SpatialPulse(TWO_COLOURS, 40e-6), angle=(0.3, 0.0), polarisation="s"
+    )
+    realised, _ = _realise(
+        launch,
+        LineGrid(300e-6, 1200),
+        grid=TWO_COLOUR_GRID,
+        model="reflectionless",
+        medium=CONSTANT,
+    )
+    per_bin = np.sum(realised.members[0].launched, axis=0)
+    blue = np.asarray(TWO_COLOUR_GRID.omega) > 2 * math.pi * C / 1200e-9
+    # The beam's flux over that of a plane wave falls with its divergence, by some
+    # (1 / k w)^2: 9e-5 at 2400 nm. The request is met by the sum of the two.
+    assert np.sum(per_bin[blue]) == pytest.approx(1e-6, rel=1e-4)
+    assert np.sum(per_bin[~blue]) == pytest.approx(1e-6, rel=1e-4)
+    assert np.sum(per_bin) == pytest.approx(2e-6, rel=1e-12)
+
+
+def test_a_broadband_pulse_clipped_by_the_band_is_refused():
+    # The columns end at 596 nm at this angle, inside the pulse's spectrum. What they
+    # miss is what four times as many columns of the same period hold beyond them.
+    member = CrystalLaunch.external(
+        SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=4e-15, energy=1e-6), 60e-6),
+        angle=(0.2, 0.0),
+        polarisation="p",
+    ).members[0]
+    coarse, fine = LineGrid(300e-6, 400), LineGrid(300e-6, 1600)
+    with pytest.raises(TranslationError, match=f"{BAND_END}.*more finely"):
+        _realise(CrystalLaunch((member,)), coarse)
+    q_x, _ = crystal_columns(fine)
+    ends = crystal_columns(coarse)[0]
+    power = np.sum(np.abs(outside_amplitudes(member, GRID, fine, INDEX)) ** 2, axis=1)
+    energy = power @ fourier.energy_weights(GRID.n_omega, GRID.dt, kind="field")
+    # A column stands for half a spacing on either side, so half of the last one is
+    # beyond its own wavenumber, where the count begins.
+    beyond = 0.5 * ((q_x > ends.max()) * 1.0 + (q_x >= ends.max()))
+    beyond += 0.5 * ((q_x < ends.min()) * 1.0 + (q_x <= ends.min()))
+    expected = beyond @ energy / energy.sum()
+    assert 1e-3 < expected < 0.1
+    lost = unreached_share(member, GRID, coarse, INDEX)
+    # The trapezoid rule at the band's end.
+    assert lost == pytest.approx((expected, 0.0), rel=0.02)
+
+
+@dataclasses.dataclass(frozen=True)
+class _OneBin:
+    """Light at the carrier bin alone."""
+
+    amplitude: float = 1.0
+
+    def build(self, grid):
+        spectrum = np.zeros((1, 1, grid.n_omega), dtype=complex)
+        spectrum[..., _carrier(grid)] = self.amplitude
+        return spectrum
+
+
+def _exact_lost(space, m, waist, angle, jones) -> tuple[float, float]:
+    """The same shares at the carrier, integrated over laboratory directions.
+
+    Directions (sin a, cos a sin b, cos a cos b), of solid angle cos a da db, on a
+    uniform grid of midpoints about the axis; b = 0 on a line. A plane wave at theta'
+    from the axis has the flux cos^2(theta') |E'|^2 S^2 per unit solid angle (one
+    factor from the flux, one from d^2 kappa'), and per unit angle on a line.
+    """
+    line = isinstance(space, LineGrid)
+    sines = np.sin(angle)
+    axis = np.array([*sines, math.sqrt(1 - np.sum(sines**2))])
+    turn = np.cross([0.0, 0.0, 1.0], axis)
+    to_lab = Rotation.from_rotvec(
+        turn / np.linalg.norm(turn) * math.acos(axis[2])
+    ).as_matrix()
+    reach = min(math.pi / 2, (9.0 if m == 1 else 40.0) / (WAVENUMBER * waist))
+    # The grid's axes tighten towards x, so the reach in b is the wider.
+    centre_a = math.asin(axis[0])
+    centre_b = math.atan2(axis[1], axis[2])
+    n = 200_000 if line else 1600
+    span = (np.arange(n) + 0.5) / n * 2 - 1
+    a = centre_a + reach * span[:, None]
+    b = np.zeros(1) if line else centre_b + reach / math.cos(centre_a) * span
+    wave = np.stack(
+        np.broadcast_arrays(np.sin(a), np.cos(a) * np.sin(b), np.cos(a) * np.cos(b)),
+        axis=-1,
+    )
+    across_1, across_2, along = np.moveaxis(wave @ to_lab, -1, 0)
+    safe = np.where(along > 1e-3, along, 1.0)
+    longitudinal = np.abs(across_1 * jones[0] + across_2 * jones[1]) ** 2 / safe**2
+    shape = beam_spectrum(
+        WAVENUMBER * waist * np.hypot(across_1, across_2), m, line=line
+    )
+    flux = np.where(along > 1e-3, along**2 * (1 + longitudinal) * shape**2, 0.0)
+    if not line:
+        flux = flux * np.cos(a)
+    q_x, q_y = crystal_columns(space)
+    beyond = np.zeros(flux.shape, dtype=bool)
+    for q, component in ((q_x, 0), (q_y, 1))[: 1 if line else 2]:
+        beyond |= WAVENUMBER * wave[..., component] > q.max()
+        beyond |= WAVENUMBER * wave[..., component] < q.min()
+    behind = wave[..., 2] <= 0
+    total = np.sum(flux)
+    return float(np.sum(flux[beyond & ~behind]) / total), float(
+        np.sum(flux[behind]) / total
+    )
+
+
+@pytest.mark.parametrize(
+    ("space", "m", "waist", "angle"),
+    [
+        (LineGrid(200e-6, 400), 1, 10e-6, (0.36, 0.0)),
+        (LineGrid(200e-6, 400), 1, 10e-6, (-0.36, 0.0)),
+        (LineGrid(200e-6, 400), 4, 20e-6, (0.36, 0.0)),
+        (LineGrid(200e-6, 1200), 1, 3e-6, (1.4, 0.0)),
+        (LineGrid(200e-6, 1200), 4, 4e-6, (-1.35, 0.0)),
+        (LineGrid(200e-6, 400), 1, 1e-6, (1.4, 0.0)),  # both, of which some twice
+        (FreeGrid(60e-6, 100, 60e-6, 80), 1, 8e-6, (0.3, -0.18)),
+        (FreeGrid(60e-6, 100, 60e-6, 80), 1, 8e-6, (-0.1, 0.24)),
+        (FreeGrid(60e-6, 100, 60e-6, 80), 3, 10e-6, (0.27, 0.15)),
+        (FreeGrid(30e-6, 200, 30e-6, 200), 1, 3e-6, (0.9, -0.62)),
+    ],
+)
+@pytest.mark.parametrize("jones", [(1.0, 0.0), (0.6, 0.8j)])
+def test_the_light_no_column_holds_is_counted(space, m, waist, angle, jones):
+    # Past the last columns and past grazing, against an integral over laboratory
+    # directions, whose midpoints blur each limit by some steps in 1600: 3 %.
+    member = CrystalLaunch.external(
+        SpatialPulse(_OneBin(), waist, m=m), angle=angle, polarisation=jones
+    ).members[0]
+    lost = unreached_share(member, GRID, space, INDEX)
+    exact = _exact_lost(space, m, waist, angle, jones)
+    assert max(exact) > 1e-8
+    assert lost == pytest.approx(exact, rel=0.03, abs=1e-14)
+
+
+def test_light_past_grazing_is_refused_by_name():
+    # 3e-5 of a 3 um waist at 1.4 rad travels away from the face: no sampling helps.
+    space = LineGrid(100e-6, 900)
+    launch = _external(3e-6, (1.4, 0.0))
+    with pytest.raises(TranslationError, match=r"past grazing.*smaller angle"):
+        _realise(launch, space, grid=NARROW)
+
+
+@pytest.mark.parametrize(
+    ("space", "grid", "launch"),
+    [
+        (LINE, GRID, _external(30e-6, (0.1, 0.0), "p", propz=1e-4)),
+        (LINE, GRID, _external(60e-6, (0.05, 0.0), m=2)),
+        (SQUARE, NARROW, _external(12e-6, (0.03, -0.04), (0.6, 0.8j))),
+        (
+            PlaneWaveGrid(),
+            GRID,
+            CrystalLaunch.external(PULSE, angle=(0.0, 0.0), polarisation="s"),
+        ),
+    ],
+)
+def test_a_beam_inside_the_band_loses_nothing(space, grid, launch):
+    # Exactly nothing, so that the count changes no ordinary launch.
+    index = outside_index(AIR, grid)
+    lost = unreached_share(launch.members[0], grid, space, index)
+    assert lost == (0.0, 0.0)
 
 
 def test_an_external_member_is_cut_before_its_energy_is_set():
@@ -1343,6 +1591,38 @@ def test_directions_obey_snell():
             np.testing.assert_allclose(
                 index * direction[:2], 1.3 * np.sin(angle), rtol=1e-10
             )
+
+
+@pytest.mark.parametrize("wavelength", [8e-6, 2e-6])
+def test_a_carrier_off_the_band_has_no_direction(wavelength):
+    # Beyond BBO's transmission or merely beyond the band: the light is cut there, and
+    # neither medium is asked for an index.
+    beam = PulseSum(
+        (PULSE, GaussianPulse(wavelength=wavelength, fwhm=50e-15, energy=1e-12))
+    )
+    launch = CrystalLaunch.external(
+        SpatialPulse(beam, 30e-6), angle=(0.05, 0.0), polarisation="s"
+    )
+    directions = _realise(launch, grid=NARROW)[0].members[0].directions
+    alone = _realise(_external(30e-6, (0.05, 0.0)), grid=NARROW)[0].members[0]
+    assert directions is not None and alone.directions is not None
+    assert np.array_equal(directions[0], alone.directions[0])
+    assert np.all(np.isnan(directions[1]))
+
+
+def test_a_carrier_the_crystal_does_not_carry_has_no_direction():
+    # From a medium of index 1.9, 1.2 sin(...) short of BBO's cutoff at 1.9 * 0.5 but
+    # not at 1.9 * 0.9: the second is off the mask, and the first is not.
+    outside = SpatialMedium(material=1.9 + 0j)
+    run = SimpleNamespace(
+        grid=NARROW, medium=BBO, orientation=TILTED_AXIS, thresholds=WIDE
+    )
+    for angle, carried in ((0.5, True), (1.2, False)):
+        member = _external(30e-6, (angle, 0.0)).members[0]
+        directions = unchecked(_directions)(member, run, outside)
+        assert directions.shape == (1, 2, 3)
+        assert np.all(np.isfinite(directions)) == carried
+        assert np.all(np.isnan(directions)) == (not carried)
 
 
 @dataclasses.dataclass(frozen=True)

@@ -104,12 +104,15 @@ entrance face as equal-flux ``(b_s, b_p)``
 (:func:`~solprop.translate.crystal_external.outside_amplitudes`) and held to the time
 and space windows (:func:`~solprop.translate.crystal_external.refuse_wrap`). It is then
 zeroed and judged as in step 5 and scaled as in step 6, both before the face, so that
-its request is the energy of the incident field that the grid carries. Last, the face
-takes it onto the two branches, in equal flux on both sides
-(:func:`~solprop.translate.crystal_face.crystal_face_maps`): under a reflectionless
-face the launched energy is the request, under a Fresnel face the request less what is
-reflected. Columns evanescent outside hold nothing from the start and are not in the
-judged share. Each member's energies are in its :class:`MemberAccount`.
+its request is the energy of the incident field that the grid carries. The judged share
+also counts the light that no column stands for, because its transverse wavenumber is
+beyond the grid's or it goes away from the face
+(:func:`~solprop.translate.crystal_external.unreached_share`): a colour the grid cannot
+hold is refused, and never made up by the others. Last, the face takes it onto the two
+branches, in equal flux on both sides
+(:func:`~solprop.translate.crystal_face.crystal_face_maps`): under a reflectionless face
+the launched energy is the request, under a Fresnel face the request less what is
+reflected. Each member's energies are in its :class:`MemberAccount`.
 
 The members are then summed; each is normalised alone, so two members on one branch
 with overlapping spectra interfere, and their energies do not simply add.
@@ -140,7 +143,7 @@ from jaxtyping import Bool, Complex, Float, Int
 
 from solprop import fourier
 from solprop.constants import EPS0, C
-from solprop.crystal.branches import forward_branches
+from solprop.crystal.branches import masked_branches
 from solprop.crystal.face import Face, entrance_reflection, outside_vectors
 from solprop.crystal.frame import CrystalFrame, frame_group_delay
 from solprop.crystal.labels import BranchLabel, label_rule, root_of_label
@@ -175,7 +178,12 @@ from solprop.translate.crystal import (
     crystal_columns,
     product_box,
 )
-from solprop.translate.crystal_external import outside_amplitudes, refuse_wrap
+from solprop.translate.crystal_external import (
+    UnreachedShare,
+    outside_amplitudes,
+    refuse_wrap,
+    unreached_share,
+)
 from solprop.translate.crystal_face import (
     active_bins,
     column_tiles,
@@ -224,11 +232,27 @@ class MemberAccount(NamedTuple):
     directions : numpy.ndarray or None
         The unit wave normal inside, laboratory ``(x, y, z)``, of the beam's axis at
         each carrier of its pulse and on each branch, shape (n_carriers, 2, 3); a
-        pulse without a stated carrier (a measured one) has none. None for a member
-        that does not cross.
+        pulse without a stated carrier (a measured one) has none. NaN at a carrier
+        outside the active band, or at which the axis is off the crystal's mask. None
+        for a member that does not cross.
     removed_share : float
         The share of the member's in-band norm zeroed off the mask or outside the box,
-        before it was scaled to its request.
+        before it was scaled to its request; for a member from outside, also of its
+        light that no column stands for.
+
+    Examples
+    --------
+    A plane wave of 1 J/m^2, 5 % reflected at the face and the rest on the slow branch:
+
+    >>> import numpy as np
+    >>> from solprop.translate.crystal_launch import MemberAccount
+    >>> account = MemberAccount(
+    ...     crossed=True, given=1.0, launched=np.array([[0.25, 0.7], [0.0, 0.0]]),
+    ...     reflected=0.05, component_reading=1.0, directions=None, removed_share=0.0)
+    >>> np.sum(account.launched, axis=1).tolist()  # per branch
+    [0.95, 0.0]
+    >>> bool(np.isclose(np.sum(account.launched) + account.reflected, account.given))
+    True
     """
 
     crossed: bool
@@ -369,9 +393,7 @@ def crystal_launch_state(
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`,
         :func:`~solprop.crystal.frame.frame_group_delay` and
-        :func:`~solprop.crystal.labels.label_rule`; and as
-        :func:`~solprop.crystal.branches.forward_branches` where the axis of a beam
-        from outside does not propagate inside at one of its carriers.
+        :func:`~solprop.crystal.labels.label_rule`.
     PulseError
         As :meth:`~solprop.pulses.SpatialPulse.build`, among them a member on a line
         or Cartesian grid with no light in the active band ("no positive forward
@@ -583,11 +605,14 @@ def _from_outside(
     `index` is the outside medium's per bin.
     """
     grid, space = run.grid, run.space
-    # Zero already on the columns evanescent outside.
     formed = outside_amplitudes(member, grid, space, index)
+    # Light on no column is judged first: what is left of a beam cut at the grid's band
+    # also fills the window, whose refusal would name the wrong remedy.
+    lost = unreached_share(member, grid, space, index)
+    _refuse_unreached(lost, run)
     refuse_wrap(member, formed, grid, space, index)
     keep = run.kept()
-    share = _judged(formed, keep, member, run)
+    share = _judged(formed, keep, member, run, unreached=lost.band + lost.grazing)
     formed = np.where(keep[:, None, :], formed, 0.0)
     # The energy is requested before the face, so it is set there.
     requested = _requested(member, grid)
@@ -604,6 +629,30 @@ def _from_outside(
         removed_share=share,
     )
     return amplitudes, account
+
+
+def _refuse_unreached(lost: UnreachedShare, run: _Run) -> None:
+    """Refuse a beam from outside with more than the budget on no column."""
+    share = lost.band + lost.grazing
+    if share <= run.budget:
+        return
+    if lost.band >= lost.grazing:
+        where = "beyond the grid's transverse band"
+        remedy = (
+            "sample each transverse axis more finely (a wavelength lambda at an angle "
+            "theta needs a spacing below lambda / (2 n sin(theta)), and below "
+            "product_margin times that for the product box, less the beam's own "
+            "divergence), or use a smaller angle"
+        )
+    else:
+        where = "past grazing, away from the face"
+        remedy = "use a smaller angle or a wider waist, as finer sampling does not help"
+    msg = (
+        f"the launch member from outside has {share:.3e} of its energy in the active "
+        f"band on no column of the grid, above the launch budget of {run.budget:.3e}, "
+        f"most of it {where}: {remedy}"
+    )
+    raise TranslationError(msg)
 
 
 def _crossed(
@@ -626,8 +675,15 @@ def _crossed(
     amplitudes = np.zeros_like(formed)
     returned = np.zeros_like(formed) if fresnel else formed
     for tile in column_tiles(grid, q_x.size):
+        inside = crystal_branch_vectors(run.tables, grid, space, columns=tile)
         maps = crystal_face_maps(
-            entrance, run.tables, grid, space, index=index, columns=tile
+            entrance,
+            run.tables,
+            grid,
+            space,
+            index=index,
+            columns=tile,
+            inside=inside,
         )
         amplitudes[tile] = np.einsum("cwij,cjw->ciw", maps.entrance, formed[tile])
         if fresnel:
@@ -636,7 +692,7 @@ def _crossed(
             )
             reflected = entrance_reflection(
                 backward,
-                crystal_branch_vectors(run.tables, grid, space, columns=tile),
+                inside,
                 np.moveaxis(amplitudes[tile][..., active], 1, 2),
             )
             returned[tile][..., active] = np.moveaxis(reflected, 2, 1)
@@ -673,27 +729,32 @@ def _directions(
     """Return each branch's unit wave normal inside, at each carrier of a member.
 
     Of the beam's axis, whose transverse wavevector ``n_a (omega / c) (sin(theta_x),
-    sin(theta_y))`` the face conserves.
+    sin(theta_y))`` the face conserves. NaN at a carrier outside the active band,
+    where neither medium is evaluated, or whose axis is off the crystal's mask.
     """
     external = cast("ExternalBeam", member.external)
     wavelengths = _carriers(cast("SpatialPulse | Pulse", member.beam))
     omega = 2.0 * math.pi * C / np.array(wavelengths, dtype=np.float64)
-    directions = np.empty((omega.size, 2, 3))
-    if omega.size == 0:
+    directions = np.full((omega.size, 2, 3), np.nan)
+    active = np.asarray(run.grid.omega)[active_bins(run.grid)]
+    held = np.flatnonzero((omega >= np.min(active)) & (omega <= np.max(active)))
+    if held.size == 0:
         return directions
+    omega = omega[held]
     along = np.real(outside.index(omega)) * omega / C
     q_x, q_y = (along * math.sin(tilt) for tilt in external.angle)
-    branches = forward_branches(
+    solved = masked_branches(
         run.medium.permittivity_lab(omega, run.orientation),
         omega,
         q_x,
         q_y,
         separation_margin=run.thresholds.separation_margin,
+        cutoff_fraction=run.thresholds.cutoff_fraction,
     )
-    directions[..., 0] = q_x[:, None]
-    directions[..., 1] = q_y[:, None]
-    directions[..., 2] = branches.k_z
-    return directions / np.linalg.norm(directions, axis=-1, keepdims=True)
+    k_z = np.where(solved.admitted[:, None], solved.branches.k_z, np.nan)
+    wave = np.stack(np.broadcast_arrays(q_x[:, None], q_y[:, None], k_z), axis=-1)
+    directions[held] = wave / np.linalg.norm(wave, axis=-1, keepdims=True)
+    return directions
 
 
 def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
@@ -1061,16 +1122,23 @@ def _judged(
     keep: Bool[np.ndarray, "n_modes n_omega"],
     member: LaunchMember,
     run: _Run,
+    *,
+    unreached: float = 0.0,
 ) -> float:
     """Return a member's in-band share off `keep`, refusing it above the budget.
+
+    `unreached` is the share of a beam from outside on no column, which counts as
+    outside the box; `formed` is the rest of it.
 
     The share of the box's outside is formed only for a refused member, whose remedy
     it chooses.
     """
-    share = _removed_share(formed, keep, run.band, run.grid, run.column_weight)
+    cut = _removed_share(formed, keep, run.band, run.grid, run.column_weight)
+    share = unreached + (1.0 - unreached) * cut
     if share > run.budget:
         inside = np.broadcast_to(run.box[:, None], keep.shape)
-        outside = _removed_share(formed, inside, run.band, run.grid, run.column_weight)
+        cut = _removed_share(formed, inside, run.band, run.grid, run.column_weight)
+        outside = unreached + (1.0 - unreached) * cut
         _refuse_share(share, run.budget, member, outside=outside)
     return share
 
