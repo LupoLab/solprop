@@ -348,12 +348,18 @@ class PlaneGeometry:
         Unit forward normal, laboratory frame. Default ``(0, 0, 1)``.
     x_axis : tuple of float, optional
         Unit local x axis, orthogonal to the normal. Default ``(1, 0, 0)``.
+    held : tuple of float, optional
+        Held shift ``(h_x, h_y)`` along the local axes, m: a displacement of the beam
+        kept here and not in the samples, so that a beam moved further than its window
+        reaches stays in it. The point ``(x, y)`` of the window lies at ``origin +
+        (h_x + x) x_axis + (h_y + y) y_axis``, and the path axis runs through `origin`
+        (SEP 62 section 4.7). Default ``(0, 0)``: the window is centred on the axis.
 
     Raises
     ------
     CouplingError
-        If a value is not finite, an axis is not of unit length, or the two axes
-        are not orthogonal.
+        If a value is not finite, an axis is not of unit length, the two axes are not
+        orthogonal, or the held shift is not two lengths.
 
     Examples
     --------
@@ -367,9 +373,11 @@ class PlaneGeometry:
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     normal: tuple[float, float, float] = (0.0, 0.0, 1.0)
     x_axis: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    held: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
-        """Check the position, the side and the axes."""
+        """Check the position, the side, the axes and the held shift."""
+        held = _frozen(self.held, float, "a plane's held shift", (2,))
         values = [self.z, *self.origin, *self.normal, *self.x_axis]
         if not all(math.isfinite(value) for value in values):
             msg = "a plane's position, origin and axes must be finite"
@@ -390,6 +398,7 @@ class PlaneGeometry:
         object.__setattr__(self, "origin", tuple(float(one) for one in self.origin))
         object.__setattr__(self, "normal", tuple(float(one) for one in self.normal))
         object.__setattr__(self, "x_axis", tuple(float(one) for one in self.x_axis))
+        object.__setattr__(self, "held", (float(held[0]), float(held[1])))
 
     @property
     def y_axis(self) -> tuple[float, float, float]:  # numpydoc ignore=RT01
@@ -398,7 +407,7 @@ class PlaneGeometry:
         return (float(value[0]), float(value[1]), float(value[2]))
 
     def oriented_as(self, other: "PlaneGeometry") -> bool:
-        """Return whether two planes share their normal, axes and origin.
+        """Return whether two planes share their normal, axes, origin and held shift.
 
         Parameters
         ----------
@@ -408,11 +417,11 @@ class PlaneGeometry:
         Returns
         -------
         bool
-            True when origin, normal and x axis agree to rounding.
+            True when origin, normal, x axis and held shift agree to rounding.
         """
         return all(
             np.allclose(getattr(self, name), getattr(other, name), rtol=0.0, atol=1e-12)
-            for name in ("origin", "normal", "x_axis")
+            for name in ("origin", "normal", "x_axis", "held")
         )
 
 
@@ -1321,13 +1330,15 @@ class FieldPlane:
         -------
         str
             The kind (``line`` for a Cartesian plane on a line), shape, layout and
-            position.
+            position, with the held shift if there is one.
         """
         n_modes, n_pol, n_omega = self.samples.shape
         kind = "line" if isinstance(self.basis.space, LineGrid) else self.kind
+        x, y = self.geometry.held
+        held = f"held ({1e6 * x:+.4g}, {1e6 * y:+.4g}) µm, " if x or y else ""
         return (
             f"FieldPlane({kind}, {n_modes}x{n_pol}x{n_omega} {self.grid.kind}, "
-            f"z={self.geometry.z:.6g} m, {self.units})"
+            f"z={self.geometry.z:.6g} m, {held}{self.units})"
         )
 
     @property
@@ -1477,7 +1488,8 @@ class FieldPlane:
         grid : solprop.grid.TimeGrid
             Temporal grid.
         geometry : PlaneGeometry
-            The plane; its ``z`` and ``side`` select the medium's sample.
+            The plane; its ``z`` and ``side`` select the medium's sample. The pulse's
+            own displacement is a position in the window, and the held shift adds to it.
         space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
             Transverse grid.
         medium : solprop.spatial.SpatialMedium or None, optional
@@ -1610,7 +1622,8 @@ class FieldPlane:
         grid : solprop.grid.TimeGrid
             Temporal grid.
         geometry : PlaneGeometry
-            The plane.
+            The plane. The callable's coordinates are positions in the window, and the
+            held shift adds to them.
         field : callable
             The analytic field, as above.
         space : RadialGrid, FreeGrid or LineGrid

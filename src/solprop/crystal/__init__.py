@@ -64,6 +64,13 @@ object that is not a medium, an orientation or a table of branches) may raise
   and a crystal (SEP 62): :class:`~solprop.crystal.face.Face`, the medium outside it and
   its model (:data:`~solprop.crystal.face.FaceModel`), and the module's 2 x 2 maps
   between the equal-flux amplitudes on its two sides.
+- **The plate**: :mod:`~solprop.crystal.plate`, a linear plate of a crystal or an
+  isotropic medium between two such faces, tilted or not, per plane wave (SEP 62 section
+  4.7): :class:`~solprop.crystal.plate.PlateSolver` gives its Jones matrix and each
+  mode's phase, delay and displacement, and
+  :func:`~solprop.crystal.plate.reference_branch` the mode that light polarised along x
+  or y takes; :mod:`~solprop.crystal.uniaxial`, the forward branches of a uniaxial
+  crystal in closed form.
 - **The memory**: :mod:`~solprop.crystal.memory`,
   :func:`~solprop.crystal.memory.crystal_memory`, the bytes of each allocation of a run
   (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic, and

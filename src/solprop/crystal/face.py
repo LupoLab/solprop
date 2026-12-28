@@ -71,6 +71,7 @@ __all__ = [
     "branch_vectors",
     "entrance_reflection",
     "face_maps",
+    "inhomogeneity",
     "outside_vectors",
     "overlap",
     "sp_frame",
@@ -170,6 +171,46 @@ def sp_frame(
     q_hat = np.stack([cos_phi, sin_phi], axis=-1)
     s_hat = np.stack([0.0 - sin_phi, cos_phi], axis=-1)
     return s_hat, q_hat
+
+
+def inhomogeneity(medium: SpatialMedium) -> str | None:
+    """Say what keeps a medium from being homogeneous, for a refusal's message.
+
+    Parameters
+    ----------
+    medium : SpatialMedium
+        The medium outside a face, or a plate's own.
+
+    Returns
+    -------
+    str or None
+        The parameters that vary along z, or else the profile across the beam, with the
+        remedy, as a clause; None for a homogeneous medium.
+
+    Examples
+    --------
+    >>> from solprop.crystal.face import inhomogeneity
+    >>> from solprop.profiles import Linear
+    >>> from solprop.spatial import SpatialMedium
+    >>> inhomogeneity(SpatialMedium("Ar", pressure=Linear(0.0, 1.0, 0.1)))
+    'its density varies along z: give a constant pressure or density'
+    >>> inhomogeneity(SpatialMedium("Ar", pressure=1.0)) is None
+    True
+    """
+    varying = [
+        name for name, path in medium.parameter_paths.items() if not path.is_constant
+    ]
+    if varying:
+        return (
+            f"its {', '.join(varying)} varies along z: give a constant pressure or "
+            "density"
+        )
+    if medium.profile is not None:
+        return (
+            f"its index varies across the beam, profile={medium.profile!r}: give a "
+            "medium without a profile"
+        )
+    return None
 
 
 def outside_vectors(

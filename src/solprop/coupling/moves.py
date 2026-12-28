@@ -23,6 +23,8 @@ import numpy as np
 from jaxtyping import Complex, Float
 from scipy import fft
 
+from solprop.exceptions import CouplingError
+
 __all__ = ["DelayedParts", "energy_outside", "share_outside_window"]
 
 _LONGER = 4
@@ -44,7 +46,8 @@ DelayedParts = Callable[
 """The amplitudes and delays (s) of a slice of whole columns.
 
 ``n_part`` counts what is delayed on its own within a column: the polarisation
-components of a gap, or the two modes of a birefringent plate.
+components of a gap. A birefringent plate turns its modes with the wave, and has its own
+count in :mod:`solprop.coupling.plate_wrap`.
 """
 
 
@@ -149,10 +152,22 @@ def share_outside_window(
     -------
     float
         Share in [0, 1]; zero for a dark plane.
+
+    Raises
+    ------
+    CouplingError
+        If an amplitude, or a delay in a part that is counted, is not finite.
     """
     energies = [np.sum(np.abs(parts(one)[0]) ** 2, axis=2).ravel() for one in columns]
     ranked = np.sort(np.concatenate(energies))
     total = float(np.sum(ranked))
+    if not np.isfinite(total):
+        msg = (
+            "the amplitudes hold values that are not finite, so the light that leaves "
+            "the time window cannot be counted. The likely cause is a field that was "
+            "not finite before the element"
+        )
+        raise CouplingError(msg)
     if total == 0:
         return 0.0
     kept = np.searchsorted(np.cumsum(ranked), _EMPTY * total, side="right")
@@ -166,6 +181,14 @@ def share_outside_window(
         n_band = amplitudes.shape[2]
         records = amplitudes.reshape(-1, n_band)[live]
         moves = (delays.reshape(-1, n_band)[live] - removed) / window
+        if not np.all(np.isfinite(moves)):
+            msg = (
+                "the delays hold values that are not finite, so the light that leaves "
+                "the time window cannot be counted. The likely cause is a wave that "
+                "does not propagate, evanescent in the element: give it any finite "
+                "delay and a zero amplitude"
+            )
+            raise CouplingError(msg)
         tile = max(1, _TILE // (_LONGER * n_band))
         for first in range(0, live.size, tile):
             some = slice(first, first + tile)

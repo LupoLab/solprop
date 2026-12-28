@@ -46,6 +46,7 @@ __all__ = [
     "NoZeroDispersionError",
     "NoiseError",
     "ObliqueInterfaceWarning",
+    "OffAxisWarning",
     "OpticsGeometryError",
     "OutputError",
     "OutputRequestError",
@@ -56,6 +57,7 @@ __all__ = [
     "PolarisationError",
     "ProcessingError",
     "PulseError",
+    "RadialPlateWarning",
     "RamanTemperatureWarning",
     "ResponseBudgetError",
     "RunTerminated",
@@ -76,6 +78,7 @@ __all__ = [
     "ToolsError",
     "TranslationError",
     "WindowDelayWarning",
+    "WindowShiftWarning",
 ]
 
 
@@ -609,6 +612,15 @@ class GasFlowWarning(SolpropWarning):
     """A steady-flow gas fill leaves the regime its laminar continuum law describes."""
 
 
+class RadialPlateWarning(SolpropWarning):
+    """A plate on a radial plane does not keep the field axisymmetric.
+
+    Issued by :func:`solprop.coupling.plate_radial.radial_plate` where the error of
+    keeping it so, computed from the plane's own light, exceeds the warning level or has
+    not converged (SEP 62 section 4.7). The remedy is a Cartesian plane.
+    """
+
+
 class RamanTemperatureWarning(SolpropWarning):
     """Rotational Raman populations are held at one temperature; the gas's varies."""
 
@@ -641,6 +653,17 @@ class OutputSpacingWarning(SolpropWarning):
     where more than 1e-4 of the energy lies in waves that the output's spacing cannot
     hold. The field at the output's nodes is right, but those waves are read at another
     angle there, and by everything after it. The remedy is a finer output.
+    """
+
+
+class OffAxisWarning(SolpropWarning):
+    """A lens, aperture or mask on the path axis meets a beam that lies off it.
+
+    Issued by :func:`solprop.coupling.transport`, at most once for each element, where
+    the beam's centroid is more than a tenth of its rms radius from the axis and the
+    element has no stated centre (SEP 62 section 5.5). The remedies are to bring the
+    beam back onto the axis, or to state the element's centre. The message's figures are
+    along the plane's own axes, which a mirror turns with the beam.
     """
 
 
@@ -687,9 +710,21 @@ class WindowDelayWarning(SolpropWarning):
     """Part of a transported beam is delayed past the end of the time window.
 
     Light at an angle arrives later than light along the axis, by more than the one
-    delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field.
-    Issued where a gap moves more than 1e-6 of the energy out of the time window, given
-    the light's duration and place in the window at its input, so that it appears at a
-    wrong time (SEP 62 section 5.5). The remedy is a longer window or, if
-    all the light is late together, a ``frame_delay`` at its arrival.
+    delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field;
+    and the two modes of a birefringent :class:`solprop.coupling.plate.LinearPlate`
+    arrive apart. Issued where a gap or a plate moves more than 1e-6 of the energy out
+    of the time window, given the light's duration and place in the window at its input,
+    so that it appears at a wrong time (SEP 62 sections 4.7 and 5.5). The remedy is a
+    longer window or, if all the light is late together, its arrival as the delay to
+    remove: a gap's ``frame_delay`` or a plate's ``reference``, in seconds.
+    """
+
+
+class WindowShiftWarning(SolpropWarning):
+    """Part of a transported beam is moved sideways past the edge of the space window.
+
+    The counterpart in space of :class:`WindowDelayWarning`. A tilted or birefringent
+    plate moves each plane wave by its own distance, and light moved past an edge comes
+    back in at the other side (counted as in SEP 62 section 4.7). Issued where a plate
+    does so with more than 1e-4 of the energy. The remedy is a wider window.
     """

@@ -56,6 +56,7 @@ from solprop.output.serialisation import serialise
 from solprop.profiles import Linear
 from solprop.spatial import SpatialFlux, SpatialMedium
 from solprop.stats import ApertureSet, StatsSpec, collect
+from solprop.transverse_profile import PowerLawProfile
 
 BeamFactory = Callable[..., SpatialState]
 EPS = np.finfo(float).eps
@@ -267,6 +268,15 @@ def test_fresnel_interface_conserves_energy_and_tracks_the_medium(
     assert grid.n_omega > 0
 
 
+def test_an_interface_takes_no_medium_that_varies_across_the_beam(
+    beam: BeamFactory, air: SpatialMedium
+):
+    graded = SpatialMedium(1.5, profile=PowerLawProfile(1e-3, 25e-6))
+    state = beam(RadialGrid(4e-3, 64), 1e-3)
+    with pytest.raises(CouplingError, match="varies across the beam"):
+        PlanarInterface(air, graded).apply(state)
+
+
 def test_spectral_transfer_attenuates_by_its_squared_modulus(
     beam: BeamFactory, grid: EnvelopeGrid
 ):
@@ -475,7 +485,17 @@ def test_state_validation(grid: EnvelopeGrid, air: SpatialMedium, beam: BeamFact
         SpatialState(grid, space, zero, taper)
     with pytest.raises(CouplingError, match="right-handed"):
         SpatialState(grid, space, zero, air, np.diag([1.0, 1.0, -1.0]))
+    with pytest.raises(CouplingError, match="held shift"):
+        SpatialState(grid, space, zero, air, held=(0.0, float("nan")))
+    held = SpatialState(grid, space, zero, air, held=(1e-4, 0))
+    three = SpatialState(grid, space, zero, air)
+    object.__setattr__(three, "held", (0.0, 0.0, 0.0))
+    with pytest.raises(CouplingError, match="held shift"):
+        three.__post_init__()
+    assert held.with_spectrum(zero).held == (1e-4, 0.0)
+    assert held.with_spectrum(zero, held=(0.0, 0.0)).held == (0.0, 0.0)
     state = beam(space, 0.3e-3)
+    assert state.held == (0.0, 0.0)
     assert not state.spectrum.flags.writeable
     assert not state.frame.flags.writeable
     with pytest.raises(CouplingError, match="neither"):
