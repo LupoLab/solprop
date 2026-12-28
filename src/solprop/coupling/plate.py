@@ -82,9 +82,6 @@ from solprop.spatial import SpatialMedium
 
 __all__ = ["LinearPlate"]
 
-type Tilt = tuple[Literal["x", "y"] | tuple[float, float], float]
-"""A tilt: its axis, named or as ``(x, y)``, and its angle in rad."""
-
 _BLOCK = 16384
 """Plane waves solved in one call, whatever the thread count."""
 _SAMPLE_BYTES = 1024
@@ -232,7 +229,7 @@ class LinearPlate:
     outside: SpatialMedium
     face: FaceModel
     orientation: CrystalOrientation | None = None
-    tilt: Tilt | None = None
+    tilt: tuple[Literal["x", "y"] | tuple[float, float], float] | None = None
     reference: PlateReference = "slow"
     displacement: Literal["origin", "window", "recentre"] = "origin"
     content_floor: float = 0.0
@@ -783,7 +780,9 @@ class LinearPlate:
 # ---------------------------------------------------------------------- names and tilts
 
 
-def _one_tilt(tilt: Tilt | None) -> tuple[tuple[float, float], float] | None:
+def _one_tilt(
+    tilt: tuple[Literal["x", "y"] | tuple[float, float], float] | None,
+) -> tuple[tuple[float, float], float] | None:
     """Return a tilt as a unit axis and an angle, one form for one plate.
 
     The axis points to +y, or to +x along x. A unit axis is kept to the last bit.
