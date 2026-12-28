@@ -621,8 +621,8 @@ sequence directly: it is one frequency-only block, its factors commute among
 themselves, and it is never moved past focusing, clipping, propagation or a Jones map.
 Every element reports its input and output energies in joules (the exact axial Poynting
 flux, [medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)), the per-frequency spectra of both,
-the declared loss, any intentional removal and the signed approximation error that
-closes its ledger. Its diagnostics give the same two energies without the axial field
+the declared loss, the light it removes or that misses its output plane, and the signed
+approximation error that closes its ledger. Its diagnostics give the same two energies without the axial field
 component, `component_energy_in` and `component_energy_out`, the reading of
 `plane.component_energy()`. The report of the sequence chains them: each element's input
 energy is the previous one's output, losses add in joules, and broadband efficiencies are

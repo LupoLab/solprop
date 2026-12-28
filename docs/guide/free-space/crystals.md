@@ -826,7 +826,8 @@ an angle $\theta$ is
 
 Look at these three, not at the bound. The energy is not affected, provided that the screen
 holds the beam and resolves its angle, with nodes closer than $\lambda L/2X$;
-`ledger.approximation_error` shows it if not. At 100 mm, nodes 11 µm apart read the energy
+`ledger.removed` shows the light beside the screen, with a warning above 1 %, and
+`ledger.approximation_error` a screen that is too coarse. At 100 mm, nodes 11 µm apart read the energy
 0.4 % too high, and nodes 2.8 µm apart read it right to 0.01 %. A coarse screen still gives the
 right profile, but not the light's direction, so don't carry the field on from it. The screen
 above, 3 µm apart, resolves the pump's angle and not the harmonic's.
