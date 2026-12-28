@@ -183,7 +183,8 @@ model's range is refused by name.
 
 ### The launch
 
-A {py:class}`~solprop.crystal.launch.CrystalLaunch` member is one beam, launched either way:
+A {py:class}`~solprop.crystal.launch.CrystalLaunch` member is one beam or one sampled
+field, launched one of four ways:
 
 - **On a branch, by label**: `CrystalLaunch.ordinary(beam)`, `.extraordinary`, `.slow`,
   `.fast`, or `.branch(label, beam)` with `"in_plane"` and `"out_of_plane"` for a biaxial
@@ -200,8 +201,15 @@ A {py:class}`~solprop.crystal.launch.CrystalLaunch` member is one beam, launched
   `jones=`. A temporal pulse is scalar, one spectrum of shape `(1, 1, n_omega)`, under
   either kind of member: one built with more polarisation components is refused, not
   cut to its first. A laboratory-field member takes no tilt.
+- **From outside**, through the crystal's entrance face: `CrystalLaunch.external(beam,
+  angle=..., polarisation=...)`. The angle and the energy are those of the beam in front
+  of the crystal ([below](#launching-from-outside-the-crystal)).
+- **As a sampled field** inside the crystal: `CrystalLaunch.sampled(...)`, an array used
+  as given and never rescaled ([below](#launching-a-sampled-field)).
 
-Members combine with `+`, and a launch of several members states its frame. Each is
+Members of every kind combine with `+`, and a launch of several members, or of one that is
+not on a named branch, states its frame. The rest of this section is about the first two
+kinds, the beams that start inside the crystal. Each is
 scaled alone to its requested energy in the grid's
 measure (J/m², J/m or J), read from its temporal pulse as
 {py:class}`~solprop.pulses.SpatialPulse` reads it: the equal-flux energy, the
@@ -213,7 +221,9 @@ operator, so that an extraordinary beam's waist lands displaced by its walk-off 
 the distance between the waist and the launch plane. `tilt` is the internal wave-normal
 angle on the member's branch, in or out of a principal plane: the transverse wavevector is
 $n_j(\hat{\mathbf s})(\omega/c)\sin\theta$, with $n_j(\hat{\mathbf s})$ the branch's phase
-index along the requested wave normal $\hat{\mathbf s}$, not along $z$. The launch lies inside the crystal: no Fresnel factor is applied.
+index along the requested wave normal $\hat{\mathbf s}$, not along $z$. Such a beam starts
+inside the crystal: it crosses no face, and no Fresnel factor is applied, even in a run
+that has an entrance face.
 
 **The launch budget.** The launch is built as the free-space route builds
 {py:class}`~solprop.pulses.SpatialPulse`: what the grid and the mask cannot hold is
@@ -253,11 +263,317 @@ requested limits.
 A `CrystalSpec` copied with `dataclasses.replace` and given to `Simulation` launches as
 a fresh `Simulation.from_crystal` of its fields does: when the copy changed anything the
 launch is realised from (the launch, the transverse grid, the medium, the orientation,
-the frame, the thresholds or the launch budget), or the run is built on another time
-grid, the launch is realised again, and with a medium whose ordinary wave is the other
-branch, goes onto it. The frame is one of those fields: a copy keeps a defaulted frame
+the frame, the thresholds, the entrance face or the launch budget), or the run is built
+on another time grid, the launch is realised again, and with a medium whose ordinary wave
+is the other branch, goes onto it. The frame is one of those fields: a copy keeps a defaulted frame
 (the original launch's branch at the original carrier), so replace `frame` too when
 changing the launch's label or the grid's carrier.
+
+### Launching from outside the crystal
+
+In the laboratory the beam is set up in air: its angle is measured there, and the energy
+meter stands in front of the crystal. `CrystalLaunch.external` takes the beam in those
+terms, and the run's `entrance`, a {py:class}`~solprop.crystal.face.Face`, takes it through
+the crystal's front face. The face is plane and normal to $z$; to tilt the crystal, tilt
+the beam and turn the orientation.
+
+This doubles an 800 nm beam that arrives at 0.1 rad (5.7°), on a line grid. It goes on
+from the example above, with the same crystal, wavelength and length:
+
+```python
+from dataclasses import replace
+
+from solprop.crystal import CrystalFrame, Face
+from solprop.grid import LineGrid
+from solprop.pulses import SpatialPulse
+from solprop.spatial import SpatialMedium
+
+angle = -0.1  # rad, in the air in front of the crystal; towards -x
+index = ordinary.index(np.array([omega])).real[0]
+inside = math.asin(math.sin(angle) / index)  # Snell's law, for the ordinary wave
+
+
+def outside_run(model):
+    pulse = GaussianPulse(wavelength=wavelength, fwhm=50e-15, energy=1e-3)  # 1 mJ/m
+    return Simulation.from_crystal(
+        FieldGrid.from_limits(length, wavelength, (350e-9, 1.2e-6), 300e-15),
+        LineGrid(200e-6, 270),  # x from -200 to 200 um, 1.48 um apart
+        medium,
+        # The optic axis leans towards -x, as the beam does: cut the crystal so that
+        # the refracted beam, not the face's normal, meets it at the matching angle.
+        CrystalOrientation.from_wave_normal(match.theta - inside, math.pi / 2),
+        CrystalLaunch.external(
+            SpatialPulse(pulse, 40e-6), angle=(angle, 0.0), polarisation="s"
+        ),
+        entrance=Face(SpatialMedium("Air", pressure=1.0), model),
+        frame=CrystalFrame.branch("ordinary", wavelength=wavelength),
+        thresholds=replace(thresholds, cutoff_fraction=1.55),  # illustrative
+        settings=SimulationSettings(
+            controller=PIController(rtol=1e-4, atol=0.0),  # illustrative tolerance
+            save_planes=[0.0, length],
+        ),
+        mask_warning=None,
+    )
+
+
+for model in ("reflectionless", "fresnel"):
+    tilted = outside_run(model)
+    account = tilted.crystal_report().launch_members[0]
+    slow, fast = account.launched.sum(axis=1)  # over frequency
+    print(
+        f"{model}: {account.given * 1e3:.4f} mJ/m before the face, "
+        f"{account.reflected * 1e3:.4f} reflected, {slow * 1e3:.4f} on the slow "
+        f"branch, {fast * 1e3:.4f} on the fast"
+    )
+
+# The wave normal inside, on the slow (ordinary) branch: Snell's law again.
+normal = account.directions[0, 0]
+print(f"{normal[0]:.5f} against {math.sin(inside):.5f}")
+
+# The numbers quoted below.
+assert abs(account.reflected / account.given - 0.0624) < 1e-4
+assert abs((slow + fast + account.reflected) / account.given - 1.0) < 1e-12
+
+tilted_output = tilted.run(progress="none")
+print("branch energies at the exit, J/m:", tilted_output["stats/branch_energy"][-1])
+```
+
+It prints
+
+```text
+reflectionless: 1.0000 mJ/m before the face, 0.0000 reflected, 1.0000 on the slow branch, 0.0000 on the fast
+fresnel: 1.0000 mJ/m before the face, 0.0624 reflected, 0.9376 on the slow branch, 0.0000 on the fast
+-0.06013 against -0.06011
+branch energies at the exit, J/m: [9.26451548e-04 1.11792355e-05]
+```
+
+The energies are per metre of $y$, as on every line grid. The two directions differ in the
+last digit by the index of air, which the hand calculation leaves out. An s wave has its
+field normal to the plane of incidence. Here that plane holds the optic axis, so all of the
+beam becomes the ordinary wave. With the axis out of that plane s and p each feed both
+branches, and the launched energies say in what shares.
+
+For a beam from the other side, `angle=(0.1, 0.0)`, turn the crystal with it: the same
+cut and half a turn about $z$, `from_wave_normal(match.theta - inside, math.pi / 2,
+math.pi)` with `inside` still that of −0.1 rad. The run is then the mirror image, with the
+same energies.
+
+**Which face model.**
+
+- `"reflectionless"` refracts each plane wave and keeps its energy: nothing is reflected.
+  It is the closest model to an anti-reflection-coated face, and the one to take when the
+  energy inside the crystal is what you know.
+- `"fresnel"` is a bare, polished face. Each plane wave is reflected and transmitted as
+  Maxwell's equations require, so s and p, and the two branches, lose different shares.
+  In the example 6.24 % is reflected.
+
+Both give the same directions inside the crystal. Neither describes a real coating, whose
+phase and wavelength dependence are left out, nor light reflected back and forth between
+the two faces: the reflected energy is reported and not followed further. There is no exit
+face yet; the run's output is the field inside the crystal at the last plane.
+
+**What to state.**
+
+- `angle` is two tilts $(\theta_x,\theta_y)$ in rad, the axis of the beam in the outside
+  medium being $(\sin\theta_x,\sin\theta_y,\cdot)$, or one angle from $z$ with the
+  `azimuth` of the plane of incidence. A line grid takes a tilt in $x$ alone, and a plane
+  wave takes normal incidence alone.
+- `polarisation` is `"s"`, `"p"`, or two complex components $(x', y')$ in the beam's own
+  transverse axes, which are $x$ and $y$ turned with the beam, in the optics convention
+  ($e^{-i\omega t}$). Only their ratio matters: the energy is the beam's. At normal incidence s is
+  along $y$ and p along $x$, unless `azimuth` says otherwise.
+- The beam's waist is its own, measured across its axis, not across the face. `propz` is
+  the distance from the waist to the face along the axis (negative for a waist beyond the
+  face, as if the outside medium went on), and `displacement` is the point where the axis
+  crosses the face. The beam's own `tilt` and a two-component `jones` are refused, since
+  `angle` and `polarisation` state them.
+- The **energy** is that in front of the face, in the unit of the grid. What the grid
+  cannot carry is cut first, within the launch budget, and the rest is scaled to the
+  energy asked for; the face then takes its share.
+- `Face(outside, model)`: the outside medium must be uniform and lossless over the active
+  band. `SpatialMedium()` is vacuum. A run needs an `entrance` only for members from
+  outside, and only they cross it.
+
+**Sizing the grid.** A beam at an angle needs more of the grid than one along $z$:
+
+- *The spacing.* The beam's transverse wavenumber, $2\pi n_a\sin\theta_a/\lambda$, must lie
+  inside the product box, the fraction $f$ (`product_margin`) of the grid's largest, and so
+  must the beam's divergence and the blue side of its spectrum. For a Gaussian of waist $w$
+  at the default launch budget,
+
+  $$\Delta x<\frac{f\lambda_s}{2\,(n_a\sin\theta_a+\lambda_s/w)},$$
+
+  with $\lambda_s$ the short wavelength at which the spectrum has fallen to about 1e-10 of
+  its peak: a Gaussian beam has about 1e-10 of its energy beyond the transverse wavenumber
+  $2\pi/w$. For the example $\lambda_s$ is 749 nm and the bound 1.58 µm; the beam is
+  admitted at 1.65 µm and refused at 1.68 µm. For the same beam at 0.4 rad the bound is
+  0.459 µm. A super-Gaussian has wider wings and needs a finer grid. In a pulse of several
+  colours each is judged: one that the grid cannot hold is not made up from the others.
+- *The cutoff fraction.* A fine grid also admits steep waves, and the run is refused if an
+  optic axis lies among them, within `angular_margin`. The
+  [admitted cone](#the-admitted-cone-and-the-gauges-tilt-limit) has the half-angle
+
+  $$\theta_c=\min\!\left(\arcsin\frac{\hat q\,c}{n_{lo}\,\omega_{lo}},\ \arccos\frac{f_c}{n_{hi}}\right).$$
+
+  The first term is the grid's and grows as $\Delta x$ falls; the second closes with
+  `cutoff_fraction`, $f_c$, whatever the grid. In the example the axis lies 0.570 rad from
+  $z$. The grid term alone gives 0.553 rad, which the margin of 0.05 rad takes past it;
+  $f_c=1.55$ brings the cone to 0.449 rad. The cutoff must also let the beam through, so
+  where the grid term does not clear the axis by itself it lies between two bounds:
+
+  $$n_{hi}\cos(\theta_\text{axis}-\theta_\text{margin})<f_c<n\cos\theta,$$
+
+  with $\theta_\text{axis}$ the axis's angle from $z$, $\theta_\text{margin}$ the
+  `angular_margin`, and $n\cos\theta$ that of the refracted beam, the smaller of the two
+  branches' at every wavelength of the beam, whichever branch the light is on. The
+  construction report gives the lower bound (`cone.cutoff_to_clear`), 1.493 for the
+  example. The upper one is 1.628, that of the fast branch at 800 nm, and a little less at
+  the red end: 1.61 is admitted and 1.63 refused. For the same beam at 0.4 rad, with the
+  crystal cut to match, 1.32 to 1.58 is admitted, 1.30 and 1.59 refused. Take $f_c$ near the lower bound, since a
+  larger one also removes light generated at steeper angles.
+- *The windows.* The pulse front of a tilted beam reaches one side of its footprint later
+  than the other, and a beam far from its waist arrives later at its edge than on its axis.
+  The grids are periodic, so what does not fit would come back at the other end of the
+  window. Such a beam is refused: when the delay across the footprint, tilt and divergence
+  together, exceeds half the time window; when the fluence at the edge of the space window
+  exceeds 1e-6 of the peak; or when the beam's centre lies outside it. For a Gaussian at
+  its waist the delay is about $5.3\,n_aw\tan\theta_a/c$, and the time window must be at
+  least twice that, besides holding the pulse itself. With a waist of 60 µm the example's
+  delay is 106 fs, refused in a window of 199 fs. At 0.4 rad and 40 µm it is 297 fs, refused
+  in a window of 448 fs and admitted in one of 597 fs. These are the realised windows,
+  `simulation.grid.t[-1] - simulation.grid.t[0]`: `from_limits` may make the window longer
+  than the one asked for (398 fs for the example's 300 fs).
+- *Close to grazing.* Light of a tightly focused, steep beam that travels along the face
+  or away from it counts against the launch budget. Where the beam's cone reaches grazing,
+  a column of the grid may fall so close to it that the sum over columns misreads the
+  beam's energy, and the launch is then refused. The columns lie at multiples of $2\pi$ over
+  the width of the window, so only another width moves one off grazing, and a fraction of a
+  wavelength is enough; on a Cartesian grid change the width along the tilt. More points in
+  the same window change nothing. A waist of a few wavelengths at a steep angle may be
+  refused at any width: it needs a smaller angle, a wider waist or a larger launch budget.
+  With a budget above 1e-6, colours may trade energy up to the budget, and `removed_share`
+  does not show it.
+
+**Reading the account.** `crystal_report().launch_members` holds one
+{py:class}`~solprop.translate.crystal_launch.MemberAccount` per member, in the launch's
+order, and the printed report one *launch member* row for each. Energies are in the grid's
+unit:
+
+| field | what it is |
+|---|---|
+| `given` | the energy in front of the face, as requested |
+| `reflected` | the energy the face reflects; zero to rounding for a reflectionless face |
+| `launched` | the energy in the crystal per branch (slow, fast) and frequency bin; summed, it is `given` less `reflected` |
+| `component_reading` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
+| `directions` | the unit wave normal of the beam's axis inside, per carrier and branch; NaN at a carrier the run does not hold |
+| `removed_share` | the share of the beam cut before it was scaled to `given` |
+
+A member launched inside the crystal has the same account: its `given` is the energy inside,
+`reflected` is 0, and `component_reading` and `directions` are `None`.
+
+The resolution in frequency tells which branch each colour of a broadband or two-colour
+pulse enters. A crystal turned to the wrong azimuth shows here, as a pump on the wrong
+branch. A file keeps the same numbers in its
+[`/crystal/launch` group](../results/output.md#a-crystal-runs-record).
+
+### Launching a sampled field
+
+`CrystalLaunch.sampled` starts a run from an array inside the crystal, at the entrance
+plane: another run's output, or a field computed elsewhere. It crosses no face, and it is
+**never rescaled**. Give one of
+
+- `branches=`, the equal-flux branch amplitudes, with the `gauge` they are stated in, the
+  rule that fixes each branch's sign;
+- `fields=`, the laboratory $E_x$ and $E_y$ in V/m, projected on the two branches.
+
+Either has the shape `(n_columns, 2, n_omega)`, on the run's own transverse columns and
+frequency bins, and `convention` says whether it is in the optics convention, as files are,
+or in the kernel's (`"internal"`, which `branch_amplitudes` calls `"kernel"`). To launch another energy, scale the array by the square
+root of the energy ratio. This sends half of the first example's output into a second
+crystal like the first:
+
+```python
+from solprop.crystal import GAUGE_RULE
+from solprop.processing.crystal import branch_amplitudes
+
+exit_plane = branch_amplitudes(output, length)  # optics convention, V/m
+second = Simulation.from_crystal(
+    simulation.grid,
+    PlaneWaveGrid(),
+    medium,
+    CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+    CrystalLaunch.sampled(
+        branches=math.sqrt(0.5) * exit_plane, convention="optics", gauge=GAUGE_RULE
+    ),
+    frame=CrystalFrame.branch("ordinary", wavelength=wavelength),
+    thresholds=thresholds,
+    settings=simulation.settings,
+    mask_warning=None,
+)
+(account,) = second.crystal_report().launch_members
+print(f"{account.given:.4f} J/m^2 launched, share removed {account.removed_share:.1e}")
+assert abs(account.given / output["stats/energy"][-1].sum() - 0.5) < 1e-9
+```
+
+A field computed elsewhere is transformed first. The values are unnormalised forward
+transforms, over time and, on a line or Cartesian grid, across the beam, with the columns
+in the order of the transverse grid's `k_x` and `k_y` (NumPy's, unshifted). In the optics
+convention the spectrum is conjugated and its time origin is the centre of the window,
+$t=0$; {py:func}`~solprop.fourier.spectrum_to_optics` does both
+([the formula](../results/output.md#what-goes-in-and-in-which-convention)). This launches a real field in V/m, a pulse that
+arrives 100 fs late, as the first crystal's ordinary wave, which is polarised along $y$:
+
+```python
+from solprop.fourier import spectrum_to_optics
+
+t = simulation.grid.t
+delayed = t - 100e-15
+e_y = 1e9 * np.exp(-2 * math.log(2) * (delayed / 50e-15) ** 2) * np.cos(omega * delayed)
+fields = np.zeros((1, 2, simulation.grid.n_omega), dtype=complex)  # one column; x, y
+fields[0, 1] = spectrum_to_optics(np.fft.rfft(e_y), kind="field")
+from_field = Simulation.from_crystal(
+    simulation.grid,
+    PlaneWaveGrid(),
+    medium,
+    CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+    CrystalLaunch.sampled(fields=fields, convention="optics"),
+    frame=CrystalFrame.branch("ordinary", wavelength=wavelength),
+    thresholds=thresholds,
+    settings=simulation.settings,
+    mask_warning=None,
+)
+(account,) = from_field.crystal_report().launch_members
+
+# By hand: n eps0 c / 2 times the integral of the squared envelope.
+duration = 50e-15 * math.sqrt(math.pi / (4 * math.log(2)))
+expected = 0.5 * index * 8.8541878e-12 * 299792458 * 1e9**2 * duration
+print(f"{account.given:.3f} J/m^2 launched, {expected:.3f} by hand")
+assert abs(account.given / expected - 1) < 1e-5
+```
+
+`np.conj(np.fft.rfft(np.fft.ifftshift(e_y)))` is the same spectrum. On a line grid, with
+the samples of $E(x,t)$ in rows of `LineGrid.x`, take
+`np.fft.fft(np.fft.rfft(field, axis=-1), axis=0)` before the conversion; the transform
+across the beam is not conjugated. Given as `"internal"`, the values are the plain
+transforms, without `spectrum_to_optics`.
+
+- The values are raw transform coefficients, whose scale depends on the grid. The run's grid
+  must have the spacings and windows of the grid the array was made on. Only the shape can
+  be checked: an array from another grid of the same shape is launched with a wrong energy,
+  and nothing says so.
+- An envelope grid must have its carrier on the frequency lattice already
+  ([below](#the-carrier-moves-onto-the-lattice)); otherwise the run would move the carrier
+  away from the samples, and the launch is refused with the grid to sample on.
+- What lies off the sample mask or outside the product box is zeroed and not made up for,
+  so its share is judged over every bin of the array, those outside the active band
+  included. A field that filled columns beyond the product box while it propagated is
+  refused at the default budget. The harmonic of a tilted beam does: its transverse
+  wavenumber is twice the pump's. The output of the tilted run above has 1.2 % of its norm
+  there, all of its harmonic. Run the first crystal again on a finer grid and launch that
+  output: with half the spacing (`LineGrid(200e-6, 540)`) it is launched whole. Or state a
+  `launch_budget` above the share, which drops that light.
+- `given` in its account is the energy of the array; for `fields=`, of the part the sample
+  mask admits.
 
 ## Thresholds have no defaults
 
@@ -281,7 +597,7 @@ other one shows. What each decides:
 | `symmetry_tolerance` (of the medium) | The largest departure from full symmetry accepted in the tensor | relative | not in the report; a tensor beyond it is refused |
 | `tangential_fraction` (of phase matching) | Whether a critical point of $\Delta k$ is a tangential zero, as a fraction of $\pi/L$ (§5.4) | dimensionless | the kind of each zero |
 | `mask_warning` | The level of the in-band off-mask ratio $r_2$ of the polarisation above which the run warns once, in its log, or `None` | dimensionless | not in the report; the `mask_shares` statistic |
-| `launch_budget` | The share of a launch member's in-band norm that may be zeroed off the mask or outside the box; default 0.0, leaving the rounding share in force | dimensionless | `launch_removed_share` and the budget in force |
+| `launch_budget` | The share of a launch member's in-band norm (a sampled field's norm over every bin) that may be zeroed off the mask or outside the box, or, for a beam from outside, lie on no column of the grid; default 0.0, leaving the rounding share in force | dimensionless | `launch_removed_share` and the budget in force |
 | the controller's `rtol`, `atol` | The step error; no tolerance is qualified on this route (SEP 8 Q9) | — | not in the report; the run's step history |
 
 `mask_shares` ([statistics](../results/statistics-catalogue.md#the-crystal-route)) is the
@@ -371,10 +687,17 @@ print(report)
 - **Least birefringence** over the band samples, beside `birefringence_tolerance`. The
   degeneracy check also searches between the samples; this reading does not.
 - **Admitted share**: the share of the active band's samples on the mask.
-- **Launch**: the removed share of the band's norm, the largest of any member, and the
-  budget in force; each member was rescaled to its requested energy. Also the largest
-  2 × 2 condition number of a laboratory-field member's projection, 1 when every member
-  is labelled.
+- **Entrance**, when the run has one: the face's model and the outside medium.
+- **Launch**: the largest removed share of any member, and the budget in force. A beam's
+  share is of its norm in the active band, and the beam was then rescaled to its requested
+  energy; for a beam from outside it includes the light that no column of the grid holds.
+  A sampled field's share is of the whole array's norm, over every bin, and the field was
+  not rescaled. Also the largest 2 × 2 condition number of the projection of laboratory
+  fields, 1 when there are none.
+- **Launch member**, one row for each: its energy as given, what the entrance face
+  reflected, the energy on each branch, its removed share and, for a beam from outside, the
+  wave normal inside per carrier and branch
+  ([the account](#launching-from-outside-the-crystal)).
 - **Kerr term**, when the medium has one: its `chi3` in m²/V² with its source, and the
   **Kerr index** the model applies to each forward branch, slow first, in m²/W
   ([below](#the-kerr-term)). This index is part of the model; the feedback index beside
@@ -1417,7 +1740,9 @@ A crystal run resumes as other runs do, with what is particular to it in
 [resuming](../results/resuming.md): a fixed-step resume is exact, an adaptive one
 restarts the controller, the `absorbed_energy` account is carried across on either
 backend ([above](#backends)), and a different
-mask-warning level is refused. A crystal run cannot start a new run from a saved plane.
+mask-warning level is refused. A crystal run cannot start a new run from a saved plane by
+itself; the plane's amplitudes can be [launched as a sampled
+field](#launching-a-sampled-field).
 An envelope run rebuilt from its file states its frame
 ([above](#rebuilding-a-run-from-its-file)).
 

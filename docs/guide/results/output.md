@@ -377,6 +377,7 @@ so that `h5py` alone reads it:
   synthesis/            omega, n_t, dt, t_first, t_origin, x, y, recipe
                         (and omega0, carrier_sign on an envelope grid)
   carrier/              an envelope grid's requested and used carrier (below)
+  launch/               the energy account of each launch member (below)
 ```
 
 The laboratory field of a stored column is `E = F_E a`. `F_E` is real, so this holds in
@@ -446,6 +447,25 @@ a running crystal run (an `observe_plane` reporter) reads the plane's `z`, `stat
 `stored()`; its field and spectrum readers refuse when called, and the observer is then
 detached with a warning while the run continues. Setting up and reading a crystal run is
 on [its own page](../free-space/crystals.md).
+
+`/crystal/launch` holds what became of each launch member's energy, one row per member in
+the launch's order ([the account](../free-space/crystals.md#launching-from-outside-the-crystal)):
+
+| dataset | shape | meaning |
+|---|---|---|
+| `crossed` | `(n_members,)` | whether the member came from outside, through the entrance face |
+| `given` | `(n_members,)` | its energy as given: in front of the face for one that crossed it, in the crystal for the others |
+| `reflected` | `(n_members,)` | the energy the face reflected |
+| `launched` | `(n_members, 2, n_omega)` | its energy in the crystal per branch (slow, fast) and bin, the member alone |
+| `component_reading` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
+| `removed_share` | `(n_members,)` | the share of the member that the run does not hold |
+
+The energies are in the run's own unit, which `/crystal/kind` settles (J/m² on the plane
+wave, J/m on a line, J on a Cartesian grid): their `units` attribute lists the three. The
+wave normals inside are in the construction report, not in the file. The entrance face's
+model and outside medium are in the run's configuration, under `entrance`. The group
+follows from the launch and the entrance, so it is not in the configuration hash, and a
+file written before it was recorded is read without it.
 
 The energy against `z` is a statistic the run was asked for (`energy`, the two branches
 together, or `branch_energy`, each branch's):

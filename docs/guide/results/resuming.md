@@ -130,6 +130,16 @@ the launched energy, rounded to six decimal places, so that a file whose launch 
 onto the other branch is refused. A build that rounds the last bit differently is
 refused only if a share falls within rounding error of the sixth decimal.
 
+The launch as stated and the entrance face are in the configuration too, so another
+angle, polarisation, face model or outside medium is refused. The medium is keyed as it was
+stated: `SpatialMedium()`, `SpatialMedium(material=1)` and `SpatialMedium(material=1+0j)`
+are the same vacuum with three different keys. A
+[sampled field](../free-space/crystals.md#launching-a-sampled-field) is keyed by its shape
+and by a digest of its values rounded to 40 of their 53 significant bits. A change of one
+unit in the last place still alters the rounding of about one value in 8192, so a large
+array computed again on another machine, or with another library, usually gives another
+key and a refused resume, never a wrong result. Keep the array itself with the run.
+
 Nor is the mask-share warning level: it changes what the run reports, not what it
 computes. It is recorded with the crystal record, though, and a resume states the
 level the file records: another level, `None` included, is refused by name. A resumed
@@ -163,8 +173,7 @@ resume restarts the controller's memory, as on every route (`reset` below), so i
 steps and its account differ from the unbroken run's by an amount of the order of the
 run's own discretisation error (up to about twice it in the cases measured). A file written before the account was recorded resumes as any
 other when `absorbed_energy` is not requested; when it is, the resume is refused by
-name, as is one from a plane interpolated inside a step: rerun from the launch, since a
-crystal run cannot start from a saved plane.
+name, as is one from a plane interpolated inside a step: rerun from the launch.
 
 The record and key of every other kind of run carry no crystal entry at all, so output
 schema 4 changed nothing in them but the schema number.
