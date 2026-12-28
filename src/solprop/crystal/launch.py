@@ -97,9 +97,16 @@ __all__ = [
     "ExternalBeam",
     "LaunchLabel",
     "LaunchMember",
+    "MemberKind",
     "SampledLaunch",
     "member_text",
 ]
+
+type MemberKind = Literal[
+    "branch", "fields", "external", "sampled branches", "sampled fields"
+]
+"""What a launch member is: a beam on a branch, as laboratory fields or from outside the
+crystal, or a sampled array of branch amplitudes or of laboratory fields."""
 
 type LaunchLabel = BranchLabel | Literal["slow", "fast"]
 """The branch of a labelled launch member: a polarisation label or a root order."""
@@ -398,6 +405,19 @@ class LaunchMember:
     jones: tuple[complex, complex] | None = None
     external: ExternalBeam | None = None
     sampled: SampledLaunch | None = None
+
+    @property
+    def kind(self) -> MemberKind:  # numpydoc ignore=RT01
+        """What the member is, a :data:`MemberKind`."""
+        if self.sampled is not None:
+            return (
+                "sampled branches"
+                if self.sampled.kind == "branches"
+                else "sampled fields"
+            )
+        if self.external is not None:
+            return "external"
+        return "fields" if self.label is None else "branch"
 
     def __post_init__(self) -> None:
         """Refuse a beam, label or polarisation the launch cannot carry."""
@@ -928,7 +948,9 @@ class CrystalLaunch(Displayed):
         str
             For example ``CrystalLaunch(members=ordinary + fields)``.
         """
-        names = " + ".join(_kind(member) for member in self.members)
+        names = " + ".join(
+            member.label or member.kind.partition(" ")[0] for member in self.members
+        )
         return line("CrystalLaunch", [("members", names)])
 
     def _describe(self) -> tuple[str, list[tuple[str, object]]]:
@@ -985,15 +1007,6 @@ def member_text(member: LaunchMember) -> str:
     if member.label is not None:
         return f"{member.label} branch: {member.beam!r}"
     return f"laboratory fields {member.jones!r}: {member.beam!r}"
-
-
-def _kind(member: LaunchMember) -> str:
-    """Return a member's one word: its label, "external", "sampled" or "fields"."""
-    if member.label is not None:
-        return member.label
-    if member.sampled is not None:
-        return "sampled"
-    return "fields" if member.external is None else "external"
 
 
 def _too_steep(tilts: tuple[float, ...]) -> bool:

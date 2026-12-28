@@ -504,7 +504,8 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
     this order:
 
     - more than `budget` of the energy on no column. It comes first, as a beam cut at
-      the grid's band also fills the window, whose refusal would name the wrong remedy;
+      the grid's transverse band also fills the window, whose refusal would name the
+      wrong remedy;
     - a beam that would wrap (:func:`refuse_wrap`);
     - a column on grazing, or next to it, that misreads the beam's energies by more than
       `budget` and 1e-6. ``|b|^2`` grows as ``1 / k_z`` there: its integral is finite,

@@ -61,10 +61,10 @@ take their own paths, below.
    uses. The beam's centre enters at `displacement`. The refusals are
    :class:`~solprop.pulses.SpatialPulse`'s, made with the largest principal index's
    wavenumber, the largest of any branch: a tilt whose transverse wavenumber reaches
-   the grid's band, a pulse-front delay across the beam beyond half the time window,
-   a y tilt or displacement on a line, and an aligned beam whose launch-plane
-   fluence reaches the window's edge (above ``1e-6`` of its peak, read on the
-   branch amplitudes).
+   the grid's transverse band, a pulse-front delay across the beam beyond half the time
+   window, a y tilt or displacement on a line, and an aligned beam whose
+   launch-plane fluence reaches the window's edge (above ``1e-6`` of its peak, read
+   on the branch amplitudes).
 5. What the grid and the mask cannot hold is zeroed: every sample off ``M`` or
    outside the product box. A sample outside the active band is off ``M`` (SEP 8
    section 4.5), so a spectrum reaching beyond the band is cut there, as
@@ -163,6 +163,7 @@ from solprop.crystal.launch import (
     ExternalBeam,
     LaunchLabel,
     LaunchMember,
+    MemberKind,
     SampledLaunch,
 )
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
@@ -231,8 +232,8 @@ class MemberAccount(NamedTuple):
 
     Attributes
     ----------
-    crossed : bool
-        Whether the member came from outside, through the entrance face.
+    kind : str
+        What the member is, as :attr:`~solprop.crystal.launch.LaunchMember.kind`.
     given : float
         The member's requested energy: for a member from outside the vector flux of
         its field before the face, for one inside the crystal's. For sampled branch
@@ -268,7 +269,7 @@ class MemberAccount(NamedTuple):
     >>> import numpy as np
     >>> from solprop.translate.crystal_launch import MemberAccount
     >>> account = MemberAccount(
-    ...     crossed=True, given=1.0, launched=np.array([[0.25, 0.7], [0.0, 0.0]]),
+    ...     kind="external", given=1.0, launched=np.array([[0.25, 0.7], [0.0, 0.0]]),
     ...     reflected=0.05, component_reading=1.0, directions=None, removed_share=0.0)
     >>> np.sum(account.launched, axis=1).tolist()  # per branch
     [0.95, 0.0]
@@ -276,13 +277,18 @@ class MemberAccount(NamedTuple):
     True
     """
 
-    crossed: bool
+    kind: MemberKind
     given: float
     launched: Float[np.ndarray, "2 n_omega"]
     reflected: float
     component_reading: float | None
     directions: Float[np.ndarray, "n_carriers 2 3"] | None
     removed_share: float
+
+    @property
+    def crossed(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the member came from outside, through the entrance face."""
+        return self.kind == "external"
 
 
 class LaunchState(NamedTuple):
@@ -299,10 +305,10 @@ class LaunchState(NamedTuple):
         they are shares of differ by kind. A beam's is the light off the mask or
         outside the box, of its weighted squared field norm in the active band; a beam
         from outside also counts, in the share and in the norm, the light no column of
-        the grid holds, because its direction leaves the grid's band or does not reach
-        the face. Each beam was then rescaled to its requested energy. A sampled
-        field's is the light off the mask or outside the box, of the norm of the array
-        as given over every bin; it is not rescaled.
+        the grid holds, because its direction leaves the grid's transverse band or
+        does not reach the face. Each beam was then rescaled to its requested energy.
+        A sampled field's is the light off the mask or outside the box, of the norm of
+        the array as given over every bin; it is not rescaled.
     condition : float
         The largest 2 x 2 condition number of ``F_xy`` used to project laboratory
         fields, a beam's or sampled ones; 1.0 if there are none.
@@ -510,7 +516,7 @@ def crystal_launch_state(
     oblique = np.zeros(grid.n_omega)
     for member in launch.members:
         if member.sampled is not None:
-            amplitudes, account, member_condition = _as_sampled(member.sampled, run)
+            amplitudes, account, member_condition = _as_sampled(member, run)
             condition = max(condition, member_condition)
         elif (
             member.external is not None and entrance is not None and outside is not None
@@ -623,7 +629,7 @@ def _inside(
     requested = _requested(member, grid)
     amplitudes = _scaled(amplitudes, requested, member, run)
     account = MemberAccount(
-        crossed=False,
+        kind=member.kind,
         given=requested,
         launched=equal_flux_energy(amplitudes, grid, run.space),
         reflected=0.0,
@@ -657,7 +663,7 @@ def _refuse_samples(
 
 
 def _as_sampled(
-    sampled: SampledLaunch, run: _Run
+    member: LaunchMember, run: _Run
 ) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], MemberAccount, float]:
     """Realise a sampled field as given: cut at the mask and the box, never rescaled.
 
@@ -665,6 +671,7 @@ def _as_sampled(
     branch amplitudes).
     """
     grid, space = run.grid, run.space
+    sampled = cast("SampledLaunch", member.sampled)
     amplitudes = sampled.samples
     if sampled.convention == "optics":
         amplitudes = fourier.spectrum_to_internal(amplitudes, kind=grid.kind)
@@ -676,7 +683,7 @@ def _as_sampled(
     given = float(np.sum(equal_flux_energy(amplitudes, grid, space)))
     amplitudes = np.where(keep[:, None, :], amplitudes, 0.0)
     account = MemberAccount(
-        crossed=False,
+        kind=member.kind,
         given=given,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=0.0,
@@ -790,7 +797,7 @@ def _from_outside(
     slanted = oblique_energy(formed, index, grid, space)
     amplitudes, reflected = _crossed(formed, run, entrance, index)
     account = MemberAccount(
-        crossed=True,
+        kind=member.kind,
         given=requested,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=reflected,
@@ -961,10 +968,10 @@ def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
 
 
 def _name(member: LaunchMember) -> str:
-    """Return a member's name in a message: its label, its origin or its fields."""
-    if member.external is not None:
+    """Return a beam's name in a message: its label, its origin or its fields."""
+    if member.kind == "external":
         return "from outside"
-    return "of laboratory fields" if member.label is None else f"on {member.label!r}"
+    return "of laboratory fields" if member.kind == "fields" else f"on {member.label!r}"
 
 
 def _largest_index(medium: CrystalMedium, grid: TimeGrid) -> float:
@@ -1067,8 +1074,8 @@ def _refuse_alignment(
 
     :class:`~solprop.pulses.SpatialPulse`'s refusals at the launch medium of the
     largest principal index, the largest wavenumber of any branch: a tilt reaching
-    the grid's band, a pulse-front delay over half the time window, and a y tilt or
-    displacement on a line.
+    the grid's transverse band, a pulse-front delay over half the time window, and a y
+    tilt or displacement on a line.
     """
     medium = SpatialMedium(material=complex(index))
     return beam_is_moved(beam, grid, space, medium, 0.0)
