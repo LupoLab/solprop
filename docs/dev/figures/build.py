@@ -632,6 +632,7 @@ MODULES = {
                 "moves",
                 "position",
                 "plate_wrap",
+                "cartesian",
             ),
         ),
         Module(
