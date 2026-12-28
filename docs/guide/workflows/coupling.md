@@ -674,7 +674,12 @@ between them automatically:
   read `fresnel_phase_bound`, in rad. The result is paraxial in angle and in delay. Light at
   an angle θ lands at $L\sin\theta$ instead of $L\tan\theta$, and arrives
   $3L\theta^4/8c$ early. At 0.1 rad over 20 mm that is 10 µm and 2.5 fs, and at 0.05 rad
-  1.3 µm and 0.16 fs.
+  1.3 µm and 0.16 fs. The output can miss the beam. The light that falls outside its edges is
+  counted in `removed`, with its share of the energy that arrives as `output_missed_share`.
+  The share comes from the source field and the kernel, not from the output's nodes, so a
+  coarse screen's own error stays in the approximation error. Above 1 % an
+  {py:class}`~solprop.exceptions.OutputWindowWarning` says where the light is centred and
+  how wide it is, so that the output can be widened to hold it.
 
 Both build their kernels in blocks; no transverse-by-transverse-by-frequency array is
 formed.
@@ -943,6 +948,7 @@ for:
 | {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
 | {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. |
 | {py:class}`~solprop.exceptions.OutputSpacingWarning` | An angular `output=` grid is too coarse for the angle of more than $10^{-4}$ of the light, the `output_folded_share`. The field at its nodes is right, but it is read at another angle there and by every later element. A Fresnel output reports the share and does not warn, since a coarse, distant screen is ordinary use: read its profile, and don't carry the field on from it. | Use an output at least as fine as the spacing in the message. |
+| {py:class}`~solprop.exceptions.OutputWindowWarning` | More than 1 % of the energy that arrives falls outside a Fresnel `output=` grid, the `output_missed_share`. The field on the grid is right, and the rest is counted as `removed`. A screen smaller than the beam on purpose warns too. | Widen the output until it holds the light, whose centre and rms radius the message gives, or turn the beam onto it with the tilt of an `Alignment`. |
 | {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
 
 A beam at 0.05 rad over 0.1 m, with each remedy:

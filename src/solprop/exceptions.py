@@ -50,6 +50,7 @@ __all__ = [
     "OutputError",
     "OutputRequestError",
     "OutputSpacingWarning",
+    "OutputWindowWarning",
     "ParameterPath",
     "PlaneNormalRequiredError",
     "PolarisationError",
@@ -639,6 +640,15 @@ class OutputSpacingWarning(SolpropWarning):
     where more than 1e-4 of the energy lies in waves that the output's spacing cannot
     hold. The field at the output's nodes is right, but those waves are read at another
     angle there, and by everything after it. The remedy is a finer output.
+    """
+
+
+class OutputWindowWarning(SolpropWarning):
+    """Part of the light a gap carries falls outside its output plane.
+
+    Issued by a :class:`solprop.coupling.elements.FreeSpace` with a Fresnel output where
+    more than 1 % of the energy that arrives lies beyond the edges of that plane. It is
+    booked as removed, and the message says where the light is (SEP 62 section 5.5).
     """
 
 

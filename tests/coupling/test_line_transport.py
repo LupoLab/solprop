@@ -50,6 +50,7 @@ from solprop.exceptions import (
     CouplingError,
     MaterialRangeWarning,
     OutputSpacingWarning,
+    OutputWindowWarning,
     SlitWidthWarning,
     WindowDelayWarning,
 )
@@ -324,9 +325,11 @@ def test_the_line_fresnel_output_is_a_factor_of_the_cartesian_one(beam: BeamFact
     flat = _uniform(line, space)
     out, out_flat = LineGrid(1.2e-3, 32), FreeGrid(1.2e-3, 32, 1.2e-3, 6)
     one = FreeSpace(distance, VACUUM, output=out, output_method="fresnel").apply(line)
-    two = FreeSpace(distance, VACUUM, output=out_flat, output_method="fresnel").apply(
-        flat
-    )
+    with pytest.warns(OutputWindowWarning, match="and y = 0 m"):
+        # A field uniform in y fills the window there and spreads beyond the output.
+        two = FreeSpace(
+            distance, VACUUM, output=out_flat, output_method="fresnel"
+        ).apply(flat)
     band = line.grid.active_mask & (line.grid.omega > 0)
     k = line.grid.omega[band] / C
     offset = np.subtract.outer(out_flat.y, space.y)
@@ -912,6 +915,141 @@ def test_an_ordinary_beam_folds_nothing_and_a_fresnel_screen_only_reports(
     assert far.elements[0].diagnostics["output_folded_share"] > 0.5
     with pytest.warns(OutputSpacingWarning):
         transport(plane, [FreeSpace(1e-3, VACUUM, output=grid_of(200e-6, 5))])
+
+
+def _screen(kind: str, half: float, n: int) -> RadialGrid | FreeGrid:
+    """Return a centred output grid of a half-width and a count of nodes."""
+    if kind == "radial":
+        return RadialGrid(half, n // 2)
+    return LineGrid(half, n) if kind == "line" else FreeGrid(half, n, 1.5 * half, n)
+
+
+def _inside(screen: RadialGrid | FreeGrid, centre: float, radius: float) -> float:
+    """Return a Gaussian beam's share within a screen, its centre off the axis in x."""
+    if isinstance(screen, RadialGrid):
+        return 1 - math.exp(-2 * screen.outer_radius**2 / radius**2)
+    share = 1.0
+    for axis, at in ((screen.x, centre), (screen.y, 0.0)):
+        if axis.size == 1:
+            continue  # a line's y
+        half = (axis[1] - axis[0]) / 2
+        ends = [axis[0] - half - at, axis[-1] + half - at]
+        low, high = (float(erf(math.sqrt(2) * end / radius)) for end in ends)
+        share *= (high - low) / 2
+    return share
+
+
+@pytest.mark.parametrize(
+    ("kind", "angle", "half"),
+    [
+        ("line", 0.0, 0.3e-3),
+        ("line", 6e-3, 0.3e-3),
+        ("cartesian", 0.0, 0.25e-3),
+        ("cartesian", 6e-3, 0.25e-3),
+        ("radial", 0.0, 0.3e-3),
+        ("line", 25e-3, 0.3e-3),  # nothing arrives on the screen
+    ],
+)
+def test_light_beyond_a_fresnel_output_is_removed_and_said_to_be(
+    kind: str, angle: float, half: float
+):
+    # 4 nm wide, so that one wavelength describes the beam.
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (785e-9, 815e-9), 1.2e-12)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=0.25e-12, energy=1e-6)
+    waist, distance = 40e-6, 0.05
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, waist, tilt=(angle, 0.0) if angle else (0.0, 0.0)),
+        grid,
+        PlaneGeometry(0.0),
+        space=_screen(kind, 160e-6, 64),
+        medium=VACUUM,
+    )
+    radius = waist * math.hypot(1, distance * 800e-9 / (math.pi * waist**2))
+    centre = distance * math.sin(angle)
+    for n in (16, 32):  # two spacings, one error of the node rule each
+        screen = _screen(kind, half, n)
+        gap = FreeSpace(distance, VACUUM, output=screen, output_method="fresnel")
+        with pytest.warns(OutputWindowWarning) as caught:
+            _, report = transport(plane, [gap])
+        assert [one.category for one in caught] == [OutputWindowWarning]
+        assert not caught[0].filename.startswith(PACKAGE_FILES)
+        item = report.elements[0]
+        missed = 1 - _inside(screen, centre, radius)
+        # The band's own spread, (4 nm / 800 nm)^2, and the steep edge's part of it.
+        assert item.diagnostics["output_missed_share"] == pytest.approx(
+            missed, abs=1e-4
+        )
+        assert item.removed == pytest.approx(missed * item.energy_in, rel=2e-4)
+        # The share takes no error from the screen's nodes. The energy that is read on
+        # them does, and it stays in the approximation error: on 8 and 16 radii, whose
+        # rule meets the edge badly, 4e-2 and 2e-2, and on the others below 1e-3.
+        node_rule = {"radial": 1.0 / n}.get(kind, 5e-3)
+        assert abs(item.approximation_error) < node_rule * item.energy_in
+        assert report.ledger_residual == pytest.approx(0, abs=1e-15 * item.energy_in)
+
+    message = str(caught[0].message)
+    named = re.search(r"rms radius of ([\d.]+) um", message)
+    # The rms radius over the plane is w / sqrt(2), and w / 2 along one axis.
+    expected = radius / (2 if kind == "line" else math.sqrt(2))
+    assert named is not None
+    assert float(named[1]) * 1e-6 == pytest.approx(expected, rel=2e-3)
+    if kind != "radial":
+        place = re.search(r"centred at x = (-?[\d.e-]+) ([a-z]*)m", message)
+        assert place is not None
+        scale = {"": 1.0, "m": 1e-3, "u": 1e-6}.get(place[2], 0.0)
+        assert float(place[1]) * scale == pytest.approx(centre, abs=1e-6)
+
+
+@pytest.mark.parametrize("cure", ["widen", "tilt"])
+def test_either_remedy_of_a_missed_output_brings_the_light_back(cure: str):
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 400e-15)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=60e-15, energy=1e-6)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, 40e-6, tilt=(25e-3, 0.0)),
+        grid,
+        PlaneGeometry(0.0),
+        space=LineGrid(160e-6, 128),
+        medium=VACUUM,
+    )
+    gap = FreeSpace(0.05, VACUUM, output=LineGrid(0.8e-3, 128), output_method="fresnel")
+    with pytest.warns(OutputWindowWarning, match=r"Widen.*tilt of an Alignment"):
+        transport(plane, [gap])
+    # The message puts the light 1.25 mm off the axis with an rms radius of 0.16 mm.
+    elements = {
+        "widen": [dataclasses.replace(gap, output=LineGrid(2.2e-3, 400))],
+        "tilt": [Alignment(tilt=(-25e-3, 0.0), model_error=1e-2), gap],
+    }[cure]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, report = transport(plane, elements)
+    assert report.elements[-1].diagnostics["output_missed_share"] < 1e-5
+    assert report.energy_out == pytest.approx(report.energy_in, rel=1e-3)
+
+
+def test_a_band_limit_and_an_absorbing_gap_close_the_fresnel_ledger(
+    beam: BeamFactory,
+):
+    glass = SpatialMedium(1.5 + 2e-6j)
+    state = beam(LineGrid(160e-6, 128), 20e-6, medium=glass, fwhm=50e-15)
+    options = {"output": LineGrid(1.5e-3, 400), "output_method": "fresnel"}
+    gap = FreeSpace(0.05, glass, band_limit=8e-3, **options)
+    report = gap.apply(state).report
+    assert report.removed > 0.05 * report.energy_in
+    assert report.specified_loss > 0.3 * report.energy_in
+    # Each part of the light is lost once. The kernel is paraxial, to theta^2 / 2, and
+    # the cut's ringing leaves the screen, a part in 1e4 of which is counted as missed.
+    assert abs(report.approximation_error) < 1e-4 * report.energy_in
+
+
+def test_a_dark_plane_misses_no_output(beam: BeamFactory):
+    state = beam(LineGrid(160e-6, 64), 40e-6)
+    dark = state.with_spectrum(0 * state.spectrum)
+    gap = FreeSpace(0.05, VACUUM, output=LineGrid(0.3e-3, 16), output_method="fresnel")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        report = gap.apply(dark).report
+    assert report.diagnostics["output_missed_share"] == 0.0
+    assert report.removed == 0.0
 
 
 @pytest.mark.parametrize("fresnel", [False, True], ids=["same grid", "fresnel"])

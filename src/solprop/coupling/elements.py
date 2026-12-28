@@ -44,9 +44,10 @@ from typing import Literal, Protocol, get_args, runtime_checkable
 import numpy as np
 from jaxtyping import Bool, Complex, Float
 from numpy.typing import ArrayLike
-from scipy.special import j0
+from scipy.special import j0, j1
 
 from solprop import fourier
+from solprop._display import engineering
 from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
 from solprop.coupling.flux import (
@@ -71,6 +72,7 @@ from solprop.exceptions import (
     ObliqueInterfaceWarning,
     OutputError,
     OutputSpacingWarning,
+    OutputWindowWarning,
     SlitWidthWarning,
     WindowDelayWarning,
 )
@@ -123,6 +125,8 @@ _DELAY_WRAP = 1e-6
 """Energy share moved out of the time window above which a gap warns."""
 _OUTPUT_FOLDED = 1e-4
 """Energy share too steep for an angular output's spacing above which a gap warns."""
+_OUTPUT_MISSED = 0.01
+"""Energy share that falls outside a Fresnel output above which a gap warns."""
 _OBLIQUE_DEPARTURE = 0.01
 """Error of the normal-incidence coefficient, over the input, above which it warns."""
 _SLIT_WIDTH = 0.05
@@ -411,12 +415,13 @@ class ElementReport:
         Loss the element declares: material absorption, reflection, a mask's
         local loss :math:`L_0` or a transfer function's attenuation, J.
     removed : float
-        Energy intentionally removed: an explicit angular band limit, or the
-        bins a transfer function sets to exactly zero, J.
+        Energy that leaves the represented plane otherwise: an explicit angular band
+        limit, the light that falls outside a Fresnel output plane, or the bins a
+        transfer function sets to exactly zero, J.
     approximation_error : float
         Signed remainder of the ledger, J: the thin-screen axial-flux defect,
-        obliquity at an interface, output-window truncation and resampling, or
-        rounding for an exact element. Never absorption.
+        obliquity at an interface, truncation by an angular output's window,
+        resampling, or rounding for an exact element. Never absorption.
     numerical_error : float
         Estimated numerical energy error of the representation, J.
     spectrum_in, spectrum_out : numpy.ndarray
@@ -2618,6 +2623,14 @@ class FreeSpace:
     wave. A Fresnel output only reports the share: a coarse, distant screen, read for
     its profile alone, is ordinary use.
 
+    **Light beside a Fresnel output.** A Fresnel output reaches any window and so can
+    miss the beam. The light that falls outside its edges, half a spacing beyond its
+    outermost nodes, is reported as removed, and its share of the energy that arrives
+    as ``output_missed_share``. It is found from the source samples and the kernel,
+    integrated in closed form over the output's window, so that the output's own
+    sampling error does not enter: that stays in the approximation error. Above 1 % an
+    :class:`~solprop.exceptions.OutputWindowWarning` says where the light is.
+
     **Delay.** Light at an angle arrives later than the one delay removed from the
     field, and its arrival is read modulo the time window. The report's
     ``delay_wrap_share`` is the share of the energy this gap moves out of the window:
@@ -2779,6 +2792,8 @@ class FreeSpace:
         OutputSpacingWarning
             If more than 1e-4 of the energy is too steep for the spacing of an angular
             output.
+        OutputWindowWarning
+            If more than 1 % of the energy that arrives falls outside a Fresnel output.
         """
         self._validate(state)
         delay = self._delay(state)
@@ -2924,6 +2939,42 @@ class FreeSpace:
             f"light, here {needed}"
         )
         warnings.warn(OutputSpacingWarning(msg), skip_file_prefixes=PACKAGE_FILES)
+
+    def _warn_missed(
+        self,
+        element: str,
+        share: float,
+        state: SpatialState,
+        samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    ) -> None:
+        """Warn that light falls outside the Fresnel output, and say where it is.
+
+        - ``share``: the share of the energy that arrives.
+        - ``state``, ``samples``: the source plane, and its field at the nodes.
+        """
+        space, output = state.space, self.output
+        assert output is not None
+        place, radius = _landing(state, samples, self.distance)
+        at = "on the axis"
+        remedy = "Widen the output grid until it holds the light"
+        reach = engineering(float(np.max(_nodes(output)[0])), "m", 3)
+        if not isinstance(space, RadialGrid):
+            axes = ("x",) if isinstance(space, LineGrid) else ("x", "y")
+            at = "at " + " and ".join(
+                f"{axis} = {engineering(round(value / radius, 3) * radius, 'm')}"
+                for axis, value in zip(axes, place, strict=False)
+            )
+            remedy += ", or turn the beam onto it with the tilt of an Alignment"
+            if len(axes) == 2:
+                reach_y = engineering(float(np.max(np.abs(_nodes(output)[1]))), "m", 3)
+                reach = f"{reach} in x and {reach_y} in y"
+        msg = (
+            f"{element}: {share:.3g} of the energy that arrives falls outside the "
+            f"output plane and is counted as removed. The light is centred {at} with "
+            f"an rms radius of {engineering(radius, 'm')}, and the plane reaches "
+            f"{reach} from its centre. {remedy}"
+        )
+        warnings.warn(OutputWindowWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 
     def _check_edge(self, edge: float) -> None:
         """Refuse a same-grid result that fills the window's outer band."""
@@ -3091,6 +3142,7 @@ class FreeSpace:
         grid = state.grid
         band = _band(grid)
         index = _index(state.medium, grid)
+        flux = _flux(state)
         samples = _to_field(kept.space, kept.spectrum)
         real_index = np.real(index)
         occupied = _occupied(_node_content(kept.space, grid, real_index, samples))
@@ -3119,29 +3171,34 @@ class FreeSpace:
         field_out = np.zeros(
             (output.n_columns, kept.n_pol, grid.n_omega), dtype=np.complex128
         )
+        missed = np.zeros(grid.n_omega)
         for bin_index in np.flatnonzero(band):
             k = complex(index[bin_index]) * grid.omega[bin_index] / C
+            missed[bin_index] = _missed_share(
+                kept.space, output, samples[:, :, bin_index], k.real / self.distance
+            )
             field_out[:, :, bin_index] = _fresnel_bin(
                 kept.space, output, samples[:, :, bin_index], k, self.distance
             ) * np.exp(1j * (grid.omega[bin_index] * delay + self.frame_phase))
         result = kept.with_spectrum(_to_spectrum(output, field_out), space=output)
         measured_out = _measure(result, _flux(result))
-        absorbed = float(
-            np.sum(
-                measured_in.spectrum
-                * (1 - np.exp(-2 * np.imag(index) * grid.omega / C * self.distance))
-            )
-        )
         element = f"FreeSpace(L={self.distance:g} m, Fresnel output)"
         loss = np.exp(-np.imag(index) * grid.omega / C * self.distance)
+        # What the band limit has removed is neither absorbed nor arrives.
+        given = measured_in.spectrum if kept is state else _measure(kept, flux).spectrum
+        arriving = given * loss**2
+        outside = float(np.sum(arriving * missed))
+        share = outside / float(np.sum(arriving)) if outside > 0 else 0.0
+        if share > _OUTPUT_MISSED:
+            self._warn_missed(element, share, kept, samples)
         attenuated = kept.with_spectrum(kept.spectrum * loss)
-        late = self._outside(attenuated, _flux(kept), delay, paraxial=True)
+        late = self._outside(attenuated, flux, delay, paraxial=True)
         report = _report(
             element,
             measured_in,
             measured_out,
-            specified_loss=absorbed,
-            removed=removed,
+            specified_loss=float(np.sum(given * (1 - loss**2))),
+            removed=removed + outside,
             extras=_Extras(
                 diagnostics={
                     "fresnel_phase_bound": bound,
@@ -3149,6 +3206,7 @@ class FreeSpace:
                     "kernel_alias_share": aliased,
                     "output_edge_share": _edge_share(result),
                     "output_folded_share": _folded(kept, output)[0],
+                    "output_missed_share": share,
                     "delay_removed": delay,
                     "phase_removed": self.frame_phase,
                     "delay_wrap_share": late,
@@ -3441,3 +3499,120 @@ def _fresnel_bin(
     values = np.einsum("ry,yxp,qx->rqp", kernel_y, plane, kernel_x, optimize=True)
     scale = common / (2 * math.pi) * area
     return scale * values.reshape(output.n_columns, -1)
+
+
+def _missed_share(
+    source: RadialGrid | FreeGrid,
+    output: RadialGrid | FreeGrid,
+    samples: Complex[np.ndarray, "n_source n_pol"],
+    rate: float,
+) -> float:
+    r"""Return the share of one frequency's Fresnel field outside an output's window.
+
+    The Fresnel integral is the Fourier (Hankel) transform of the source samples times
+    :math:`e^{ikr^2/2L}`, read at :math:`\kappa=k\rho/L`. The integral of its squared
+    modulus over the window is therefore a quadratic form in the source samples, exact
+    for any count of output nodes: with :math:`\sin(h(x_n-x_m))/\pi(x_n-x_m)` between
+    two nodes along an axis, ``h`` the window's half-width in :math:`\kappa`, and with
+    Lommel's integral of :math:`J_0(b_m\rho)J_0(b_n\rho)\rho` in a circle.
+
+    - ``samples``: the stored field at the source's nodes.
+    - ``rate``: :math:`k/L` in m^-2; zero where the medium has no real index.
+    - Returns: the share in [0, 1]; zero for a dark frequency.
+    """
+    total = float(np.sum(np.abs(samples) ** 2))
+    if total == 0 or rate <= 0:
+        return 0.0
+    if isinstance(source, RadialGrid):
+        assert isinstance(output, RadialGrid)
+        weights, edge = source.radial_weights, output.outer_radius
+        chirped = samples * np.exp(-0.5j * rate * source.r**2)[:, None]
+        size = rate * np.asarray(source.r)
+        zero, one = j0(size * edge), j1(size * edge)
+        above = np.outer(size * one, zero)
+        apart = np.subtract.outer(size**2, size**2)
+        np.fill_diagonal(apart, 1.0)
+        within = edge * (above - above.T) / apart
+        np.fill_diagonal(within, edge**2 / 2 * (zero**2 + one**2))
+        part = weights[:, None] * chirped
+        held = float(np.real(np.sum(np.conj(part) * (within @ part))))
+        held *= rate**2 / (2 * math.pi)
+        total = float(np.sum(weights[:, None] * np.abs(samples) ** 2))
+    else:
+        assert isinstance(output, FreeGrid)
+        x, y = _nodes(source)
+        chirped = samples * np.exp(-0.5j * rate * (x**2 + y**2))[:, None]
+        chirped = chirped.reshape(source.n_y, source.n_x, -1)
+        part = _band_part(chirped, 1, source.x, output.x, rate)
+        if not isinstance(source, LineGrid):
+            part = _band_part(part, 0, source.y, output.y, rate)
+        held = float(np.real(np.sum(np.conj(chirped) * part)))
+    return min(max(1 - held / total, 0.0), 1.0)
+
+
+def _band_part(
+    values: Complex[np.ndarray, "n_y n_x n_pol"],
+    along: int,
+    nodes: Float[np.ndarray, " n_source"],
+    window: Float[np.ndarray, " n_target"],
+    rate: float,
+) -> Complex[np.ndarray, "n_y n_x n_pol"]:
+    """Return the part of chirped samples whose Fresnel field lies in a window.
+
+    The convolution with the window's sinc along one axis, on twice its length so that
+    it does not wrap.
+
+    - ``along``: the axis of `values` that `nodes` counts.
+    - ``window``: the output's nodes in m; its edges are half a spacing beyond them.
+    - ``rate``: ``k / L`` in m^-2.
+    """
+    count, shape = nodes.size, [1, 1, 1]
+    spacing, cell = float(nodes[1] - nodes[0]), float(window[1] - window[0])
+    # A window wider than the period of the samples' spectrum holds it once.
+    held = min(rate * window.size * cell * spacing / (2 * math.pi), 1.0)
+    taps = np.fft.fft(held * np.sinc(held * np.fft.fftfreq(2 * count, 0.5 / count)))
+    shape[along] = count
+    centre = rate * (window[0] + window[-1]) / 2
+    turn = np.exp(1j * centre * nodes).reshape(shape)
+    spectrum = np.fft.fft(values * turn, 2 * count, axis=along)
+    shape[along] = 2 * count
+    longer = np.fft.ifft(spectrum * taps.reshape(shape), axis=along)
+    return np.take(longer, np.arange(count), axis=along) / turn
+
+
+def _landing(
+    state: SpatialState,
+    samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    distance: float,
+) -> tuple[tuple[float, float], float]:
+    """Return where a plane's light lands after a Fresnel gap, and its rms radius.
+
+    A column of the chirped samples' spectrum is the light that lands at one place, so
+    neither depends on the output plane.
+
+    - ``samples``: the stored field at the nodes.
+    - Returns: the centroid's x and y, and the root-mean-square distance from it, m.
+    """
+    space, grid = state.space, state.grid
+    band = _band(grid)
+    index = np.real(_index(state.medium, grid))
+    x, y = _nodes(space)
+    wavenumber = index * grid.omega / C * band
+    chirp = np.exp(np.outer(x**2 + y**2, -0.5j * wavenumber / distance))
+    spectrum = _to_spectrum(space, samples * chirp[:, None, :])
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) * index
+    content = space.spectral_weights[:, None] * weights
+    content = content * np.sum(np.abs(spectrum) ** 2, axis=1)
+    reach = np.zeros(grid.n_omega)
+    np.divide(distance, wavenumber, out=reach, where=wavenumber > 0)
+    total = float(np.sum(content))
+    second = np.sum(content * reach**2, axis=1) @ transverse_squares(space) / total
+    if isinstance(space, RadialGrid):
+        return (0.0, 0.0), math.sqrt(second)
+    # The stored spectrum is the conjugate, whose wave numbers have the other sign.
+    first = -np.sum(content * reach, axis=1) / total
+    place = (
+        float(first @ np.tile(space.k_x, space.n_y)),
+        float(first @ np.repeat(space.k_y, space.n_x)),
+    )
+    return place, math.sqrt(max(second - place[0] ** 2 - place[1] ** 2, 0.0))

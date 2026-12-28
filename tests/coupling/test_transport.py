@@ -25,7 +25,7 @@ from solprop.coupling.elements import (
     ThinLens,
 )
 from solprop.coupling.flux import column_flux
-from solprop.exceptions import CouplingError, WindowDelayWarning
+from solprop.exceptions import CouplingError, OutputWindowWarning, WindowDelayWarning
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, RadialGrid
 from solprop.optics import Chain, TaylorPhase
 from solprop.pulses import GaussianPulse, SpatialPulse
@@ -139,8 +139,9 @@ def test_direct_fresnel_matches_the_angular_spectrum_and_quadrature(
     distance = radius**2 * k / (2 * math.pi)
     observed = RadialGrid(0.25e-3, 64)
     # The 5 um edge leaves 2e-6 of the field near the source grid's Nyquist rate,
-    # where the kernel's chirp would alias it; the comparison below is coarser.
-    with pytest.warns(WindowDelayWarning):  # no delay is removed, to keep k L
+    # where the kernel's chirp would alias it; the comparison below is coarser. No delay
+    # is removed, to keep k L, and 3 % of the light falls beyond the output.
+    with pytest.warns(WindowDelayWarning), pytest.warns(OutputWindowWarning):
         result = FreeSpace(
             distance,
             air,
@@ -225,7 +226,8 @@ def test_aperture_far_field_is_the_airy_pattern(
     source = RadialGrid(0.5e-3, 512)
     flat = beam(source, 0.3e-3, order=10)
     output = RadialGrid(8e-3, 256)
-    with pytest.warns(WindowDelayWarning):  # no delay is removed, to keep k L
+    # No delay is removed, to keep k L; the outer rings fall beyond the screen.
+    with pytest.warns(WindowDelayWarning), pytest.warns(OutputWindowWarning):
         result = apply_sequence(
             flat,
             [

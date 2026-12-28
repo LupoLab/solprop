@@ -3176,7 +3176,8 @@ run of this code; what is inferred is said to be.*
     `src/solprop/coupling/interface.py` (new).
   - Light that leaves the time window: `src/solprop/coupling/moves.py` (new) and
     `WindowDelayWarning`. Also new:
-    `SlitWidthWarning`, `OutputSpacingWarning` and `ObliqueInterfaceWarning`.
+    `SlitWidthWarning`, `OutputSpacingWarning`, `OutputWindowWarning` and
+    `ObliqueInterfaceWarning`.
   - Tests: `tests/coupling/test_flux.py`, `test_line_transport.py`, `test_moves.py` and
     `test_interface.py`, and `tests/processing/test_crystal_exit.py` (new);
     `tests/coupling/test_elements.py`, `test_transport.py` and `test_couple.py`, and
@@ -3254,8 +3255,15 @@ run of this code; what is inferred is said to be.*
     `OutputSpacingWarning` above $10^{-4}$ for the angular one. On a grid too coarse for its angle
     light was read at another angle without a word: a beam at −0.1 rad, put on a line with nodes
     6 µm apart, read +0.033 rad.
+  - `output_missed_share` in the report of a `FreeSpace` with a Fresnel output, that light
+    counted as `removed`, and `OutputWindowWarning` above 1 %. A screen that missed the beam
+    returned an almost empty plane and showed the loss as a negative approximation error. The
+    share is the integral of the Fresnel field over the output's window, in closed form in the
+    source samples, so the output's own sampling error stays apart from it. It agrees with a
+    Gaussian beam's closed form to $10^{-4}$ in the tests, the spread of the band.
   - `energy_unit`, J or J/m, in the reports of `couple`, `transport`, `regrid` and the exit,
-    and a message of `couple` that names both origins, their sideways offset and the remedy when a plane does not lie where the port is.
+    and a message of `couple` that names both origins, their sideways offset and the remedy
+    when a plane does not lie where the port is.
   - `ScreenCertificate.cone_cosine` is removed, since the certificate of §4.2 has no cone.
 - **Decisions:** ADR-083 records the measure of a plane's energy.
   - *Q5 is settled: a keyword.* `PlanarInterface(model=)` takes `"normal"`, `"fresnel"` or
