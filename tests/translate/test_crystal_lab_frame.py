@@ -542,6 +542,16 @@ def test_light_leaving_the_edge_band_does_not_hide_light_that_wraps(right):
     assert _share(refused) == pytest.approx(right, rel=2e-3)  # the digits printed
 
 
+def test_light_moved_into_the_edge_band_is_refused():
+    # A lobe of waist 40 um at 1.11 mm: 90 um from the edge, past which 3e-6 of it
+    # lies, and 30 um inside the band from 1.08 mm, with 0.5 erfc(-1.5 / sqrt(2)) of it.
+    with pytest.raises(TranslationError, match="less its outer band") as refused:
+        _launched(_lobes((0.0, 1.0, 0.0), held=1.11e-3))
+    expected = 0.5 * math.erfc(-1.5 / math.sqrt(2))
+    # The band's edge falls between nodes 19 um apart, half the lobe's width.
+    assert _share(refused) == pytest.approx(expected, abs=0.05)
+
+
 SHORT = FieldGrid.from_limits(1e-3, 800e-9, (650e-9, 1.0e-6), 0.9e-12)
 """A 0.9 ps window (collar beyond +-0.45 ps) with a period of 1.16 ps or more."""
 
@@ -559,6 +569,14 @@ def test_a_pulse_delayed_across_the_window_is_refused():
         _launched(first, pair, grid=SHORT)
     assert _share(refused) == pytest.approx(0.5, abs=1e-3)  # the digits printed
     _launched(first, dataclasses.replace(pair, reference=PlaneReference()), grid=SHORT)
+
+
+def test_light_moved_into_the_collar_is_refused():
+    # A 30 fs pulse 0.50 ps late: beyond the inner window, 80 fs from the period's end.
+    late = _lobes((0.0, 1.0, 0.0), grid=SHORT, reference=PlaneReference(delay=0.5e-12))
+    with pytest.raises(TranslationError, match="less its collar") as refused:
+        _launched(_signal(grid=SHORT), late, grid=SHORT)
+    assert _share(refused) == pytest.approx(1.0, abs=1e-3)  # the pulse's own tail
 
 
 def test_light_leaving_the_collar_does_not_hide_light_that_wraps():

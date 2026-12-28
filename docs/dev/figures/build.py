@@ -756,6 +756,7 @@ MODULES = {
                 "crystal_launch",
                 "crystal_face",
                 "crystal_external",
+                "crystal_plane",
                 "crystal_envelope",
                 "stage",
                 "linop",

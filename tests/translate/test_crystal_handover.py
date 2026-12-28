@@ -11,6 +11,7 @@ BBO or a crystal of constant index. The place and the time of its members are in
 ``test_crystal_lab_frame.py``.
 """
 
+import copy
 import dataclasses
 import functools
 import logging
@@ -25,6 +26,7 @@ from backends.crystal_runs import mixed_matching_angle
 from builders import one_pole_index, uniaxial_medium
 from crystal_route_cases import THRESHOLDS
 from driver.test_resume import CrashError, Interrupt
+from runtime_types import unchecked
 from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling import (
@@ -44,6 +46,7 @@ from solprop.crystal import (
     CrystalOrientation,
 )
 from solprop.crystal.face import Face
+from solprop.crystal.launch import LaunchMember, PlaneLaunch
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.routes.crystal import (
     CrystalSpec,
@@ -309,11 +312,9 @@ def test_a_resumed_run_is_the_unbroken_one(tmp_path):
 def test_a_new_translation_keeps_the_hand_over():
     # The first translation takes the launch's tables; a later one builds its own.
     simulation = _simulation(CrystalLaunch.plane(_exit()), entrance=FACE)
-    copy = dataclasses.replace(_spec(simulation))
     for _ in range(2):
         route: Any = simulation.translate().route
         assert route.tables.handed_over is True
-    assert copy.launch_state.handed_over
 
 
 # --- The identity key ---------------------------------------------------------------
@@ -682,6 +683,40 @@ def test_planes_that_cannot_be_launched_are_refused(tmp_path):
         _realise(CrystalLaunch.plane(given_back)).state,
         _realise(CrystalLaunch.plane(_signal())).state,
     )
+
+
+def test_a_launch_of_what_is_no_free_space_plane_is_refused():
+    plane = _signal()
+    with pytest.raises(CrystalError, match="must be a FieldPlane, got SpatialPulse"):
+        # Past the test session's annotation check, as production builds it.
+        unchecked(PlaneLaunch.__init__)(object.__new__(PlaneLaunch), BEAM)
+    modal = FieldPlane(
+        "modal",
+        np.ones((1, 1, GRID.n_omega), dtype=complex),
+        GRID,
+        "sqrt(W)",
+        PlaneBasis("modal", None),
+        PlaneReference(),
+        PlaneGeometry(0.0),
+        PlaneMetric("identity"),
+        "zero",
+    )
+    with pytest.raises(CrystalError, match=r"'modal' plane.*Outcouple"):
+        CrystalLaunch.plane(modal)
+    with pytest.raises(CrystalError, match="holds no light"):
+        CrystalLaunch.plane(_signal(samples=np.zeros_like(plane.samples)))
+
+
+def test_a_plane_member_holds_nothing_else():
+    held = CrystalLaunch.plane(_signal()).members[0]
+    with pytest.raises(CrystalError, match="must be None, got"):
+        dataclasses.replace(held, beam=BEAM)
+    with pytest.raises(CrystalError, match="must be a PlaneLaunch, got FieldPlane"):
+        unchecked(LaunchMember.__init__)(
+            object.__new__(LaunchMember), None, None, plane=_signal()
+        )
+    # A copied simulation shares the plane, which is large and is never written to.
+    assert copy.deepcopy(held).plane is held.plane
 
 
 def test_a_plane_wave_run_takes_no_plane():

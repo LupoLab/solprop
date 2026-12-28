@@ -395,8 +395,8 @@ class PlaneLaunch:
     Raises
     ------
     CrystalError
-        If `plane` is not a line or Cartesian :class:`~solprop.coupling.FieldPlane`,
-        has no medium, or holds no light.
+        If `plane` is not a :class:`~solprop.coupling.plane.FieldPlane` on a line or a
+        Cartesian grid, has no medium, or holds no light.
 
     Examples
     --------
@@ -1065,13 +1065,13 @@ class CrystalLaunch(Displayed):
         free space, anything :func:`~solprop.coupling.transport` returns -- and lies in
         the medium outside the run's entrance face, on the run's transverse grid and
         time samples. It is never rescaled: set its energy on the plane, with an
-        :class:`~solprop.coupling.Attenuator`.
+        :class:`~solprop.coupling.elements.Attenuator`.
 
         The run's laboratory frame is the plane's own axes, against which the crystal's
-        orientation is stated: a :class:`~solprop.coupling.Mirror` before the crystal
-        turns them. The first plane of a launch sets the run's axis, its path origin
-        along its normal, and the run's time origin, its reference. A later plane is
-        launched at its true position and time relative to the first's: moved by its
+        orientation is stated: a :class:`~solprop.coupling.elements.Mirror` before the
+        crystal turns them. The first plane of a launch sets the run's axis, its path
+        origin along its normal, and the run's time origin, its reference. A later plane
+        is launched at its true position and time relative to the first's: moved by its
         held shift and the offset of its path origin, and delayed by the difference of
         the references. Every other member lies where it is requested relative to that
         axis and to the first plane's ``t = 0`` (SEP 62 section 4.8).

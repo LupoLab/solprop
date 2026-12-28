@@ -1045,6 +1045,7 @@ step control. The test suite runs every one of them as a short integrated case
 | an arbitrary Cartesian beam into a guide | a Cartesian plane, aligned with `Alignment` (displacement and tilt) or sampled directly; a radial plane refuses anything that would break its symmetry |
 | a capillary's output at a distant plane | `Outcouple` onto a spatial grid in the exit medium, then `FreeSpace(L, medium, output=..., output_method="fresnel")` to any observation plane, the far field included |
 | a crystal's output behind a lens or at a distant plane | `crystal_exit(run, Face(medium, ...))`, then `transport` ([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)) |
+| any field plane into a crystal, alone or beside other beams | `Simulation.from_crystal` with `CrystalLaunch.plane(plane)` and `entrance=Face(plane.medium, ...)`, on the plane's own grids ([launching from an earlier stage](../free-space/crystals.md#launching-from-an-earlier-stage)) |
 | a crystal's output into a free-space run on the same grids | the exit plane, `transport(plane, [], geometry=port.geometry)` to state it in the receiving run's coordinates, then `couple` with `same_basis`; the receiving run needs two polarisation components |
 | SPM, a compressor and another capillary | the first capillary's exit, `Outcouple`, `SpectralTransfer` of an optics element or `Chain`, lenses, apertures and free space, then `couple` into the second capillary |
 
