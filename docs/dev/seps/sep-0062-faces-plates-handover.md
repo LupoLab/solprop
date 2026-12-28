@@ -3441,8 +3441,15 @@ run of this code; what is inferred is said to be.*
     quadrature doubles until it settles, and the thresholds are SEP 8's.
   - *The kink at an optic axis counts only a slow branch that bends up or a fast one that bends
     down* (§4.7). Three of §4.7's figures change: c-cut calcite $7.1\times10^{-6}$ to 0, and a
-    biaxial crystal at $10^{-2}$ rad from its axis $4.5\times10^{-5}$ to $3.3\times10^{-5}$. The
-    others agree.
+    biaxial crystal $4.0\times10^{-4}$ to $3.9\times10^{-4}$ at $10^{-3}$ rad from its axis and
+    $4.5\times10^{-5}$ to $3.3\times10^{-5}$ at $10^{-2}$ rad. The others agree.
+  - *The report's keys are `delay_wrap_share`, `shift_wrap_share_x` and `shift_wrap_share_y`*
+    where §4.7 has `late_share` and `far_share`: the shares in space are given along each axis,
+    since a corner would count twice in a sum.
+  - *The plate's label differs from §5.5's example.* It names the material, a crystal's axes, the
+    tilt's axis, the face and the reference, and `displacement=recentre` where the beam is moved.
+    `"origin"` and `"window"` are one light and have one label.
+  - *`reference` has a default, `"slow"`* (§5.5).
   - *A stated delay removes no phase* (§4.7), since it names no mode.
   - *Colours without a real index are dropped* up to $10^{-12}$ of the strongest wave and refused
     above it (§4.7). A real glass has none at the ends of a broad grid.
@@ -3484,7 +3491,8 @@ run of this code; what is inferred is said to be.*
   |---|---|---|
   | V8 | The plate against `FreeSpace(d)` and its excess phase, of the peak: $3.2\times10^{-12}$ (Cartesian), $2.7\times10^{-12}$ (line), $3.8\times10^{-12}$ (radial). An absorbing glass against $e^{-2d\,\mathrm{Im}K_z}$: $2\times10^{-16}$ | L `test_a_plate_is_free_space_and_its_excess`; C `test_the_isotropic_plate_is_its_closed_form`, `test_glass_that_absorbs_loses_the_beer_lambert_share` |
   | V9 | Displacement against $d\sin(\alpha-\beta)/\cos\beta$: $2\times10^{-16}$ relative; the centroid against the ray: $3.4\times10^{-6}$, the lateral colour; walk-off $3\times10^{-16}$; round trip 3.0226026 $d/c$ | L `test_the_beam_leaves_where_the_ray_does`, `test_birefringent_delays_and_walk_off`; C `test_group_delays_and_walk_off`, `test_the_round_trip_uses_both_roots` |
-  | V10 | The absolute field behind 100 µm of a crystal cut at 45° against a crystal run without a tensor: $3.1\times10^{-13}$, with reflectionless and with Fresnel faces, for either reference mode; no constant phase remains ($5\times10^{-14}$ rad). The prototype's $4.18\times10^{-9}$ came after a fit | S `test_the_plate_is_a_crystal_run_without_chi2` |
+  | V10 | The absolute field behind 100 µm of a crystal cut at 45° against a crystal run without a tensor: $3.1\times10^{-13}$, with reflectionless and with Fresnel faces, for either reference mode; no constant phase remains ($5\times10^{-14}$ rad). The prototype's $4.18\times10^{-9}$ came after a fit. The input is the run's own plane at 0. A plane from `from_pulse` differs from that by $2.17\times10^{-5}$ already: the run launches the periodic sum of the Gaussian and `from_pulse` the Gaussian alone, in a window of only 3.2 waists (the run's plane has the periodic sum's spectrum to $4\times10^{-9}$, all of it the columns that the launch's box zeroes) | S `test_the_plate_is_a_crystal_run_without_chi2` |
+  | V20, plate | Each refused or warned of, with its cause named: light that meets the other face; a shift that wraps in space; a second colour, and crossed beams over two plates, that leave the time window; `Recentre` with nothing to do on a radial plane, and its move refused where it wraps | L `test_light_that_meets_the_other_face_is_refused`, `test_light_that_wraps_in_space_is_refused_or_warned`, `test_a_second_colour_delayed_by_a_window_warns`, `test_crossed_beams_that_wrap_over_two_plates_warn`; E `test_recentre_on_a_radial_plane_is_the_identity`, `test_a_move_that_wraps_is_refused` |
   | V22 | Reported error: calcite, 3 mm, at 0 and 45° $2.477\times10^{-5}$ and $1.752\times10^{-5}$; MgF₂ $1.66\times10^{-6}$; quartz $1.32\times10^{-6}$; cut obliquely, 0.2 mm, quartz $1.154\times10^{-3}$ and calcite $2.126\times10^{-2}$, which both warn. The Cartesian error agrees within 10 % and $2\times10^{-7}$. All stop at 16 azimuths. A ring's energy and its Fresnel mean: $10^{-12}$ | R `test_the_error_is_the_cartesian_one`, `test_a_ring_keeps_its_energy`, `test_a_fresnel_ring_transmits_the_mean` |
   | V23 | Jones matrices $1.8\times10^{-12}$; tilted retardance $1.9\times10^{-12}$; Fresnel moduli $1\times10^{-15}$; 0.968593 against 0.965316 from the isotropic substitution | C `test_waveplates`, `test_tilted_waveplates`, `test_an_extraordinary_wave_does_not_take_the_isotropic_substitution`; L `test_a_waveplate_at_the_central_column` |
   | V24 | MgF₂, $\pm20.09$ fs, the central wave: delay within $2.1\times10^{-10}$ fs, phase slope within $3.3\times10^{-10}$ relative, the held replica's arrival constant to $1.4\times10^{-12}$ relative. On rings the whole beam's phase is within $7.4\times10^{-8}$ rad, the reported error being up to $1.2\times10^{-4}$ | S `test_the_translating_wedge_interferometer`, `test_a_polariser_behind_the_interferometer_shows_its_fringes`; C `test_a_translating_wedge_interferometer` |
@@ -3504,7 +3512,9 @@ run of this code; what is inferred is said to be.*
     plate, and with `"window"` 0.822166, the prototype's value to the digits it gave
     (S `test_couple_s_remedies_clear_its_refusal`).
   - Errors put into the joint tests on purpose, 14 in all (a plate dropped, a sign turned, a
-    plate $10^{-9}$ thicker, a wrong face, no `Recentre()`): each made its test fail.
+    plate $10^{-9}$ thicker, a wrong face, no `Recentre()`): each made its test fail. A plate
+    that advanced the plane by $d$ and not $d\cos\alpha$ passed them all; a test of a tilted plate
+    in a gap was added, which it fails.
   - Local tests, the whole suite on macOS arm64 at 2028f6435: 28546 passed, 63 skipped, 5
     expected failures and 2 failures. One is
     `test_the_node_rows_follow_the_settings_node_budget[10-native]`, as in Phase 1. The other is
@@ -3527,8 +3537,6 @@ run of this code; what is inferred is said to be.*
   - `transport` judges the light it is given: a tilt made on purpose and then a long gap draws
     `OffAxisWarning` at the next lens.
   - A plate counts late light, and a gap does; a `SpectralTransfer` still does not.
-  - A `FreeSpace` in a glass whose index formula has no real value at the grid's far end still
-    draws a NumPy warning, with a right result. It is being mended apart from this phase.
   - `Mirror` refused a lossless matrix as active in 1 of 180 cases on radial planes, by rounding.
     This is older than the phase and is not mended here.
 - **Open questions:** Q15, Q20 and Q21 are closed, as above. No new question is raised.
@@ -3547,14 +3555,20 @@ run of this code; what is inferred is said to be.*
   converged radial quadrature, the refusals of light that a plate cannot carry and the messages
   that name a remedy.
 
-  Time and memory of a plate, on eight threads:
+  Time of a plate, on eight threads:
 
-  | Plane | Frequencies | Time | Peak memory |
-  |---|---|---|---|
-  | 256 × 256 | 185 | 13.8 s | 5.45 GB |
-  | 256 × 256 | 742 | 60.9 s | 11.05 GB |
-  | line, 2304 | 742 | 1.95 s | 1.33 GB |
-  | radial, 256 rings | 209 | 0.88 s | 0.51 GB |
+  | Plane | Frequencies | Time |
+  |---|---|---|
+  | 256 × 256 | 185 | 13.8 s |
+  | 256 × 256 | 742 | 60.9 s |
+  | line, 2304 | 742 | 1.95 s |
+  | radial, 256 rings | 209 | 0.88 s |
+
+  A plate allocates 4.8 times its plane's samples beside them at the peak, measured on 128 × 128
+  nodes with 1728 frequencies and on 256 × 256 with 192 and 768. A line of 2304 nodes takes 5.2
+  times. For 256 × 256 nodes, 742 frequencies and two components this scales to 9.0 GB, the 1.6 GB
+  of the plane included. The figure was 6.3 times before the records of the wrap count were
+  released early, and 11.05 GB for the whole process.
 
   A plane wave at one frequency costs 0.40 to 0.55 µs in a glass or a uniaxial crystal and
   9.5 µs in a biaxial one.

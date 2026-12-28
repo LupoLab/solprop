@@ -976,7 +976,7 @@ for:
 | warning | what has happened | what to do |
 |---|---|---|
 | {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
-| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap or a plate has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. Behind a birefringent plate the two polarisations may lie further apart than the window is long: only a longer one holds both. |
+| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap or a plate has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it, or for a plate `reference=` the arrival in seconds. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. Behind a birefringent plate the two polarisations may lie further apart than the window is long: only a longer one holds both. |
 | {py:class}`~solprop.exceptions.WindowShiftWarning` | A plate has moved more than $10^{-4}$ of the energy sideways past the window's edge, and it has come back in at the other side. | Use a wider window. If the whole beam is displaced, `displacement="origin"` keeps the shift out of the window. A beam cut by a hard edge can warn with nothing amiss: its ringing alone reads up to $2\times10^{-4}$ on 128 nodes, and less on a finer grid. |
 | {py:class}`~solprop.exceptions.RadialPlateWarning` | A plate on a radial plane does not keep the field axisymmetric, and the radial plane has dropped the rest: the rms error of the field is above the plate's `warning_level`, $10^{-3}$. | Use a Cartesian plane, or raise `warning_level` if the error in the message will do. |
 | {py:class}`~solprop.exceptions.OffAxisWarning` | A lens, an aperture or a mask on the path axis has met a beam that lies [off it](#elements-act-about-the-path-axis), and has steered or clipped it. The result is right for that arrangement. | `Recentre()` before the element, `centre=` on the beam, or `warn_offset=False` if it is meant. |
@@ -1069,13 +1069,17 @@ A lens on the axis that meets a beam a distance $\mathbf a$ off it steers the be
 $-\mathbf a/f$. This is right, and seldom meant, so `transport` issues an
 {py:class}`~solprop.exceptions.OffAxisWarning` where a lens, an aperture or a mask without a
 stated centre meets a beam whose energy centroid is more than a tenth of its rms radius from
-the axis. It counts only the axes the element acts on: x for `axis="x"`, a slit or a
-half-plane in x. The warning names the element that displaced the beam, if one reported it.
-Otherwise it compares the offset with the one the plane arrived with, and says that it came
-with the plane, that the elements before made it, or, where both did, how much the plane
-brought. Each element warns once in a call, and an `Alignment`'s own displacement, a
-deliberate move, draws no warning. The next call does not know what an earlier one did: to
-it, that offset came with the plane.
+the axis. That radius is $\sqrt{\langle x^2\rangle+\langle y^2\rangle}$ about the centroid
+on a Cartesian plane and $\sqrt{\langle x^2\rangle}$ on a line, so an offset may warn on a
+line and not on the plane that the line stands for. The check counts only the axes the
+element acts on: x for `axis="x"`, a slit or a half-plane in x. The warning names the
+element that displaced the beam, if one reported it. Otherwise it compares the offset with
+the one the plane arrived with, and says that it came with the plane, in its field or in the
+shift it holds, that the elements before made it, or, where both did, how much the plane
+brought. Its figures are along the plane's own axes, which a mirror turns with the beam.
+Each element warns once in a call, and an `Alignment`'s own displacement, a deliberate move,
+draws no warning. The next call does not know what an earlier one did: to it, that offset
+came with the plane.
 
 - `Recentre()` before the element moves the beam's centroid onto the axis and clears the held
   shift. Its report gives the move, `recentred_x` and `recentred_y`.
@@ -1204,16 +1208,32 @@ retardance with angle, and the report states the error as `radial_error_estimate
 $2\times10^{-6}$ for a 3 mm MgF₂ waveplate and $2\times10^{-2}$ for 0.2 mm of calcite cut
 at 45°, which warns.
 
-**What is refused.** Light that the plate cannot carry, above $10^{-4}$ of the energy in all:
-waves that would meet the other face, waves within 5.7° of grazing a reflectionless face, and
-those with only one propagating wave inside. Totally reflected light is a loss and is
-reported. Reflections between the faces are left out; `round_trip_delay_slow` says how late
-the first would be.
+**What the report says of each mode.** `group_delay_slow`, `displacement_slow_x`,
+`transmission_slow` and their like describe the central wave at the carrier. A glass has no
+modes of its own: its two delays and displacements are equal, `transmission_slow` is that of
+light polarised along x and `transmission_fast` that along y, which differ where the plate is
+tilted and its faces are bare. Reflections between the faces are left out;
+`round_trip_delay_slow` says how late the first would be. Totally reflected light is a loss.
+
+**What is refused.** Each message names what to do.
+
+- Light that the plate cannot carry, above $10^{-4}$ of the energy in all: waves that would
+  meet the other face, waves within 5.7° of grazing a reflectionless face, and those with only
+  one propagating wave inside.
+- Light at colours where the crystal's index model does not reach, or a glass has no real
+  index, unless it is below $10^{-12}$ of the strongest plane wave. `content_floor=` raises
+  that limit, and drops every plane wave below it, the beam's own weak ones included.
+- A shift that would carry more than `edge_tolerance`, $10^{-4}$, of the light round the
+  window: use a wider window, or keep the shift out of it with `displacement="origin"`.
+- A beam along an optic axis of a biaxial crystal, where no mode has a delay or a shift of its
+  own. Give `reference=` as a delay in seconds and `displacement="window"`.
+- An `outside` that is not the plane's medium. Take the plane into it first, through a
+  `PlanarInterface`.
 
 **Memory.** The plate holds the whole output and solves in blocks. A Cartesian plane of
-256 × 256 nodes with 742 frequencies peaks at 11 GB and takes about a minute on eight threads;
-with 185 frequencies, 5.5 GB and 14 s. A line of 2304 nodes with 742 frequencies needs 1.3 GB
-and 2 s. `content_floor=1e-12` saves time, not memory: it
+256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at about 9 GB and
+takes about a minute on eight threads: a plate needs some five times the plane's samples beside
+them. With 185 frequencies it takes 14 s. A line of 2304 nodes with 742 frequencies takes 2 s. `content_floor=1e-12` saves time, not memory: it
 leaves out the plane waves below that share of the strongest one.
 
 ## Composing simulations
