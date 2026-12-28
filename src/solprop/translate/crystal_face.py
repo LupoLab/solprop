@@ -350,6 +350,11 @@ def equal_flux_energy(
     ``(eps0 c / 2) w_b sum_c w_c |.|^2`` (module docstring), the same in either
     convention.
 
+    The launch of a member inside the crystal is scaled by the total alone,
+    ``crystal_launch._equal_flux_energy``: the same sum, with its products in the order
+    of the backend's statistic, to which it agrees to the bit. This one keeps the
+    components and bins apart, and agrees with it to rounding.
+
     Parameters
     ----------
     amplitudes : numpy.ndarray

@@ -45,6 +45,8 @@ from solprop.translate import crystal_external, crystal_face
 from solprop.translate.crystal import TILE_SAMPLES, branch_tiles, crystal_columns
 from solprop.translate.crystal_external import (
     _beam_transform,
+    _front_delays,
+    _node_fluence,
     beam_axes,
     beam_spectrum,
     central_polarisation,
@@ -438,7 +440,7 @@ def test_positive_tilt_lies_at_negative_stored_k(theta):
     assert stored == pytest.approx(-WAVENUMBER * math.sin(theta), rel=1e-3)
 
 
-def _exact_line_field(x, waist, theta, polarisation) -> np.ndarray:
+def _exact_line_field(x, waist, theta, polarisation, wavenumber) -> np.ndarray:
     """The optics-convention (E_x, E_y) on z = 0 of a 2-D Gaussian beam at theta.
 
     The beam's own angular spectrum exp(-kappa^2 w^2 / 4) integrated over its plane
@@ -448,8 +450,8 @@ def _exact_line_field(x, waist, theta, polarisation) -> np.ndarray:
     longitudinal field of each plane wave. Trapezoidal rule over +-12 / w in kappa,
     where the integrand is below exp(-36).
     """
-    kappa = np.linspace(-12.0 / waist, 12.0 / waist, 6001)
-    k_z = np.sqrt(WAVENUMBER**2 - kappa**2)
+    kappa = np.linspace(-12.0 / waist, 12.0 / waist, 1501)
+    k_z = np.sqrt(wavenumber**2 - kappa**2)
     spectrum = np.exp(-(kappa**2) * waist**2 / 4.0) * math.copysign(1.0, theta)
     if polarisation == "p":
         spectrum = spectrum * (math.cos(theta) - math.sin(theta) * kappa / k_z)
@@ -468,11 +470,21 @@ def _exact_line_field(x, waist, theta, polarisation) -> np.ndarray:
 def test_a_gaussian_matches_the_exact_tilted_beam(theta, polarisation):
     # V21, at a few degrees, a negative tilt and Brewster's angle: the field on the
     # face line, sampled at the nodes, conjugated and transformed as the kernel stores
-    # it. What is left is the reference's quadrature and window.
+    # it, at the carrier and 20 THz either side with one scale for the three: the phase
+    # between bins is the arrival time along the face. What is left is the reference's
+    # quadrature and window.
     space = LineGrid(120e-6 / math.cos(theta), 4096)
-    trial = _carrier_field(_member(10e-6, theta, polarisation), space)
-    field = _exact_line_field(np.asarray(space.x), 10e-6, theta, polarisation)
-    assert _error(trial, np.fft.fft(np.conj(field), axis=0)) < 1e-11
+    bins = [CARRIER - 9, CARRIER, CARRIER + 9]
+    formed = outside_amplitudes(_member(10e-6, theta, polarisation), GRID, space, INDEX)
+    trial = sp_to_transverse(formed, INDEX, GRID, space)[..., bins]
+    trial = trial / PULSE.build(GRID)[0, 0, bins]
+    exact = np.empty_like(trial)
+    for position, at in enumerate(bins):
+        field = _exact_line_field(
+            np.asarray(space.x), 10e-6, theta, polarisation, GRID.omega[at] / C
+        )
+        exact[..., position] = np.fft.fft(np.conj(field), axis=0)
+    assert _error(trial, exact) < 1e-11
 
 
 def _exact_columns(space, m, waist, angle, polarisation) -> np.ndarray:
@@ -661,6 +673,11 @@ def test_a_y_displacement_on_a_line_is_refused():
         outside_amplitudes(member, GRID, LineGrid(100e-6, 64), INDEX)
 
 
+def _span(grid: TimeGrid) -> float:
+    """The time window, s."""
+    return float(grid.t[-1] - grid.t[0])
+
+
 def _wrap(member, space, grid: TimeGrid = GRID) -> None:
     """Form a beam from air and hold it to the rules of the windows."""
     index = outside_index(AIR, grid)
@@ -710,6 +727,7 @@ def test_the_front_s_delay_is_measured_along_the_plane_of_incidence(
     # own centre, over cos(theta) in the plane of incidence: twice that, times
     # sin(theta) / c, is refused above half the time window. The footprint is read to
     # one node spacing beyond the last node inside it, so within two of the formula.
+    # Two grids bracket the limit.
     waist = 40e-6
     space = FreeGrid(200e-6, 144, 200e-6, 144)
     sines = np.sin(angle)
@@ -717,22 +735,94 @@ def test_the_front_s_delay_is_measured_along_the_plane_of_incidence(
     reach = waist * math.sqrt(math.log(1e6) / 2) / math.sqrt(1 - sine**2)
     spacing = float(np.abs(sines).sum() / sine) * float(space.x[1] - space.x[0])
     member = _member(waist, angle, displacement=displacement)
-    formed = outside_amplitudes(member, GRID, space, INDEX)
+    short, long = (
+        FieldGrid.from_limits(1e-3, 800e-9, LIMITS, trange, fft_size="smooth")
+        for trange in (106e-15, 124e-15)
+    )
+    assert _span(short) / 2 < 2 * reach * sine / C
+    assert _span(long) / 2 > 2 * (reach + 2 * spacing) * sine / C
+    with pytest.raises(TranslationError, match=r"angle .* delays the pulse front"):
+        _wrap(member, space, short)
+    _wrap(member, space, long)
 
-    def _refused(half_window: float) -> bool:
-        # The rule reads the time axis alone beside the field.
-        grid = dataclasses.replace(GRID)
-        times = np.linspace(-half_window, half_window, GRID.n_t)
-        object.__setattr__(grid, "t", times)
-        try:
-            refuse_wrap(member, formed, grid, space, INDEX)
-        except TranslationError as error:
-            assert "delays the pulse front" in str(error)
-            return True
-        return False
 
-    assert _refused(2 * (reach - spacing) * sine / C)
-    assert not _refused(2 * (reach + 2 * spacing) * sine / C)
+SHORT_PULSE = GaussianPulse(wavelength=800e-9, fwhm=20e-15, energy=1e-6)
+"""A pulse shorter than the delays of a diverged beam's front."""
+
+
+def _diverged(waist, propz, angle=0.0, **beam) -> LaunchMember:
+    """A 20 fs beam from outside, `propz` past its waist."""
+    return CrystalLaunch.external(
+        SpatialPulse(SHORT_PULSE, waist, propz=propz, **beam),
+        angle=(angle, 0.0),
+        polarisation="s",
+    ).members[0]
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize(
+    ("waist", "propz", "angle"),
+    [(5e-6, 5e-3, 0.0), (5e-6, 5e-3, 0.02), (5e-6, 10e-3, 0.0)],
+)
+def test_a_diverged_beam_that_would_wrap_is_refused(waist, propz, angle, sign):
+    # In a window of 213 fs the edge of the footprint arrives 153, 199 and 307 fs after
+    # the axis, or as long before it on the way to the waist.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 150e-15)
+    space = LineGrid(0.4 * propz, 4096)
+    with pytest.raises(TranslationError, match=r"propz=.* curves the pulse front"):
+        _wrap(_diverged(waist, sign * propz, angle), space, grid)
+
+
+def test_a_beam_whose_front_fits_the_window_is_admitted():
+    # 37 fs late at the edge of the footprint, in a window of 213 fs; and the narrow
+    # beam at its waist, whose front is flat.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 150e-15)
+    _wrap(_diverged(10e-6, 5e-3), LineGrid(1e-3, 2048), grid)
+    _wrap(_diverged(5e-6, 0.0), LineGrid(100e-6, 256), grid)
+
+
+def test_the_front_s_curvature_is_read_in_every_direction():
+    # At normal incidence there is no plane of incidence, and the edge of the footprint
+    # of a displaced round beam, 67 um from its centre, arrives 15 fs late.
+    space = FreeGrid(120e-6, 128, 120e-6, 128)
+    member = _diverged(5e-6, 0.5e-3, displacement=(20e-6, -30e-6))
+    rayleigh = WAVENUMBER * 5e-6**2 / 2
+    width = 5e-6 * math.hypot(1.0, 0.5e-3 / rayleigh)
+    reach = width * math.sqrt(math.log(1e6) / 2)
+    late = reach**2 * 0.5e-3 / (2 * (0.5e-3**2 + rayleigh**2)) / C
+    short, long = (
+        FieldGrid.from_limits(1e-3, 800e-9, LIMITS, trange)
+        for trange in (40e-15, 58e-15)
+    )
+    assert _span(short) / 4 < late < _span(long) / 4
+    with pytest.raises(TranslationError, match="curves the pulse front"):
+        _wrap(member, space, short)
+    _wrap(member, space, long)
+
+
+@pytest.mark.parametrize("propz", [5e-3, -5e-3])
+@pytest.mark.parametrize(("waist", "angle"), [(5e-6, 0.0), (5e-6, 0.02), (10e-6, 0.1)])
+def test_the_predicted_delay_is_the_front_s_own(waist, propz, angle):
+    # The mean arrival at the two ends of the footprint, formed in a window of 2.3 ps:
+    # the tilt makes +x late and -x early; the curvature makes both late past the waist
+    # and early before it. The prediction reads one node spacing further.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 1.6e-12)
+    index = outside_index(AIR, grid)
+    space = LineGrid(1e-3, 4096)
+    member = _diverged(waist, propz, angle)
+    formed = outside_amplitudes(member, grid, space, index)
+    tilt, curvature = _front_delays(
+        member, formed, _node_fluence(formed, index, grid, space), space, index, grid
+    )
+    nodes = np.fft.ifft(sp_to_transverse(formed, index, grid, space)[:, 1], axis=0)
+    fluence = np.sum(np.fft.irfft(nodes, n=grid.n_t, axis=1) ** 2, axis=1)
+    inside = np.flatnonzero(fluence > 1e-6 * np.max(fluence))
+    waveforms = np.fft.irfft(nodes[inside[[0, -1]]], n=grid.n_t, axis=1) ** 2
+    early, late = np.sum(waveforms * grid.t, axis=1) / np.sum(waveforms, axis=1)
+    sign = math.copysign(1.0, propz)
+    # Next order in the divergence, and the node beyond the footprint.
+    assert late == pytest.approx(sign * curvature + tilt, rel=0.04)
+    assert early == pytest.approx(sign * curvature - tilt, rel=0.04)
 
 
 def test_a_spread_super_gaussian_is_refused_by_its_own_width():
@@ -744,8 +834,7 @@ def test_a_spread_super_gaussian_is_refused_by_its_own_width():
     spread = waist * math.hypot(1.0, 2 * propz / (WAVENUMBER * waist**2))
     width = 2 * spread * (math.log(1e6) / 2) ** (1 / 8) / math.cos(theta)
     law = width * math.sin(theta) / C
-    span = float(GRID.t[-1] - GRID.t[0])
-    assert law < span / 4
+    assert law < _span(GRID) / 4
     with pytest.raises(TranslationError, match="delays the pulse front"):
         _wrap(member, space)
     wide = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 3e-12)
@@ -781,18 +870,21 @@ def test_the_tiles_do_not_change_the_beam(monkeypatch):
     member = _member(30e-6, 0.1, "p", m=2, propz=1e-3)
     whole = outside_amplitudes(member, GRID, space, INDEX)
     field = sp_to_transverse(whole, INDEX, GRID, space)
+    fluence = _node_fluence(whole, INDEX, GRID, space)
+    energy = equal_flux_energy(whole, GRID, space)
     monkeypatch.setattr(crystal_face, "TILE_SAMPLES", 1)
     monkeypatch.setattr(crystal_external, "TILE_SAMPLES", 1)
     tiled = outside_amplitudes(member, GRID, space, INDEX)
     # Vectorised loops may round a sample by its place in the array.
-    np.testing.assert_allclose(tiled, whole, rtol=0, atol=1e-14 * np.max(np.abs(whole)))
-    np.testing.assert_allclose(
-        sp_to_transverse(whole, INDEX, GRID, space),
-        field,
-        rtol=0,
-        atol=1e-14 * np.max(np.abs(field)),
-    )
-    refuse_wrap(member, tiled, GRID, space, INDEX)
+    for trial, expected in (
+        (tiled, whole),
+        (sp_to_transverse(whole, INDEX, GRID, space), field),
+        (_node_fluence(whole, INDEX, GRID, space), fluence),
+        (equal_flux_energy(whole, GRID, space), energy),
+    ):
+        # The sums run over 256 columns or 242 bins, in another order.
+        atol = 1e-13 * np.max(np.abs(expected))
+        np.testing.assert_allclose(trial, expected, rtol=0, atol=atol)
 
 
 def _peak(work) -> int:

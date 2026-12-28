@@ -507,9 +507,20 @@ def refuse_wrap(
     window's edge is at most 1e-6 of the peak
     (:func:`~solprop.pulses.reaches_window_edge`); and the delay of the pulse front
     across its footprint is at most half the time window. That delay is
-    ``2 X n_a sin(theta_a) / c``, ``X`` the largest distance from the beam's centre,
-    along the plane of incidence, of a node whose fluence exceeds 1e-6 of the peak,
-    plus one node spacing: the formed beam's own width, `propz` and shape included.
+    ``2 (n_a X sin(theta_a) + n_a r^2 |z| / (2 (z^2 + z_R^2))) / c``. ``X`` is the
+    largest distance from the beam's centre, along the plane of incidence, of a node
+    whose fluence exceeds 1e-6 of the peak, plus one node spacing: the formed beam's
+    own width, `propz` and shape included. ``r`` is the same in any direction.
+
+    The second term is the wavefront's curvature ``z = propz`` from the waist, with
+    ``z_R = k w^2 / 2`` at the strongest bin; SEP 62 section 4.5 states the first
+    alone. It is a Gaussian beam's, used for every shape: right for a super-Gaussian in
+    the far field, but too small within about ``z_R`` of its waist, where light
+    diffracted from the profile's edge arrives later than it says.
+
+    ``n_a`` is the phase index, the largest over the occupied bins, while the front
+    moves with the group index: about 1 % more in silica, inside the rule's factor of
+    two.
 
     Parameters
     ----------
@@ -562,6 +573,9 @@ def refuse_wrap(
         )
         raise TranslationError(msg)
     fluence = _node_fluence(formed, index, grid, space)
+    if not np.any(fluence):
+        # No light in the band: the launch's realisation refuses it for that.
+        return
     if reaches_window_edge(fluence, space):
         msg = (
             f"the beam from outside, displaced by {beam.displacement} m at "
@@ -569,29 +583,61 @@ def refuse_wrap(
             "inside the window or widen the grid"
         )
         raise TranslationError(msg)
-    sin_x, sin_y = math.sin(external.angle[0]), math.sin(external.angle[1])
-    # |projection| is the distance along the plane of incidence times sin(theta_a).
-    projection = np.abs(
-        (space.x[None, :] - d_x) * sin_x + (space.y[:, None] - d_y) * sin_y
-    )
-    inside = fluence > _FOOTPRINT_FLUENCE * np.max(fluence)
-    reach = float(np.max(projection[inside], initial=0.0))
-    # One node further: the footprint ends between two nodes.
-    reach += abs(sin_x) * float(space.x[1] - space.x[0])
-    if sin_y != 0.0:
-        reach += abs(sin_y) * float(space.y[1] - space.y[0])
-    energy = np.sum(equal_flux_energy(formed, grid, space), axis=0)
-    occupied = energy > _OCCUPIED_BIN * np.max(energy)
-    delay = 2.0 * reach * float(np.max(index[occupied], initial=0.0)) / C
+    tilt, curvature = _front_delays(member, formed, fluence, space, index, grid)
+    delay = 2.0 * (tilt + curvature)
     span = float(grid.t[-1] - grid.t[0])
-    if delay > span / 2.0:
-        msg = (
-            f"the angle {external.angle!r} rad delays the pulse front by {delay:.3g} s "
-            f"across the beam's footprint, more than half the time window ({span:.3g} "
-            "s), so that the pulse would wrap round it: widen the window, or use a "
-            "smaller beam or angle"
-        )
-        raise TranslationError(msg)
+    if delay <= span / 2.0:
+        return
+    if curvature > tilt:
+        cause = f"propz={beam.propz!r} m curves the pulse front, delaying it"
+        remedy = "a beam nearer its waist or a wider waist"
+    else:
+        cause = f"the angle {external.angle!r} rad delays the pulse front"
+        remedy = "a smaller beam or angle"
+    msg = (
+        f"{cause} by {delay:.3g} s across the beam's footprint, more than half the "
+        f"time window ({span:.3g} s), so that the pulse would wrap round it: widen "
+        f"the window, or use {remedy}"
+    )
+    raise TranslationError(msg)
+
+
+def _front_delays(  # noqa: PLR0917 - called positionally
+    member: LaunchMember,
+    formed: Complex[np.ndarray, "n_modes 2 n_omega"],
+    fluence: Float[np.ndarray, "n_y n_x"],
+    space: FreeGrid,
+    index: Float[np.ndarray, " n_omega"],
+    grid: TimeGrid,
+) -> tuple[float, float]:
+    """Return how late the front is at the footprint's edge: by tilt and by curvature.
+
+    In s, from the beam's centre, both nonnegative (:func:`refuse_wrap`).
+    """
+    beam = cast("SpatialPulse", member.beam)
+    angle = cast("ExternalBeam", member.external).angle
+    sin_x, sin_y = abs(math.sin(angle[0])), abs(math.sin(angle[1]))
+    x = (space.x - beam.displacement[0])[None, :]
+    y = (space.y - beam.displacement[1])[:, None]
+    inside = fluence > _FOOTPRINT_FLUENCE * np.max(fluence)
+    # The distance along the plane of incidence times sin(theta_a), and any distance.
+    projection = np.abs(x * math.sin(angle[0]) + y * math.sin(angle[1]))
+    along = float(np.max(projection[inside]))
+    radius = float(np.max(np.hypot(x, y)[inside]))
+    # One node further: the footprint ends between two nodes. A line has one y.
+    step_x = float(space.x[1] - space.x[0])
+    step_y = 0.0 if isinstance(space, LineGrid) else float(space.y[1] - space.y[0])
+    along += sin_x * step_x + sin_y * step_y
+    radius += max(step_x, step_y)
+    energy = np.sum(equal_flux_energy(formed, grid, space), axis=0)
+    strongest = int(np.argmax(energy))
+    occupied = energy > _OCCUPIED_BIN * energy[strongest]
+    slowness = float(np.max(index[occupied])) / C
+    wavenumber = float(index[strongest] * grid.omega[strongest]) / C
+    rayleigh = wavenumber * beam.waist**2 / 2.0
+    # 1 / (2 R) of a Gaussian's wavefront: exactly zero at the waist.
+    bend = abs(beam.propz) / (2.0 * (beam.propz**2 + rayleigh**2))
+    return slowness * along, slowness * radius**2 * bend
 
 
 def _node_fluence(
