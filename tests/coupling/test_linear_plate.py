@@ -614,7 +614,8 @@ def test_the_count_in_space_follows_each_mode_with_its_own_light(psi):
     content = node_energy(out)
     x = np.asarray(free_grid(out).x)
     # The two nodes on the edge have half of their cells beyond it.
-    beyond = np.where(np.isclose(np.abs(x), 410e-6), 0.5, np.abs(x) > 410e-6)
+    edge = np.isclose(np.abs(x), 410e-6, rtol=1e-9, atol=0.0)
+    beyond = np.where(edge, 0.5, np.abs(x) > 410e-6)
     truth = float(content @ beyond / np.sum(content))
     assert 0.1 < truth < 0.9
     # |E|^2 against the energy, whose ratio varies by 1 % over a beam's angles.
