@@ -361,6 +361,7 @@ def test_a_spatial_metric_follows_the_plane_to_its_new_lattice():
             admittance=plane.metric.admittance,
             weights=plane.metric.weights,
             scale=plane.metric.scale,
+            space=plane.metric.space,
         ),
     )
     unknown, report = regrid(bare, target)

@@ -131,6 +131,8 @@ def test_a_modal_plane_measures_its_energy_with_the_identity_metric():
     plane = modal_plane()
     # Parseval on 512 bins: a sum of squares, rounding of order n EPS.
     assert plane.energy() == pytest.approx(1e-6, rel=1e-12)
+    # A mode's power has no axial share to leave out.
+    assert plane.component_energy() == plane.energy()
     dense = modal_plane(
         metric=PlaneMetric(
             "dense", matrix=np.ones((1, 1, plane.grid.n_omega), dtype=complex)
@@ -172,6 +174,12 @@ def test_a_plane_refuses_inconsistent_parts():
     [
         ("dense", {}, "carries"),
         ("identity", {"weights": np.ones(2)}, "carries"),
+        # A spatial metric without its grid is refused, never read without E_z.
+        (
+            "admittance",
+            {"admittance": np.ones((2, 3), complex), "weights": np.ones(2)},
+            "'space'",
+        ),
         ("unknown", {}, "says why"),
     ],
 )
@@ -370,6 +378,7 @@ def test_a_metric_of_another_plane_s_shape_measures_nothing():
         admittance=np.ones((2, n_omega), complex),
         weights=np.ones(2),
         scale=1.0,
+        space=RadialGrid(1e-4, 2),
     )
     with pytest.raises(CouplingError, match="admittance shape"):
         admittance.spectral_energy(plane.samples, plane.grid)

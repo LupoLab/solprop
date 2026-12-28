@@ -4,10 +4,11 @@
 
 r"""Transport a field plane through an ordered sequence of linear elements (SEP 31).
 
-:func:`transport` takes a radial or Cartesian
+:func:`transport` takes a radial, Cartesian or line
 :class:`~solprop.coupling.plane.FieldPlane`, applies spatial and spectral elements in
 the order given and returns the plane at the last element's output with a sequential
-ledger in joules (SEP 31 §4.7). A frequency-only block -- an
+ledger in joules (SEP 31 §4.7), or in joules per metre of y on a line (SEP 62 section
+5.5). A frequency-only block -- an
 :class:`solprop.optics.Chain` or any known :class:`solprop.optics.TransferFunction` --
 may appear directly in the sequence; it is adapted by
 :class:`solprop.coupling.elements.SpectralTransfer`, reported at its position, and never
@@ -20,8 +21,9 @@ reference, so the absolute spectrum
 (:meth:`~solprop.coupling.plane.FieldPlane.absolute`) stays exact over any distance;
 a spectral element that drops its own constant phase or group delay leaves that term
 of the reference uncalibrated; a mirror turns the plane's axes with its polarisation;
-an interface changes its medium; and the power metric is resolved again with SEP 34's
-:meth:`solprop.spatial.SpatialFlux.resolve` in the output medium and grid.
+an interface changes its medium; and the power metric, the exact axial Poynting flux of
+:func:`solprop.coupling.flux.column_flux`, takes the admittance of the output medium and
+grid (:meth:`solprop.spatial.SpatialFlux.resolve`).
 
 The elements themselves act on the plain internal record
 :class:`~solprop.coupling.elements.SpatialState`, the documented interface for
@@ -43,6 +45,8 @@ from solprop.coupling.elements import (
     Mirror,
     SpatialState,
     SpectralTransfer,
+    _flux,
+    _measure,
 )
 from solprop.coupling.plane import (
     Calibration,
@@ -57,7 +61,7 @@ from solprop.fourier import spectrum_to_internal, spectrum_to_optics
 from solprop.grid import TimeGrid
 from solprop.linear import Frame, frame_origin
 from solprop.optics import TransferFunction
-from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium, spatial_energy
+from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 
 __all__ = ["TransportReport", "transport"]
 
@@ -71,7 +75,8 @@ class TransportReport:
 
     Every element's input energy is the previous element's output energy, so
     ``energy_out = energy_in - specified_loss - removed + approximation_error``
-    holds for the whole sequence as for each element, to the rounding of the sums.
+    holds for the whole sequence as for each element, to the rounding of the sums. On a
+    line (:class:`solprop.grid.LineGrid`) every energy is per metre of y, J/m.
 
     Attributes
     ----------
@@ -169,7 +174,7 @@ def _frame_term(
 
 
 def _state(plane: FieldPlane) -> SpatialState:
-    """Return the internal spatial state of a radial or Cartesian plane.
+    """Return the internal spatial state of a radial, Cartesian or line plane.
 
     - Returns: its internal-convention spectrum on its grids, medium and local frame.
     """
@@ -182,7 +187,10 @@ def _state(plane: FieldPlane) -> SpatialState:
         raise CouplingError(msg)
     space = plane.basis.space
     if plane.kind not in ("radial", "cartesian") or space is None:
-        msg = f"transport takes a radial or Cartesian plane, got a {plane.kind} plane"
+        msg = (
+            "transport takes a radial, Cartesian or line plane, got a "
+            f"{plane.kind} plane"
+        )
         raise CouplingError(msg)
     if plane.medium is None:
         msg = (
@@ -227,8 +235,7 @@ def _sequence(
         energy_in = reports[0].energy_in
         energy_out = reports[-1].energy_out
     else:
-        flux = SpatialFlux.resolve(state.grid, state.space, state.medium)
-        energy_in = energy_out = spatial_energy(state.spectrum, flux)
+        energy_in = energy_out = _measure(state, _flux(state)).energy
     report = TransportReport(
         elements=tuple(reports),
         energy_in=energy_in,
@@ -331,7 +338,7 @@ def transport(
     Parameters
     ----------
     plane : solprop.coupling.FieldPlane
-        A radial or Cartesian plane with its medium. A modal plane is refused:
+        A radial, Cartesian or line plane with its medium. A modal plane is refused:
         its guide field is synthesised first by ``Outcouple``.
     elements : sequence
         Elements of :mod:`solprop.coupling.elements`, applied in order. A

@@ -3,6 +3,8 @@
 This page defines what a free-space run's energy, power, fluence and intensity mean.
 Each is the axial Poynting flux of the scalar forward field in the medium at the
 measured plane, so a launch energy is what an energy meter in that medium would read.
+A field plane taken out of a run, or built to enter one, is measured with the axial field
+component too ([below](#a-field-planes-energy-includes-the-axial-field)).
 The page also derives how a radial run carries the field through a gas whose pressure
 varies along z, and gives the certificate that decides whether such a path is admitted.
 The design is [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md). The operator, the units
@@ -98,6 +100,82 @@ $e^{-2\operatorname{Im}k_zL}$. This physical attenuation is accounted separately
 numerical absorbers: the spatial collar's diagnostic remains an electric-field-norm
 measure of the field near the edge, labelled as such, not a fraction of the physical
 fluence ([spatial collar and statistics](model.md#spatial-collar-and-statistics)).
+
+## A field plane's energy includes the axial field
+
+A stored column holds the transverse components $\mathbf E_\perp=(E_x,E_y)$ of a plane
+wave. The wave's electric field is transverse to its wave vector $(\mathbf q,k_z)$, so it
+also has an axial component,
+
+$$
+E_z=-\frac{\mathbf q\cdot\mathbf E_\perp}{k_z},
+$$
+
+and its exact axial flux is
+
+$$
+S_z=\tfrac12Y_z\left(|\mathbf E_\perp|^2+|E_z|^2\right),\qquad
+|E_z|^2=\frac{|\mathbf q\cdot\mathbf E_\perp|^2}{|k_z|^2},
+$$
+
+with the complex $k_z$ in an absorbing medium. A radial grid's components are symmetric
+about the axis, and the azimuthal mean gives
+$S_z=\tfrac12Y_z|\mathbf E_\perp|^2(1+q^2/2|k_z|^2)$. Per $|\mathbf E_\perp|^2$, a wave
+polarised across its plane of incidence (s) carries $n\cos\theta$, as in the scalar
+measure above, and one polarised in it (p) carries $n/\cos\theta$. The scalar measure is
+therefore exact for s and low by $\cos^2\theta$ for p: by 0.3 % at 3°, 6.7 % at 15° and
+25 % at 30°.
+
+Where each measure is used:
+
+- {py:meth}`FieldPlane.energy() <solprop.coupling.plane.FieldPlane.energy>` and
+  `spectral_energy()`, the incident and launched energies of
+  {py:func}`~solprop.coupling.coupler.couple` that are taken in a spatial plane's own
+  metric, and every energy a {py:func}`solprop.coupling.transport` report gives are the
+  exact flux ({py:func}`solprop.coupling.flux.column_flux`).
+- `FieldPlane.component_energy()` is the scalar, per-component reading of the same
+  plane, as a diagnostic.
+- A run's launch, its `stats/energy`, and the functions of {py:mod}`solprop.spatial`
+  keep the per-component measure, which is the one the scalar forward equation
+  conserves. **A run's energy statistic and the energy of the plane read from it
+  therefore differ at second order in the beam's angles**, by $1/(kw)^2$ for a Gaussian
+  beam of waist $w$: $1.6\times10^{-6}$ at 100 µm and $1.6\times10^{-4}$ at 10 µm, at
+  800 nm.
+
+{py:meth}`FieldPlane.from_pulse <solprop.coupling.plane.FieldPlane.from_pulse>` builds
+its beam in the approximate measure and then rescales each frequency by one real factor,
+so that the plane's exact energy is the one that measure gave. With `medium=` the request
+is met by the light on the grid, so a beam that the window cuts still reads what was
+asked. With `index=` it is met over the beam's whole plane, and the light outside the
+window is lost: a beam of 100 µm waist in a radial window of 70 µm reads 0.62 µJ of 1 µJ.
+On a line grid both take the request per metre of y. Overlapping pulses still interfere.
+Here a beam tilted by 0.1 rad carries 1 µJ in either polarisation, and only the p beam's
+axial field, 1 % of the energy, is missing from the per-component reading:
+
+```python
+from solprop.coupling import FieldPlane, PlaneGeometry
+from solprop.grid import EnvelopeGrid, FreeGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+time = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 900e-9), 200e-15)
+pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+for name, jones in (("p", (1.0, 0.0)), ("s", (0.0, 1.0))):
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, 20e-6, tilt=(0.1, 0.0), jones=jones),
+        time,
+        PlaneGeometry(0.0),
+        space=FreeGrid(80e-6, 96, 80e-6, 32),
+        medium=SpatialMedium(),
+    )
+    exact, stored = plane.energy() * 1e6, plane.component_energy() * 1e6
+    print(f"{name}: {exact:.4f} uJ, {stored:.4f} uJ without E_z")
+# p: 1.0000 uJ, 0.9900 uJ without E_z
+# s: 1.0000 uJ, 1.0000 uJ without E_z
+```
+
+The slab amplitudes of a planar run have no field plane, and keep their own measure. The
+derivation is in [SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md), section 4.2.
 
 ## The discrete measure, endpoints and noise
 
