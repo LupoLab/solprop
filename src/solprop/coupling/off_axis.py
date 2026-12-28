@@ -377,16 +377,18 @@ class OffAxisLedger:
         began = beam if state is self._start else _locate(self._start)
         arrived = np.zeros(2) if began is None else axes * (self._image @ began.offset)
         offset, deliberate = axes * beam.offset, axes * self._deliberate
-        limit = beam.limit(axes)
+        # What is left out must be small beside the offset too: just above the limit
+        # one part can be nearly all of it and still lie below the limit.
+        part = min(beam.limit(axes), math.hypot(*offset) / 4)
         since = offset - arrived
         # A deliberate move may hide what a steering element did, or undo what the
         # plane brought, so each sum is taken with it and without.
-        if max(math.hypot(*since), math.hypot(*(since - deliberate))) <= limit:
+        if max(math.hypot(*since), math.hypot(*(since - deliberate))) <= part:
             origin = (
                 "from the plane's field (for example walk-off in a preceding crystal "
                 "run)"
             )
-        elif min(math.hypot(*arrived), math.hypot(*(arrived + deliberate))) > limit:
+        elif min(math.hypot(*arrived), math.hypot(*(arrived + deliberate))) > part:
             origin = (
                 f"of which the plane's field brought {_in_microns(arrived)} and the "
                 "elements before this one the rest"

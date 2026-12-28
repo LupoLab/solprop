@@ -508,6 +508,26 @@ def test_both_causes_of_an_offset_are_named(space, arrived, moves, offset, fold)
     ) in message
 
 
+@pytest.mark.parametrize(
+    ("arrived", "steered", "said"),
+    [
+        (0.5e-6, 5.4e-6, "where the elements before it have sent it"),
+        (4e-6, 5e-6, "the plane's field brought +4 µm in x and the elements before"),
+        (5.4e-6, 0.5e-6, "from the plane's field"),
+    ],
+)
+def test_the_cause_is_right_just_above_the_threshold(arrived, steered, said):
+    # A gap of 20 mm spreads the sheet to an rms width of 56.1 um, so the warning begins
+    # at 5.61 um, more than the larger of the two parts alone.
+    gap = 0.02
+    tilt = Alignment(tilt=(steered / gap, 0.0), model_error=0.5)
+    plane = beam_plane(LINE, held=(arrived, 0.0))
+    (message,) = _warnings(plane, [tilt, FreeSpace(gap, AIR), LENS])
+    assert f"{1e6 * (arrived + steered):+.4g} µm in x off it" in message
+    assert "56.1" in message
+    assert said in message
+
+
 def test_a_plane_on_the_axis_brought_none_of_an_offset():
     # Moved 100 um on purpose, then steered by 150 um.
     ahead = Alignment(displacement=(100e-6, 0.0))
