@@ -797,6 +797,8 @@ holds the beam and resolves its angle, with nodes closer than $\lambda L/2X$;
 right profile, but not the light's direction, so don't carry the field on from it. The screen
 above, 3 µm apart, resolves the pump's angle and not the harmonic's.
 
+(one-colour-or-one-beam)=
+
 #### One colour or one beam
 
 An `Attenuator` with a function of the angular frequency is a colour filter. Beams of one colour
