@@ -2238,6 +2238,21 @@ def _default_frame(launch: CrystalLaunch, grid: TimeGrid) -> CrystalFrame:
     return CrystalFrame.branch(label, wavelength=grid.reference_wavelength)
 
 
+def _refuse_moved_samples(
+    launch: CrystalLaunch, requested: EnvelopeGrid, grid: EnvelopeGrid
+) -> None:
+    """Refuse a sampled field on a grid whose carrier the construction moved."""
+    sampled = any(member.sampled is not None for member in launch.members)
+    if sampled and requested.omega0 != grid.omega0:
+        msg = (
+            "a sampled launch belongs to the grid as given, whose carrier this route "
+            f"moves by {(grid.omega0 - requested.omega0) / grid.d_omega:+.4f} of a bin "
+            "onto the frequency lattice (SEP 8 section 5.5): sample it on, and build "
+            "the simulation with, solprop.translate.crystal_envelope.moved_grid(grid)"
+        )
+        raise DriverError(msg, parameter="launch")
+
+
 def _transverse_boundary(
     space: PlaneWaveGrid | LineGrid | FreeGrid, settings: SimulationSettings
 ) -> SpatialAbsorber | None:
@@ -2886,6 +2901,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     requested = grid if isinstance(grid, EnvelopeGrid) else None
     if requested is not None:
         grid = moved_grid(requested)
+        _refuse_moved_samples(launch, requested, grid)
     _refuse_support(grid, medium, thresholds)
     level = _checked_level(mask_warning)
     _check_budget(launch_budget)
