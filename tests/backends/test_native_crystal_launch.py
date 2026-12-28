@@ -12,6 +12,7 @@ envelope grid by name.
 
 import dataclasses
 import functools
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -137,15 +138,23 @@ def test_the_start_power_and_the_account_are_far_above_their_bounds(record_prope
 # --- native against the reference -----------------------------------------------------
 
 
-def _assert_statistics(built: Built, ours: Output, theirs: Output, record: Any) -> None:
+def _statistics(output: Output) -> dict[str, np.ndarray]:
+    return {name: np.asarray(output[f"stats/{name}"]) for name in output.stat_names}
+
+
+def _assert_statistics(
+    built: Built,
+    ours: Mapping[str, np.ndarray],
+    theirs: Mapping[str, np.ndarray],
+    record: Any,
+) -> None:
     """Assert every statistic within its rule, at every plane both runs saved."""
     names = built.run_request.observation.stats.names
-    assert set(ours.stat_names) == set(theirs.stat_names) == set(names)
+    assert set(ours) == set(theirs) == set(names)
     for name in names:
         # The rule at the last step's field bound holds at every plane before it.
         rule = remaining_rule(built, name, _run_bound(built))
-        found, expected = (np.asarray(one[f"stats/{name}"]) for one in (ours, theirs))
-        ratio = absolute_departure(found, expected, rule.bounds) / rule.bound
+        ratio = absolute_departure(ours[name], theirs[name], rule.bounds) / rule.bound
         record(f"{name}, in bounds", ratio)
         assert ratio <= 1.0, name
 
@@ -169,7 +178,7 @@ def test_a_launch_on_native_is_the_reference_s(name, record_property):
         ) / crystal_rows.field_bound(2 * plane, built)
         record_property(f"plane {plane}, in bounds", ratio)
         assert ratio <= 1.0, plane
-    _assert_statistics(built, ours, theirs, record_property)
+    _assert_statistics(built, _statistics(ours), _statistics(theirs), record_property)
     powers = [_account(one)["start_powers"] for one in (ours, theirs)]
     allowed = control.start_power_bound(built, cases.final_state(built))
     assert np.all(np.abs(np.subtract(*powers)) <= allowed)
@@ -234,18 +243,45 @@ def test_a_launch_resumes_on_the_other_backend(
         ) / _run_bound(built)
         record_property("final state, in bounds", ratio)
         assert ratio <= 1.0
-        _assert_statistics(built, resumed, whole, record_property)
+        _assert_statistics(
+            built, _statistics(resumed), _statistics(whole), record_property
+        )
+
+
+def _probed(threads: int, names: list[str], directory: Path) -> dict[str, Any]:
+    """The probe's fields and sizing at a width, and each case's ``"statistics"``."""
+    where = directory / f"{threads}"
+    where.mkdir()
+    found = native_thread_fields(PROBE, threads, names, where)
+    (path,) = where.glob("*.npz")
+    statistics = {}
+    with np.load(path) as saved:
+        for index, name in enumerate(names):
+            prefix = f"case{index}/"
+            statistics[name] = {
+                key.removeprefix(prefix): saved[key]
+                for key in saved.files
+                if key.startswith(prefix)
+            }
+    return found | {"statistics": statistics}
 
 
 @pytest.mark.medium
 def test_a_launch_agrees_across_thread_counts(tmp_path, record_property):
+    if _on_device():
+        pytest.skip("a device build has no host thread pool to widen")
     names = ["box_cartesian", STAGE]
-    one, four = (
-        native_thread_fields(PROBE, threads, names, tmp_path) for threads in (1, 4)
-    )
+    one, four = (_probed(threads, names, tmp_path) for threads in (1, 4))
     assert_threaded(four["sizing"], 4, "kernels.stage", "kernels.response", "fft.fft")
     for name in names:
         built = cases.built_of(CASES[name].build("numpy_ref"))
         ratio = peak_departure(four[name], one[name]) / _run_bound(built)
         record_property(f"{name}, in bounds", ratio)
         assert ratio <= 1.0, name
+        # The threaded sums behind them are no part of the field.
+        _assert_statistics(
+            built,
+            four["statistics"][name],
+            one["statistics"][name],
+            lambda stat, value, case=name: record_property(f"{case} {stat}", value),
+        )

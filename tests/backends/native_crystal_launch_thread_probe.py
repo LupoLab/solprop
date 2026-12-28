@@ -2,12 +2,14 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Save the final state of crystal launch cases on ``native``, at this thread count.
+"""Save crystal launch cases' states and statistics on ``native``, at one thread count.
 
 Run by ``test_native_crystal_launch.py::test_a_launch_agrees_across_thread_counts`` in a
 subprocess, because the Kokkos runtime reads its thread count once per process
 (``backends/matched.py``). The first argument is the ``.npz`` file to write, the others
-names of ``crystal_launch_cases.launch_cases()``.
+names of ``crystal_launch_cases.launch_cases()``. The final state of the case at
+position ``i`` is saved as ``case<i>``, and each of its statistics, at every saved
+plane, as ``case<i>/<statistic>``.
 """
 
 import importlib
@@ -35,10 +37,12 @@ if __name__ == "__main__":
     record_sizing(sys.argv[1])
     warnings.simplefilter("ignore")
     cases = launch_cases()
-    fields = {
-        f"case{index}": run_of(cases[name].build("native")).plane_field(-1, "fft")
-        for index, name in enumerate(sys.argv[2:])
-    }
+    fields = {}
+    for index, name in enumerate(sys.argv[2:]):
+        output = run_of(cases[name].build("native"))
+        fields[f"case{index}"] = output.plane_field(-1, "fft")
+        for stat in output.stat_names:
+            fields[f"case{index}/{stat}"] = np.asarray(output[f"stats/{stat}"])
     pool = importlib.import_module("solprop_native").build_info().runtime_threads
     fields["runtime_threads"] = np.array(pool)
     np.savez(sys.argv[1], allow_pickle=False, **fields)
