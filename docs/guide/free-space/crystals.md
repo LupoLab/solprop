@@ -369,8 +369,10 @@ same energies.
 
 Both give the same directions inside the crystal. Neither describes a real coating, whose
 phase and wavelength dependence are left out, nor light reflected back and forth between
-the two faces: the reflected energy is reported and not followed further. There is no exit
-face yet; the run's output is the field inside the crystal at the last plane.
+the two faces: the reflected energy is reported and not followed further. The
+run's output is the field inside the crystal at the last plane;
+{py:func}`~solprop.processing.crystal_exit.crystal_exit` reads it outside, through an
+exit face, on a line or Cartesian grid.
 
 **What to state.**
 

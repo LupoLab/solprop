@@ -10,7 +10,7 @@ numbers:
 
 - :func:`frame_record`, the persisted frame integral of a run: the antiderivatives of
   the frame quantities its linear operator removed, so any saved plane's reference can
-  be rebuilt without the run.
+  be rebuilt without the run; :func:`crystal_frame_record`, that of a crystal run.
 - :func:`input_port`, the :class:`solprop.coupling.port.InputPort` of the entrance: its
   native metric there (:func:`port_metric`), the frame accumulated, the entrance
   medium's index, the coupling models it admits and what they need -- an ordinary mode
@@ -52,6 +52,7 @@ from solprop.translate.routes import GeneralRoute, flux_of
 from solprop.translate.spatial import axial_admittance
 
 __all__ = [
+    "crystal_frame_record",
     "frame_record",
     "guide_contrast",
     "input_port",
@@ -96,6 +97,55 @@ def frame_record(
         "frequency_origin": float(frequency_origin),
         "phase": _antiderivative(linear.beta0),
         "delay": _antiderivative(linear.beta1),
+    }
+
+
+def crystal_frame_record(linear: LinearOperator) -> dict[str, object] | None:
+    r"""Return the persisted frame integral of a crystal run's linear operator.
+
+    The crystal route removes :math:`\beta_1\omega z` through the origin of frequency
+    and no :math:`\beta_0`, on a field and an envelope grid alike
+    (:func:`solprop.translate.crystal.crystal_operator`), so its record has a zero
+    phase and the frequency origin 0 on both (SEP 62 section 4.6).
+
+    Parameters
+    ----------
+    linear : solprop.translate.linop.LinearOperator
+        The crystal contract's linear operator.
+
+    Returns
+    -------
+    dict or None
+        As :func:`frame_record`; None for an operator supplied without its
+        :math:`\beta_1` table.
+
+    Examples
+    --------
+    The delay removed over 1 mm at 5 ns/m, rebuilt from the record:
+
+    >>> import numpy as np
+    >>> from solprop.coupling import reference_at
+    >>> from solprop.translate.coupling import crystal_frame_record
+    >>> from solprop.translate.crystal import crystal_operator
+    >>> omega = np.array([0.0, 2e15])
+    >>> linear = crystal_operator(
+    ...     np.zeros((1, 2, 2)), np.array([[False, True]]), omega=omega,
+    ...     active=omega > 0, beta1=5e-9, spectral_rate=np.zeros(2),
+    ...     transverse_rate=np.zeros(1), evanescent_rate=1.0, z_max=1e-3, margin=0.0)
+    >>> origin = {"phase": 0.0, "delay": 0.0, "calibrated": ["phase", "delay"]}
+    >>> reference = reference_at({"carrier": 2e15, "origin": origin, "parent": None,
+    ...     "frame": crystal_frame_record(linear)}, 1e-3)
+    >>> round(reference.delay * 1e12, 9), reference.phase
+    (5.0, 0.0)
+    """
+    if linear.beta1 is None:
+        return None
+    delay = _antiderivative(linear.beta1)
+    n_intervals = len(cast("list[list[float]]", delay["coefficients"]))
+    return {
+        "frequency_origin": 0.0,
+        "phase": {**delay, "coefficients": [[0.0]] * n_intervals},
+        "delay": delay,
     }
 
 

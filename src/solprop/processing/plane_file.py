@@ -273,8 +273,10 @@ def save_field_plane(plane: FieldPlane, path: Path | str) -> None:
     if plane.medium is not None or plane.metric.flux is not None:
         msg = (
             "this plane holds a live medium, which has no file form. Read the run "
-            "without source=, or give the plane no medium: a loaded plane cannot then "
-            "resolve its metric again on another temporal grid"
+            "without source=, or save the plane without it, as a crystal run's exit "
+            "plane must be: dataclasses.replace(plane, medium=None, "
+            "metric=dataclasses.replace(plane.metric, flux=None)). A loaded plane "
+            "cannot then resolve its metric again on another temporal grid"
         )
         raise ProcessingError(msg)
     record = _record(plane)

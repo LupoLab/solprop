@@ -163,7 +163,8 @@ stored record. On a general modal file the fourth door refuses `energy` and
 back through a different import. On a spatial file it refuses every one of them,
 because they read the columns as modes ([below](#spatial-files-and-the-modal-readers)).
 On a crystal file every processing and plotting reader refuses it but those of
-{py:mod}`solprop.processing.crystal`, `grid_of`, `nearest_plane` and `layout`
+{py:mod}`solprop.processing.crystal`, `crystal_exit`, `field_plane` with `exit=`,
+`grid_of`, `nearest_plane` and `layout`
 ({py:data}`~solprop.output.capability.CRYSTAL_READERS`).
 
 ```{eval-rst}

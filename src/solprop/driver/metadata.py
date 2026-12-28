@@ -44,13 +44,18 @@ from solprop.physdata import Mixture
 from solprop.physdata.selection import MaterialManifest
 from solprop.spatial import SpatialMedium
 from solprop.stepper.settings import StepperSettings
-from solprop.translate.coupling import frame_record
+from solprop.translate.coupling import crystal_frame_record, frame_record
 from solprop.translate.envelope_plasma import assembly_record
 from solprop.translate.flux import flux_record
 from solprop.translate.plasma_integration import integration_record
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of, tdse_descriptor, transverse_of
+from solprop.translate.routes import (
+    crystal_tables_of,
+    flux_of,
+    tdse_descriptor,
+    transverse_of,
+)
 from solprop.translate.run_request import RunRequest
 
 if TYPE_CHECKING:
@@ -403,6 +408,8 @@ def _plane_frame(
     - ``frame``: the run's frame, or ``None`` for the co-moving one.
     - Returns: the record, or ``None`` for an operator supplied without frame tables.
     """
+    if crystal_tables_of(problem.route) is not None:
+        return crystal_frame_record(problem.linear)
     # The co-moving frame keeps the carrier phase exactly when a harmonic term is
     # present, and then measures its delay from zero frequency (`frame_origin`).
     # `assemble` chose it from the declared responses and checked that choice against

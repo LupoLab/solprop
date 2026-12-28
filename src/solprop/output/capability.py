@@ -210,16 +210,20 @@ CRYSTAL_READERS: frozenset[str] = frozenset(
         "laboratory_field",
         "branch_amplitudes",
         "crystal_statistic",
+        "crystal_exit",
+        "field_plane",
     }
 )
 """The readers a crystal file admits, by name; every other reader is refused.
 
 A crystal file's mode axis holds equal-flux branch amplitudes in V/m per transverse
 column, which no reader of modal or spatial columns interprets (SEP 8 section 5.6):
-only the readers of the file's layout and of :mod:`solprop.processing.crystal` read
-it. A separate set from the statistics :data:`ACCESSOR_WHITELIST` admits, because
-the readers named ``energy`` and ``peak_power`` read columns as modes in sqrt(W)
-while the statistics of those names are crystal statistics.
+only the readers of the file's layout, of :mod:`solprop.processing.crystal` and of
+the field outside its exit face (:func:`solprop.processing.crystal_exit.crystal_exit`,
+and ``field_plane`` with ``exit=``) read it. A separate set from the statistics
+:data:`ACCESSOR_WHITELIST` admits, because the readers named ``energy`` and
+``peak_power`` read columns as modes in sqrt(W) while the statistics of those names are
+crystal statistics.
 """
 
 _WHITELISTED: frozenset[str] = frozenset(

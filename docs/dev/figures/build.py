@@ -941,6 +941,7 @@ MODULES = {
                 "plane_file",
                 "scans",
                 "crystal",
+                "crystal_exit",
             ),
         ),
         Module(

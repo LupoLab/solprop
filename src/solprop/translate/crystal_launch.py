@@ -196,6 +196,7 @@ from solprop.translate.crystal_external import (
     share_on_no_column,
 )
 from solprop.translate.crystal_face import (
+    LIT_BIN,
     active_bins,
     column_tiles,
     complex_outside_index,
@@ -215,9 +216,6 @@ __all__ = [
 
 _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
-
-_LIT_BIN = 1e-6
-"""The share of a beam's strongest bin above which a bin counts as holding light."""
 
 
 class MemberAccount(NamedTuple):
@@ -758,14 +756,13 @@ def _entrance_index(
             "the face's model"
         )
         raise TranslationError(msg)
-    # A bin holds light above 1e-6 of a beam's strongest one.
     lit = np.zeros(grid.n_omega, dtype=bool)
     for beam in beams:
         temporal = cast(
             "Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam
         )
         power = np.max(np.abs(np.asarray(temporal.build(grid))) ** 2, axis=(0, 1))
-        lit |= power > _LIT_BIN * np.max(power)
+        lit |= power > LIT_BIN * np.max(power)
     return complex_outside_index(entrance.outside, grid, lit=lit)
 
 

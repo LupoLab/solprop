@@ -32,7 +32,10 @@ whole columns at a time (:func:`column_tiles`), so that the 4-vectors and maps o
 large grid are never held together.
 """
 
+import math
 from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float, Int
@@ -52,7 +55,10 @@ from solprop.spatial import SpatialMedium
 from solprop.translate.crystal import TILE_SAMPLES, BranchTables, crystal_columns
 
 __all__ = [
+    "LIT_BIN",
+    "ExitFluxes",
     "active_bins",
+    "apply_exit",
     "column_tiles",
     "complex_outside_index",
     "crystal_branch_vectors",
@@ -66,6 +72,18 @@ __all__ = [
 
 _LARGEST_LOSS = 1e-4
 """The largest loss of a face's outside medium, averaged over the light (SEP 62 4.4)."""
+
+LIT_BIN = 1e-6
+"""The share of the strongest bin above which a bin counts as holding light."""
+
+_LARGEST_UNMAPPED = 1e-12
+"""The largest share of a state's energy off the crystal's mask, where no map exists."""
+
+_GRAZING_COSINE = 0.1
+"""The cosine of the outside angle below which light counts as grazing (SEP 62 4.3)."""
+
+_LARGEST_GRAZING = 1e-4
+"""The largest share of grazing light a reflectionless exit admits (SEP 62 4.3)."""
 
 
 def active_bins(grid: TimeGrid) -> Int[np.ndarray, " n_active"]:
@@ -283,10 +301,7 @@ def oblique_energy(
     True
     """
     active = active_bins(grid)
-    omega = np.asarray(grid.omega, dtype=np.float64)[active]
-    q_x, q_y = crystal_columns(space)
-    sine = np.hypot(q_x, q_y)[:, None] / (index[active] * omega / C)
-    squared = 1.0 - sine**2
+    squared = _squared_cosine(index, grid, space)
     secant = np.where(squared > 0.0, 1.0, 0.0) / np.sqrt(
         np.abs(squared) + (squared == 0)
     )
@@ -295,11 +310,26 @@ def oblique_energy(
     return np.sum(equal_flux_energy(slanted, grid, space), axis=0)
 
 
+def _squared_cosine(
+    index: Float[np.ndarray, " n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> Float[np.ndarray, "n_modes n_active"]:
+    """Return ``cos^2(theta)`` outside on the active bins; negative if evanescent."""
+    active = active_bins(grid)
+    omega = np.asarray(grid.omega, dtype=np.float64)[active]
+    q_x, q_y = crystal_columns(space)
+    sine = np.hypot(q_x, q_y)[:, None] / (index[active] * omega / C)
+    return 1.0 - sine**2
+
+
 def refuse_absorption(
     index: Complex[np.ndarray, " n_omega"],
     oblique: Float[np.ndarray, " n_omega"],
     energy: float,
     grid: TimeGrid,
+    *,
+    face: Literal["entrance", "exit"] = "entrance",
 ) -> None:
     """Refuse an outside medium that absorbs where the light is (SEP 62 section 4.4).
 
@@ -316,6 +346,8 @@ def refuse_absorption(
         Its energy, in the same unit.
     grid : TimeGrid
         The temporal grid.
+    face : {'entrance', 'exit'}, optional
+        The face the light crosses, which the refusal names.
 
     Raises
     ------
@@ -340,10 +372,14 @@ def refuse_absorption(
     if average <= _LARGEST_LOSS:
         return
     worst = int(np.argmax(shares))
+    crossing, light = {
+        "entrance": ("launched", "of every beam from outside"),
+        "exit": ("that leaves", "that leaves"),
+    }[face]
     msg = (
-        "the medium outside the entrance face absorbs the light launched through it: "
-        "|Im n| / (Re n cos^2(theta)), averaged over the energy of every beam from "
-        f"outside, is {average:.3e}, above {_LARGEST_LOSS:g}, most of it from the "
+        f"the medium outside the {face} face absorbs the light {crossing} through it: "
+        f"|Im n| / (Re n cos^2(theta)), averaged over the energy {light}, is "
+        f"{average:.3e}, above {_LARGEST_LOSS:g}, most of it from the "
         f"light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, where |Im n| / Re n "
         f"is {loss[worst]:.3e}. Keep the light clear of that wavelength, or state a "
         "medium with a real index if its absorption is to be neglected"
@@ -590,3 +626,192 @@ def equal_flux_energy(
         power = np.abs(amplitudes[tile]) ** 2
         density += np.einsum("c,cjw->jw", column[tile], power)
     return 0.5 * EPS0 * C * weights * density
+
+
+@dataclass(frozen=True, eq=False)
+class ExitFluxes:
+    """The energies of a crystal state at its exit face, per bin (SEP 62 section 4.6).
+
+    ``inside = transmitted + reflected + totally_reflected`` in every bin. In J on a
+    Cartesian grid, J/m on a line and J/m^2 on the plane wave.
+
+    Attributes
+    ----------
+    inside : numpy.ndarray
+        The crystal's energy at the face, shape (n_omega,).
+    transmitted : numpy.ndarray
+        The energy that leaves, the outside waves' axial flux, shape (n_omega,).
+    reflected : numpy.ndarray
+        ``|a|^2 - |b|^2`` of the waves that propagate outside, shape (n_omega,): a
+        Fresnel face's reflection, and zero to rounding, of either sign, for a
+        reflectionless one.
+    totally_reflected : numpy.ndarray
+        The energy of the waves that are evanescent outside, shape (n_omega,).
+    grazing_share : float
+        The share of the transmitted energy at ``cos(theta) < 0.1`` outside, within 5.7
+        degrees of grazing; 0 if nothing leaves.
+    index : numpy.ndarray
+        The outside medium's real index the face used, shape (n_omega,); 1 off the
+        active band.
+    """
+
+    inside: Float[np.ndarray, " n_omega"]
+    transmitted: Float[np.ndarray, " n_omega"]
+    reflected: Float[np.ndarray, " n_omega"]
+    totally_reflected: Float[np.ndarray, " n_omega"]
+    grazing_share: float
+    index: Float[np.ndarray, " n_omega"]
+
+
+def apply_exit(
+    face: Face,
+    tables: BranchTables,
+    state: Complex[np.ndarray, "n_modes 2 n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], ExitFluxes]:
+    """Carry a crystal state out through a face, and account for its energy.
+
+    ``b = T_out a`` per column and bin (SEP 62 section 4.6). A wave that is evanescent
+    outside is totally reflected: it transmits nothing under either model.
+
+    Parameters
+    ----------
+    face : Face
+        The exit face.
+    tables : BranchTables
+        The run's branch tables on `grid` and `space`.
+    state : numpy.ndarray
+        The branch amplitudes at the face, V/m equal-flux, shape (n_modes, 2,
+        n_omega), either convention.
+    grid : TimeGrid
+        The run's temporal grid.
+    space : PlaneWaveGrid or FreeGrid
+        The run's transverse grid.
+
+    Returns
+    -------
+    amplitudes : numpy.ndarray
+        ``(b_s, b_p)`` outside, V/m equal-flux, shape (n_modes, 2, n_omega), in the
+        convention of `state`.
+    fluxes : ExitFluxes
+        The energies per bin and the grazing share.
+
+    Raises
+    ------
+    TranslationError
+        If the state's energy is not finite, or more than 1e-12 of it lies off the
+        crystal's mask; if the outside medium is not homogeneous, has no positive real
+        index where the light is (:func:`complex_outside_index`) or absorbs the light
+        that leaves (:func:`refuse_absorption`); or if a reflectionless face transmits
+        more than 1e-4 of the energy at grazing angles (SEP 62 section 4.3).
+
+    Examples
+    --------
+    An isotropic medium of index 1.5 into vacuum transmits 4 n / (1 + n)^2:
+
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.crystal.face import Face
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.spatial import SpatialMedium
+    >>> from solprop.translate.crystal import BranchTables
+    >>> from solprop.translate.crystal_face import apply_exit
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
+    >>> field = np.zeros((1, 3, 2, grid.n_omega))
+    >>> field[0, 0, 0] = field[0, 1, 1] = 1.5**-0.5  # equal flux at index 1.5
+    >>> tables = BranchTables(field, grid.active_mask[None, :],
+    ...     np.tile(1.5 * grid.omega / C, (1, 2, 1)), 0)
+    >>> state = np.where(grid.active_mask, 1.0 + 0j, 0.0) * np.ones((1, 2, 1))
+    >>> _, fluxes = apply_exit(
+    ...     Face(SpatialMedium(), "fresnel"), tables, state, grid, PlaneWaveGrid())
+    >>> round(float(fluxes.transmitted.sum() / fluxes.inside.sum()), 6)
+    0.96
+    """
+    inside = np.sum(equal_flux_energy(state, grid, space), axis=0)
+    _refuse_unmapped(state, tables, float(np.sum(inside)), grid, space)
+    lit = inside > LIT_BIN * np.max(inside)
+    medium_index = complex_outside_index(face.outside, grid, lit=lit)
+    index = np.real(medium_index)
+    active = active_bins(grid)
+    amplitudes = np.zeros(state.shape, dtype=np.complex128)
+    trapped = np.zeros(state.shape, dtype=np.complex128)
+    for tile in column_tiles(grid, state.shape[0]):
+        maps = crystal_face_maps(face, tables, grid, space, index=index, columns=tile)
+        arriving = state[tile][..., active]
+        # The pair last, as a column vector per sample.
+        crossing = maps.exit @ np.moveaxis(arriving, 1, 2)[..., None]
+        amplitudes[tile][..., active] = np.moveaxis(crossing[..., 0], 2, 1)
+        beyond = tables.admitted[tile][:, active] & ~maps.propagating
+        trapped[tile][..., active] = np.where(beyond[:, None, :], arriving, 0.0)
+    transmitted = np.sum(equal_flux_energy(amplitudes, grid, space), axis=0)
+    totally_reflected = np.sum(equal_flux_energy(trapped, grid, space), axis=0)
+    leaving = float(np.sum(transmitted))
+    grazing = 0.0
+    if leaving > 0.0:
+        grazing = _grazing_energy(amplitudes, index, grid, space) / leaving
+        _refuse_grazing(face, grazing)
+        oblique = oblique_energy(amplitudes, index, grid, space)
+        refuse_absorption(medium_index, oblique, leaving, grid, face="exit")
+    fluxes = ExitFluxes(
+        inside=inside,
+        transmitted=transmitted,
+        reflected=inside - totally_reflected - transmitted,
+        totally_reflected=totally_reflected,
+        grazing_share=grazing,
+        index=index,
+    )
+    return amplitudes, fluxes
+
+
+def _refuse_unmapped(
+    state: Complex[np.ndarray, "n_modes 2 n_omega"],
+    tables: BranchTables,
+    total: float,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> None:
+    """Refuse a state with light where the branch tables hold no field to map."""
+    if not math.isfinite(total):
+        msg = (
+            f"the energy of the crystal's state at the exit face is {total}: the state "
+            "holds a value that is not finite or whose square overflows"
+        )
+        raise TranslationError(msg)
+    unmapped = np.where(tables.admitted[:, None, :], 0.0, state)
+    lost = float(np.sum(equal_flux_energy(unmapped, grid, space)))
+    if lost > _LARGEST_UNMAPPED * total:
+        msg = (
+            f"the state at the exit face holds {lost / total:.3e} of its energy on "
+            "samples off the crystal's mask, where the run has no branches and the "
+            f"exit no map (at most {_LARGEST_UNMAPPED:g} is admitted). A run keeps "
+            "them at zero: this state is not one of the run whose tables were given"
+        )
+        raise TranslationError(msg)
+
+
+def _grazing_energy(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    index: Float[np.ndarray, " n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> float:
+    """Return the energy of the outside waves at ``cos(theta) < 0.1``."""
+    active = active_bins(grid)
+    steep = _squared_cosine(index, grid, space) < _GRAZING_COSINE**2
+    grazing = np.zeros_like(amplitudes)
+    grazing[..., active] = np.where(steep[:, None, :], amplitudes[..., active], 0.0)
+    return float(np.sum(equal_flux_energy(grazing, grid, space)))
+
+
+def _refuse_grazing(face: Face, share: float) -> None:
+    """Refuse a reflectionless exit whose light leaves too close to grazing."""
+    if face.model == "reflectionless" and share > _LARGEST_GRAZING:
+        msg = (
+            f"a reflectionless exit would transmit {share:.3e} of the light that "
+            f"leaves within 5.7 degrees of grazing (cos(theta) < {_GRAZING_COSINE:g} "
+            f"outside), above {_LARGEST_GRAZING:g}: a real face reflects most of that "
+            'light, and this model none of it. Use the model "fresnel", which '
+            "reflects it"
+        )
+        raise TranslationError(msg)

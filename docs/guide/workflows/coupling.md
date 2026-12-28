@@ -184,7 +184,8 @@ is not replaced.
 
 The file has its own schema version (`solprop.processing.PLANE_FILE_SCHEMA`), and a file
 of any other version is refused by name. A plane's live medium has no file form, so a plane
-holding one is refused: read the run without `source=`. That means a loaded plane cannot
+holding one is refused: read the run without `source=`, or, for a crystal run's exit
+plane, save it without its medium as the message shows. That means a loaded plane cannot
 resolve its metric again on another temporal grid, and `regrid` gives it an `unknown`
 metric there. Planar planes and runs with the modified noise model are refused as
 `field_plane` refuses them. A recipe can't yet name a saved plane as its launch.
