@@ -344,9 +344,7 @@ def overlap(
     >>> np.round(overlap(one, two), 6).tolist()  # (1 + n) / (2 sqrt n) on the diagonal
     [[1.020621, 0.0], [0.0, 1.020621]]
     """
-    return np.einsum("...ia,ij,...jb->...ab", outside, FLUX_FORM, inside) / (
-        2.0 * _ADMITTANCE
-    )
+    return np.swapaxes(outside, -1, -2) @ (FLUX_FORM / (2.0 * _ADMITTANCE)) @ inside
 
 
 @dataclass(frozen=True)
@@ -538,5 +536,5 @@ def entrance_reflection(
     >>> np.round(entrance_reflection(back, two, a), 6).tolist()  # r_s = -0.2
     [-0.2, 0.0]
     """
-    left = -np.einsum("...ia,ij->...aj", backward, FLUX_FORM) / (2.0 * _ADMITTANCE)
-    return np.einsum("...aj,...jb,...b->...a", left, inside, amplitudes)
+    # From 0.0, not negated: a zero amplitude is 0.0 and not -0.0.
+    return 0.0 - (overlap(backward, inside) @ amplitudes[..., None])[..., 0]

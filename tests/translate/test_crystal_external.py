@@ -274,11 +274,12 @@ def test_the_face_maps_follow_the_columns(model):
         Face(AIR, model), tables, GRID, space, index=INDEX, columns=columns
     )
     n_columns = columns.stop - columns.start
-    assert maps.entrance.shape == (n_columns, GRID.n_omega, 2, 2)
-    omega = np.asarray(GRID.omega)
+    active = np.flatnonzero(GRID.active_mask)
+    assert maps.entrance.shape == (n_columns, active.size, 2, 2)
+    omega = np.asarray(GRID.omega)[active]
     stored_x = np.tile(np.asarray(space.k_x), space.n_y)[columns, None]
     stored_y = np.repeat(np.asarray(space.k_y), space.n_x)[columns, None]
-    admitted = tables.admitted[columns]
+    admitted = tables.admitted[columns][:, active]
     live = admitted & (stored_x**2 + stored_y**2 < (omega / C) ** 2)
     assert np.array_equal(maps.propagating, live)
     # The grid holds columns the crystal carries and total reflection keeps inside.
@@ -293,8 +294,8 @@ def test_the_face_maps_follow_the_columns(model):
         forward, _, _ = outside_vectors(np.asarray(1.0), *at)
         backward, _, _ = outside_vectors(np.asarray(1.0), *at, direction=-1)
         inside = branch_vectors(
-            tables.field_map[columns][column, :, :, position],
-            tables.k_z[columns][column, :, position],
+            tables.field_map[columns][column, :, :, active[position]],
+            tables.k_z[columns][column, :, active[position]],
             *at,
         )
         # The magnetic rows in units of the electric ones, for the conditioning.

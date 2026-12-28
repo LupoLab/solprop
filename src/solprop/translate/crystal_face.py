@@ -423,9 +423,8 @@ def crystal_face_maps(
     """Return the maps between a face's outside medium and a crystal run's branches.
 
     On a tile of columns, from the run's own gauged tables. A sample is live where the
-    outside medium propagates it and the crystal's mask admits it; elsewhere, and off
-    the active band, every map is zero. The maps are real and apply to amplitudes in
-    either convention.
+    outside medium propagates it and the crystal's mask admits it; elsewhere every map
+    is zero. The maps are real and apply to amplitudes in either convention.
 
     Parameters
     ----------
@@ -450,7 +449,8 @@ def crystal_face_maps(
     Returns
     -------
     FaceMaps
-        Arrays of shape (n_columns, n_omega, 2, 2) and (n_columns, n_omega).
+        On the :func:`active_bins` alone: arrays of shape (n_columns, n_active, 2, 2)
+        and (n_columns, n_active).
 
     Examples
     --------
@@ -472,7 +472,7 @@ def crystal_face_maps(
     >>> face = Face(SpatialMedium(), "reflectionless")
     >>> maps = crystal_face_maps(face, tables, grid, PlaneWaveGrid(),
     ...     index=outside_index(face.outside, grid), columns=slice(0, 1))
-    >>> maps.entrance[0, np.flatnonzero(grid.active_mask)[0]].round(12).tolist()
+    >>> maps.entrance[0, 0].round(12).tolist()
     [[0.0, 1.0], [1.0, 0.0]]
     """
     active = active_bins(grid)
@@ -482,22 +482,7 @@ def crystal_face_maps(
     if inside is None:
         inside = crystal_branch_vectors(tables, grid, space, columns=columns)
     live = propagating & tables.admitted[columns][:, active]
-    maps = face_maps(vectors, inside, live, face.model)
-
-    def _on_every_bin(values: np.ndarray) -> np.ndarray:
-        """Place the active bins' values among zeros."""
-        shape = (values.shape[0], grid.n_omega, *values.shape[2:])
-        full = np.zeros(shape, dtype=values.dtype)
-        full[:, active] = values
-        return full
-
-    return FaceMaps(
-        entrance=_on_every_bin(maps.entrance),
-        exit=_on_every_bin(maps.exit),
-        overlap=_on_every_bin(maps.overlap),
-        propagating=_on_every_bin(maps.propagating),
-        model=maps.model,
-    )
+    return face_maps(vectors, inside, live, face.model)
 
 
 def sp_to_transverse(

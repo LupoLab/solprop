@@ -899,16 +899,15 @@ def _crossed(
             columns=tile,
             inside=inside,
         )
-        amplitudes[tile] = np.einsum("cwij,cjw->ciw", maps.entrance, formed[tile])
+        # The pair last, as a column vector per sample.
+        incident = np.moveaxis(formed[tile][..., active], 1, 2)[..., None]
+        crossing = (maps.entrance @ incident)[..., 0]
+        amplitudes[tile][..., active] = np.moveaxis(crossing, 2, 1)
         if fresnel:
             backward, _, _ = outside_vectors(
                 index[active], omega, q_x[tile, None], q_y[tile, None], direction=-1
             )
-            reflected = entrance_reflection(
-                backward,
-                inside,
-                np.moveaxis(amplitudes[tile][..., active], 1, 2),
-            )
+            reflected = entrance_reflection(backward, inside, crossing)
             returned[tile][..., active] = np.moveaxis(reflected, 2, 1)
     energy = float(np.sum(equal_flux_energy(returned, grid, space)))
     if not fresnel:
