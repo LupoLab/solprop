@@ -24,6 +24,7 @@ import dataclasses
 import gc
 import math
 import re
+import threading
 import tracemalloc
 
 import numpy as np
@@ -41,6 +42,7 @@ from builders import (
 )
 from crystal_route_cases import box_of_columns
 from runtime_types import unchecked
+from solprop import _process
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     BRANCH_BELOW_CUTOFF,
@@ -151,9 +153,13 @@ def _solve(permittivity: np.ndarray, omega, k_x, k_y):
 
 
 def _branch_rounding(
-    permittivity: np.ndarray, omega: np.ndarray, q: tuple[float, float]
+    permittivity: np.ndarray,
+    omega: np.ndarray,
+    q: tuple[float, float] | tuple[np.ndarray, np.ndarray],
 ) -> np.ndarray:
     """The rounding bound of one branch field at each bin, relative to its size.
+
+    `q` is one wavevector for every bin, or one for each.
 
     ``gamma(64)`` times ``cond(V) ||K|| / (omega / c)`` of the scaled Berreman
     eigenproblem (the flux normalisation's bound, as the branches' own tests take
@@ -305,6 +311,75 @@ def test_tables_do_not_depend_on_the_tile_size(monkeypatch):
         assert np.array_equal(getattr(tiled, name), getattr(reference, name)), name
     assert tiled.anchor_bin == reference.anchor_bin
     assert not np.all(reference.admitted[:, _ACTIVE])  # samples off the mask
+
+
+def test_tables_do_not_depend_on_the_thread_count(monkeypatch):
+    # The tiles write their own columns and no others, so four threads give the tables
+    # of one. The fields and roots are matched floating-point computations
+    # (docs/dev/testing.md section 3, class R), compared within each sample's
+    # eigensolver rounding (_branch_rounding); the mask, the zeros off it and the
+    # anchor are structural, so exact. The size from which the tiles thread is lifted
+    # for the test.
+    medium = uniaxial_medium(1.6, 1.5)
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", 3 * _ACTIVE.size)
+    monkeypatch.setattr(_process, "PARALLEL_BYTES", 0)
+    solve, solvers = crystal._solve_tile, set()
+    # The first tile of each thread's run waits for another thread's.
+    gate, claim = threading.Barrier(2, timeout=30), threading.Lock()
+
+    def traced(*args, **kwargs):
+        # The lock lets two threads claim a place, never three; none waits holding it.
+        with claim:
+            first = threading.get_ident() not in solvers and len(solvers) < 2
+            if first:
+                solvers.add(threading.get_ident())
+        if first:
+            gate.wait()
+        return solve(*args, **kwargs)
+
+    def budget(threads):
+        # Set here, not read from the machine, which may allow one CPU only.
+        fixed = _process.ThreadBudget(threads, "test")
+        monkeypatch.setattr(_process, "thread_budget", lambda: fixed)
+
+    budget(1)
+    reference = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
+    budget(4)
+    monkeypatch.setattr(crystal, "_solve_tile", traced)
+    threaded = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
+    assert len(solvers) == 2
+    assert threaded.anchor_bin == reference.anchor_bin
+    assert np.array_equal(threaded.admitted, reference.admitted)
+    column, bin_ = np.nonzero(reference.admitted)
+    assert column.size > 0
+    off = ~reference.admitted
+    for tables in (threaded, reference):
+        assert np.all(np.moveaxis(tables.field_map, -1, 1)[off] == 0.0)
+        assert np.all(np.moveaxis(tables.k_z, -1, 1)[off] == 0.0)
+
+    omega = _GRID.omega[bin_]
+    q_x, q_y = crystal.crystal_columns(_WIDE_SPACE)
+    rounding = _branch_rounding(
+        medium.permittivity_lab(omega, _ALONG_X), omega, (q_x[column], q_y[column])
+    )
+    # 1.2e-12 to 1.7e-12 here, set by the eigenproblem's conditioning alone.
+    assert np.max(rounding) < 1e-11
+    field = reference.field_map[column, :, :, bin_]
+    assert_within(
+        threaded.field_map[column, :, :, bin_],
+        field,
+        (rounding * np.linalg.norm(field, axis=(1, 2)))[:, None, None],
+        what="field_map",
+        elementwise=True,
+    )
+    # The roots are the eigenvalues, so their rounding is absolute in omega / c.
+    assert_within(
+        threaded.k_z[column, :, bin_],
+        reference.k_z[column, :, bin_],
+        (rounding * omega / C)[:, None],
+        what="k_z",
+        elementwise=True,
+    )
 
 
 def test_degeneracy_is_checked_before_any_branch_is_solved(monkeypatch):
