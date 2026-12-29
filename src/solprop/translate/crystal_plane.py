@@ -62,8 +62,10 @@ from solprop.coupling.plane import (
 )
 from solprop.coupling.port import plane_grid_refusal, plane_medium_refusal
 from solprop.coupling.position import (
+    WRAPPED_SHARE,
     crossing_shares,
     flux_content,
+    judge_crossing,
     translation_factor,
 )
 from solprop.crystal.face import Face
@@ -98,9 +100,6 @@ of 3.3e-18 s."""
 _UNMOVED = 1e-12
 """The largest offset of a beam from the run's axis that counts as none, m: that of
 :func:`~solprop.coupling.coupler.couple`."""
-
-_WRAPPED = 1e-4
-"""The share of a member's energy that a move may take past the window's edge or end."""
 
 _BOX_SHARE = 1e-6
 """The least share outside the product box that is warned about: a split run's own exit
@@ -475,18 +474,19 @@ def _refuse_crossing(
     edge: str,
     remedy: str,
 ) -> None:
-    """Refuse the shares of a move by the two rules of SEP 62 section 4.8.
+    """Refuse the shares of a move that :func:`judge_crossing` does not admit.
 
     - ``shares``: after the move beyond the inner window, there before it, and past the
       window's edge; NaN passes neither rule.
     """
-    after, before, past = shares
-    if not past <= _WRAPPED:
-        share, allowed, where = past, _WRAPPED, edge
-    elif not after <= max(_WRAPPED, before):
-        share, allowed, where = after, max(_WRAPPED, before), inner
-    else:
+    admitted, allowed = judge_crossing(shares)
+    if admitted:
         return
+    after, _, past = shares
+    if past <= WRAPPED_SHARE:
+        share, where = after, inner
+    else:
+        share, allowed, where = past, WRAPPED_SHARE, edge
     msg = (
         f"{cause}, which carries {share:.3e} of its energy {where}, above "
         f"{allowed:.3e}. The move is periodic, and light that leaves on one side would "

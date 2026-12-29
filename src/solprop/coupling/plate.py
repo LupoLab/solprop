@@ -56,7 +56,6 @@ from solprop.coupling._measure import (
 )
 from solprop.coupling.flux import column_flux
 from solprop.coupling.plate_radial import (
-    GRAZING,
     SAMPLE_BYTES,
     radial_plate,
     rms_radius,
@@ -73,7 +72,12 @@ from solprop.coupling.position import (
     translation_factor,
 )
 from solprop.coupling.state import ElementReport, ElementResult, SpatialState
-from solprop.crystal.face import FaceModel, inhomogeneity
+from solprop.crystal.face import (
+    GRAZING_COSINE,
+    LARGEST_LOSS,
+    FaceModel,
+    inhomogeneity,
+)
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.plate import (
     PlateCentre,
@@ -101,8 +105,6 @@ _UNMOVED = 1e-12
 """Displacement that counts as none, m: the solver leaves some 1e-20 of its rounding."""
 _UNMODELLED: Final = 1e-4
 """Energy share above which light that the plate cannot carry is refused."""
-_LARGEST_LOSS: Final = 1e-4
-"""Largest energy-averaged ``|Im n| / (Re n cos^2)`` that the real-index faces admit."""
 _WEAK: Final = 1e-4
 """Largest content floor that a message offers.
 
@@ -492,13 +494,13 @@ class LinearPlate:
             )
             shares = loss * np.sum(oblique, axis=0) / light.total
             average = float(np.sum(shares))
-            if average <= _LARGEST_LOSS:
+            if average <= LARGEST_LOSS:
                 continue
             worst = int(np.argmax(shares))
             msg = (
                 f"the {name} medium absorbs the light at the plate's faces, which take "
                 "its real index: |Im n| / (Re n cos^2(theta)), averaged over the "
-                f"energy, is {average:.3e}, above {_LARGEST_LOSS:g}, most of it from "
+                f"energy, is {average:.3e}, above {LARGEST_LOSS:g}, most of it from "
                 f"the light at {_nanometres(light.omega[lit[worst]])} nm, where "
                 f"|Im n| / Re n is {loss[worst]:.3e}. Keep the light clear of that "
                 "wavelength, or state a medium with a real index if its absorption is "
@@ -1226,7 +1228,9 @@ class _Waves:
         outside = _cosine_outside(
             self.solver.rotation, light.k_x[column], light.k_y[column], light.wave[at]
         )
-        grazes = (outside[:, None] < GRAZING) | (waves.cos_inside < GRAZING)
+        grazes = (outside[:, None] < GRAZING_COSINE) | (
+            waves.cos_inside < GRAZING_COSINE
+        )
         lost_as = (waves.totally_reflected, waves.masked, ~waves.facing)
         other = ~(waves.live | np.any(lost_as, axis=0))
         energies = [

@@ -161,7 +161,7 @@ from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling.plane import PlaneGeometry, PlaneReference
 from solprop.crystal.branches import masked_branches
-from solprop.crystal.face import Face
+from solprop.crystal.face import LIT_BIN, Face
 from solprop.crystal.frame import CrystalFrame, frame_group_delay
 from solprop.crystal.gauge import GAUGE_RULE
 from solprop.crystal.labels import BranchLabel, label_rule, root_of_label
@@ -201,7 +201,6 @@ from solprop.translate.crystal_external import (
     share_on_no_column,
 )
 from solprop.translate.crystal_face import (
-    LIT_BIN,
     active_bins,
     complex_outside_index,
     equal_flux_energy,

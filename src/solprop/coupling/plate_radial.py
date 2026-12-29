@@ -40,12 +40,12 @@ from solprop._process import parallel_rows
 from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
 from solprop.coupling.plate_wrap import ModeMoves, mode_parts
+from solprop.crystal.face import GRAZING_COSINE
 from solprop.crystal.plate import PlateSolver, PlateTransfer
 from solprop.exceptions import CouplingError, RadialPlateWarning
 from solprop.grid import RadialGrid
 
 __all__ = [
-    "GRAZING",
     "SAMPLE_BYTES",
     "PlateLosses",
     "RadialPlate",
@@ -63,12 +63,6 @@ _MOST: Final = 128
 
 _SETTLED: Final = 0.1
 """The change of a settled estimate, over the larger of itself and the level."""
-
-GRAZING: Final = 0.1
-"""Cosine of the angle to the normal below which a wave grazes a face.
-
-There a reflectionless face passes light that a real one mostly reflects.
-"""
 
 _NO_LIGHT: Final = 1e-8
 """Share of the energy below which a mode counts as dark.
@@ -473,8 +467,8 @@ class _Rings:
         """Return the flux of each wave that grazes a face, outside or inside."""
         parts = mode_parts(waves.direction, axes[..., 0], axes[..., 1])
         slow, fast = (np.abs(one) ** 2 for one in parts)
-        outside = k_z < GRAZING * np.hypot(k_z, kappa)
-        inside = waves.cos_inside < GRAZING
+        outside = k_z < GRAZING_COSINE * np.hypot(k_z, kappa)
+        inside = waves.cos_inside < GRAZING_COSINE
         # A dark wave's field on the plate's axes is zero.
         return slow * (outside | inside[..., 0]) + fast * (outside | inside[..., 1])
 

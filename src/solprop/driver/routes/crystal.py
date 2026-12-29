@@ -166,6 +166,7 @@ __all__ = [
     "cone_report",
     "coupling_record",
     "crystal_kind_name",
+    "crystal_medium_text",
     "crystal_report",
     "crystal_translation",
     "cutoff_fraction_for_angle",
@@ -174,7 +175,6 @@ __all__ = [
     "from_crystal",
     "launch_identity",
     "launch_text",
-    "medium_text",
     "monitor_columns",
     "native_refusal",
     "orientation_text",
@@ -2901,7 +2901,7 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
         ("space", repr(spec.space)),
         (
             "medium",
-            medium_text(
+            crystal_medium_text(
                 medium.optic_class,
                 [(model.name, model.source) for model in medium.permittivity],
                 medium.source,
@@ -2984,7 +2984,7 @@ def summary_rows(
         ("representation", representation(problem)),
         (
             "medium",
-            medium_text(
+            crystal_medium_text(
                 str(medium["optic_class"]),
                 list(zip(names, sources, strict=True)),
                 str(medium["source"]),
@@ -3064,7 +3064,7 @@ def representation(problem: PropagationProblem) -> str:
     )
 
 
-def medium_text(
+def crystal_medium_text(
     optic_class: str,
     models: list[tuple[str, str]],
     source: str,
@@ -3102,13 +3102,14 @@ def medium_text(
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.driver.routes.crystal import medium_text
-    >>> text = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
-    ...                    np.full((3, 6), 2e-12))
+    >>> from solprop.driver.routes.crystal import crystal_medium_text
+    >>> models = [("o", "a"), ("o", "a"), ("e", "b")]
+    >>> tensor = np.full((3, 6), 2e-12)
+    >>> text = crystal_medium_text("uniaxial", models, "model", tensor)
     >>> text.split("; ")[1:]
     ['principal indices o (a), o (a), e (b)', 'd tensor: model, largest |d_lab| 2 pm/V']
-    >>> kerr = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
-    ...                    np.full((3, 6), 2e-12), chi3=5e-22, chi3_source="a value")
+    >>> kerr = crystal_medium_text(
+    ...     "uniaxial", models, "model", tensor, chi3=5e-22, chi3_source="a value")
     >>> kerr.split("; ")[-1]
     'isotropic instantaneous Kerr term (an approximation): chi3 5e-22 m^2/V^2 (a value)'
     """
