@@ -1005,4 +1005,6 @@ def test_a_wave_that_the_bulk_takes_whole_has_met_the_entrance(face):
     taken = waves.absorbed(np.array([[0.6, 0.8j]]))
     # Rounding.
     assert taken[0] == pytest.approx(entered, rel=1e-12)
-    assert np.max(np.abs(waves.jones)) < 1e-100
+    # And nothing comes out: zero, not a very small number.
+    for passed in (waves.jones, waves.middle, waves.attenuation):
+        assert not np.any(passed)
