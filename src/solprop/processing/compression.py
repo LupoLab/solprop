@@ -51,10 +51,12 @@ from solprop.optics import (
 from solprop.output.capability import capability_of, compression_refusal
 from solprop.output.store import Output
 from solprop.processing import spectra, time
+from solprop.processing._saved import (
+    stored_spectrum,
+)
 from solprop.processing.axes import (
     _check_mode_index,
     _keep_index,
-    _plane_field,
     _plane_index,
     grid_of,
     refuse_crystal,
@@ -440,7 +442,7 @@ def _pulse_of(
         _require_modal(output)
         working = grid_of(output)
         index = _plane_index(output, plane, z)
-        stored = _plane_field(output, index, None, convention="fft")
+        stored = stored_spectrum(output, index, None, convention="fft")
     elif grid is not None and spectrum is not None:
         if z is not None or plane is not None:
             msg = "plane and z select a plane of an output; a spectrum is one plane"
@@ -512,7 +514,7 @@ def apply_transfer(
     grid = grid_of(output)
     index = _plane_index(output, plane, z)
     stored = _select_modes(
-        _plane_field(output, index, None, convention="optics"), modes
+        stored_spectrum(output, index, None, convention="optics"), modes
     )
     keep = _keep_index(grid, "active")
     omega = grid.omega[keep]

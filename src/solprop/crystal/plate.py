@@ -57,8 +57,8 @@ from jaxtyping import Bool, Complex, Float, Int
 from solprop._validation import choice, positive
 from solprop.constants import EPS0, C
 from solprop.crystal.branches import (
-    _REAL_ROOT_TOLERANCE,
     BRANCH_EVANESCENT,
+    REAL_ROOT_TOLERANCE,
     berreman_matrices,
     masked_branches,
 )
@@ -843,7 +843,7 @@ class PlateSolver:
                 eps[some], omega[some], q_x[some], q_y[some]
             )
             imaginary = np.abs(np.imag(np.linalg.eigvals(matrices)))
-            floor = _REAL_ROOT_TOLERANCE * omega[some, None] / C
+            floor = REAL_ROOT_TOLERANCE * omega[some, None] / C
             evanescent[some] = np.all(imaginary > floor, axis=-1)
         vectors = branch_vectors(electric, roots, omega, q_x, q_y)
         return _Inside(vectors, roots, admitted, evanescent, electric)

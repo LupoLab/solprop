@@ -17,6 +17,7 @@ from solprop.output.records import Convention, GridRecord
 from solprop.output.store import FieldRetention
 from solprop.processing import axes
 from solprop.processing._examples import example_grid, example_output, gvd_phase
+from solprop.processing._saved import nearest_plane_index, stored_spectrum
 
 
 @pytest.mark.parametrize("kind", ["envelope", "field"])
@@ -155,7 +156,7 @@ def test_layout_reports_the_shape_of_a_run(synthetic):
 
 def test_nearest_plane_needs_a_saved_plane():
     with pytest.raises(OutputError, match="no saved plane"):
-        axes._nearest_plane(MemoryOutput(), 0.0)
+        nearest_plane_index(MemoryOutput(), 0.0)
 
 
 @pytest.mark.parametrize(
@@ -164,7 +165,7 @@ def test_nearest_plane_needs_a_saved_plane():
 )
 def test_plane_field_refuses_a_plane_it_cannot_name(output, index, z, error, message):
     with pytest.raises(error, match=message):
-        axes._plane_field(output, index, z, convention="fft")
+        stored_spectrum(output, index, z, convention="fft")
 
 
 def test_plane_index_takes_the_last_plane_or_the_nearest_position(output):
@@ -189,13 +190,13 @@ def test_layout_reads_no_field(synthetic, monkeypatch):
 
 
 def test_plane_field_counts_a_negative_index_from_the_end(output):
-    last = axes._plane_field(output, -1, None, convention="fft")
-    assert np.array_equal(last, axes._plane_field(output, 4, None, convention="fft"))
+    last = stored_spectrum(output, -1, None, convention="fft")
+    assert np.array_equal(last, stored_spectrum(output, 4, None, convention="fft"))
 
 
 def test_plane_field_selects_by_position(output):
-    by_z = axes._plane_field(output, None, 0.049, convention="fft")
-    assert np.array_equal(by_z, axes._plane_field(output, 2, None, convention="fft"))
+    by_z = stored_spectrum(output, None, 0.049, convention="fft")
+    assert np.array_equal(by_z, stored_spectrum(output, 2, None, convention="fft"))
 
 
 class _ProtocolOnly:
@@ -271,17 +272,17 @@ def test_a_handler_that_is_not_a_store_reads_its_planes_by_index_and_position(me
     # The same stored rows read through either path: exact.
     for index in (1, -1):
         assert np.array_equal(
-            axes._plane_field(view, index, None, convention="fft"),
-            axes._plane_field(memory, index, None, convention="fft"),
+            stored_spectrum(view, index, None, convention="fft"),
+            stored_spectrum(memory, index, None, convention="fft"),
         )
     assert np.array_equal(
-        axes._plane_field(view, None, 0.049, convention="fft"),
-        axes._plane_field(memory, 2, None, convention="fft"),
+        stored_spectrum(view, None, 0.049, convention="fft"),
+        stored_spectrum(memory, 2, None, convention="fft"),
     )
     with pytest.raises(OutputError, match="out of range"):
-        axes._plane_field(view, 9, None, convention="fft")
+        stored_spectrum(view, 9, None, convention="fft")
     assert np.array_equal(
-        axes._plane_field(view, None, None, convention="fft"), memory.fields("fft")
+        stored_spectrum(view, None, None, convention="fft"), memory.fields("fft")
     )
 
 
@@ -290,18 +291,18 @@ def test_a_run_keeping_some_fields_answers_for_those_planes_alone(memory):
     # A store reads one plane alone: the kept ones answer, exactly as stored ...
     for index in (0, -1):
         assert np.array_equal(
-            axes._plane_field(partial, index, None, convention="fft"),
-            axes._plane_field(memory, index, None, convention="fft"),
+            stored_spectrum(partial, index, None, convention="fft"),
+            stored_spectrum(memory, index, None, convention="fft"),
         )
     # ... and another plane is refused by name, by index or by position.
     with pytest.raises(OutputError, match="fields='planes'"):
-        axes._plane_field(partial, 2, None, convention="fft")
+        stored_spectrum(partial, 2, None, convention="fft")
     with pytest.raises(OutputError, match="fields='planes'"):
-        axes._plane_field(partial, None, 0.049, convention="fft")
+        stored_spectrum(partial, None, 0.049, convention="fft")
     # A handler that is not a store reads one plane through the protocol too.
     assert np.array_equal(
-        axes._plane_field(_ProtocolOnly(partial), 0, None, convention="fft"),
-        axes._plane_field(memory, 0, None, convention="fft"),
+        stored_spectrum(_ProtocolOnly(partial), 0, None, convention="fft"),
+        stored_spectrum(memory, 0, None, convention="fft"),
     )
 
 

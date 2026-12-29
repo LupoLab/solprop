@@ -51,9 +51,13 @@ from solprop.modes.slab import PlanarGrid
 from solprop.output.capability import capability_of
 from solprop.output.metadata import RunMetadata
 from solprop.output.store import Output, PlaneStore
+from solprop.processing._saved import (
+    plane_reference,
+    run_lineage,
+    selected_plane,
+    stored_spectrum,
+)
 from solprop.processing.axes import (
-    _check_plane_or_z,
-    _plane_field,
     grid_of,
     refuse_crystal,
     spatial_grid_of,
@@ -92,36 +96,6 @@ def _source_part(source: object, name: str) -> object:
         msg = f"source= is a Simulation; {type(source).__name__} has no {name}"
         raise ProcessingError(msg)
     return getattr(source, name)
-
-
-def _selected(output: Output, plane: int | None, z: float | None) -> tuple[int, float]:
-    """Return the index and stored position of the plane a selection names.
-
-    - ``plane``: plane index, negative from the end; ``None``, the last.
-    - ``z``: position that must match a stored plane, m; refused beside a `plane`.
-    - Returns: the index counted from the start, and its stored position in m.
-    """
-    _check_plane_or_z(plane, z)
-    positions = np.asarray(output["z"], dtype=float)
-    if positions.size == 0:
-        msg = "the output holds no saved plane"
-        raise ProcessingError(msg)
-    if z is not None:
-        distance = np.abs(positions - z)
-        index = int(np.argmin(distance))
-        if distance[index] > PLANE_TOLERANCE * max(1.0, abs(z)):
-            msg = (
-                f"no plane is stored at z = {z!r} m; the nearest is at "
-                f"{positions[index]!r} m. Name a stored plane, or save one there"
-            )
-            raise ProcessingError(msg)
-        return index, float(positions[index])
-    plane = -1 if plane is None else plane
-    index = plane + positions.size if plane < 0 else plane
-    if not 0 <= index < positions.size:
-        msg = f"plane {plane} is out of range for {positions.size} saved planes"
-        raise ProcessingError(msg)
-    return index, float(positions[index])
 
 
 @dataclass(frozen=True)
@@ -187,7 +161,7 @@ def _plane_fluence(
     - ``z``: its position in m.
     - Returns: fluence in J/m^2, shape ``(n_nodes,)``, flattened as the run's nodes are.
     """
-    field = _plane_field(output, index, None, convention="fft")
+    field = stored_spectrum(output, index, None, convention="fft")
     flux = _recorded_flux(output, space, z)
     if isinstance(space, PlanarGrid):
         return planar_fluence(field, flux)
@@ -257,7 +231,7 @@ def fluence_map(
     """
     refuse_crystal(output, "fluence_map")
     space = spatial_grid_of(output)
-    index, position = _selected(output, plane, z)
+    index, position = selected_plane(output, plane, z, tolerance=PLANE_TOLERANCE)
     fluence = _plane_fluence(output, index, position, space)
     if isinstance(space, RadialGrid):
         return FluenceMap(fluence, (np.asarray(space.r),), ("r",), position)
@@ -271,35 +245,6 @@ def fluence_map(
         ("y", "x"),
         position,
     )
-
-
-def _lineage(metadata: RunMetadata) -> tuple[str, ...]:
-    """Return the configuration hashes a run descends from, oldest first.
-
-    - Returns: its parent's lineage and its parent, or empty for a run launched
-      directly.
-    """
-    reference = cast("Mapping[str, object]", metadata.reference)
-    parent = reference.get("parent")
-    if not isinstance(parent, Mapping):
-        return ()
-    plane = cast("Mapping[str, object]", parent).get("plane")
-    if not isinstance(plane, Mapping):
-        return ()
-    record = cast("Mapping[str, object]", plane)
-    earlier = tuple(cast("Sequence[str]", record.get("lineage", ())))
-    return (*earlier, cast("str", record["source"]))
-
-
-def _reference_record(metadata: RunMetadata) -> Mapping[str, object]:
-    """Return a run's plane-reference record; refuse a run without one."""
-    if metadata.reference is None:
-        msg = (
-            "this output's record carries no plane-reference record (SEP 31): its "
-            "planes cannot be exchanged"
-        )
-        raise ProcessingError(msg)
-    return metadata.reference
 
 
 def _source_modes(metadata: RunMetadata, source: object) -> Sequence[Mode]:
@@ -597,7 +542,7 @@ def field_plane(
             f"{metadata.simulation_kind!r} run: read its plane without exit="
         )
         raise ProcessingError(msg)
-    record = _reference_record(metadata)
+    record = plane_reference(metadata)
     if metadata.noise is not None and metadata.noise.model == "modified":
         # A modified-noise run injects its one-photon background as a source term
         # and saves the field without it; the auxiliary ``noise_phase`` is what lets
@@ -610,8 +555,8 @@ def field_plane(
             "noise='input' or noise=None to couple the output"
         )
         raise ProcessingError(msg)
-    index, position = _selected(output, plane, z)
-    samples = _plane_field(output, index, None, convention="optics")
+    index, position = selected_plane(output, plane, z, tolerance=PLANE_TOLERANCE)
+    samples = stored_spectrum(output, index, None, convention="optics")
     grid = grid_of(output)
     if metadata.simulation_kind == "slab":
         msg = (
@@ -621,7 +566,7 @@ def field_plane(
         raise ProcessingError(msg)
     reference = reference_at(record, position)
     provenance = PlaneProvenance(
-        metadata.configuration_hash(), index, position, _lineage(metadata), ()
+        metadata.configuration_hash(), index, position, run_lineage(metadata), ()
     )
     geometry = PlaneGeometry(position)
     if metadata.simulation_kind in ("radial", "free"):

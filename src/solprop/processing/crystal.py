@@ -65,7 +65,6 @@ import math
 from collections.abc import Mapping
 from typing import Literal, cast
 
-import h5py
 import numpy as np
 from jaxtyping import Complex, Float, Shaped
 
@@ -73,10 +72,17 @@ from solprop._validation import choice
 from solprop.crystal import GAUGE_RULE, CrystalThresholds
 from solprop.crystal.medium import laboratory_permittivity
 from solprop.exceptions import OutputError
-from solprop.grid import FreeGrid, PlaneWaveGrid
-from solprop.output.hdf5 import HDF5Output
 from solprop.output.store import Output
-from solprop.processing.axes import _nearest_plane, _space_from_record, grid_of
+from solprop.processing._saved import (
+    checked_field_map,
+    crystal_record,
+    crystal_space,
+    group_entries,
+    nearest_plane_index,
+)
+from solprop.processing.axes import (
+    grid_of,
+)
 from solprop.translate.crystal import branch_tiles_from_permittivity, crystal_columns
 
 __all__ = [
@@ -87,45 +93,6 @@ __all__ = [
     "rebuilt_field_map",
     "requested_frame_wavelength",
 ]
-
-_PLANE_WAVE = "solprop.grid.PlaneWaveGrid"
-"""The plane wave's record: its qualified class name, as a crystal record writes it."""
-
-
-def _record(output: Output, name: str) -> Mapping[str, object]:
-    """Return a crystal file's record; refuse a handler that holds none, by name."""
-    metadata = output.metadata
-    if metadata is None:
-        msg = (
-            f"{name} reads a crystal file's record, and the output carries no "
-            "metadata: open the handler with a RunMetadata before reading it"
-        )
-        raise OutputError(msg)
-    if metadata.crystal is None:
-        msg = (
-            f"{name} reads a crystal file, and this is a {metadata.simulation_kind!r} "
-            "run, which holds no crystal record"
-        )
-        raise OutputError(msg)
-    return metadata.crystal
-
-
-def _space(record: Mapping[str, object]) -> PlaneWaveGrid | FreeGrid:
-    """Return the transverse grid a crystal record names, rebuilt from its arguments."""
-    space = record["space"]
-    if not isinstance(space, Mapping):
-        msg = (
-            "the crystal record's entry 'space' must be the transverse grid's record, "
-            f"a mapping with its '__class__', got {space!r}"
-        )
-        raise OutputError(msg)
-    if space.get("__class__") == _PLANE_WAVE:
-        return PlaneWaveGrid()
-    rebuilt = _space_from_record(space)
-    if not isinstance(rebuilt, FreeGrid):
-        msg = f"a crystal record's transverse grid must be a FreeGrid, got {rebuilt!r}"
-        raise OutputError(msg)
-    return rebuilt
 
 
 def _array(record: Mapping[str, object], key: str) -> np.ndarray:
@@ -165,50 +132,12 @@ def _thresholds(record: Mapping[str, object]) -> CrystalThresholds:
     return CrystalThresholds(**cast("Mapping[str, float]", entry))  # pyright: ignore[reportArgumentType] - checked above
 
 
-def _group_entries(output: Output, names: tuple[str, ...]) -> dict[str, np.ndarray]:
-    """Return the named datasets of a file's ``/crystal`` group, those it holds.
-
-    Empty for a handler that is not a file, or a file without the group.
-    """
-    if not isinstance(output, HDF5Output):
-        return {}
-    with h5py.File(output.path, "r") as file:
-        group = file.get("crystal")
-        if not isinstance(group, h5py.Group):
-            return {}
-        return {
-            name: np.asarray(cast("h5py.Dataset", group[name])[()])
-            for name in names
-            if name in group
-        }
-
-
-def _field_map(output: Output, name: str) -> Float[np.ndarray, "n_columns 3 2 n_omega"]:
-    """Return the record's field map; on the plane wave, check the group's copy.
-
-    The plane wave's map is small enough to be held in the record's text and in
-    ``/crystal/field_map`` both; they must agree bit for bit.
-    """
-    record = _record(output, name)
-    field_map = _array(record, "field_map")
-    if isinstance(_space(record), PlaneWaveGrid):
-        group = _group_entries(output, ("field_map",))
-        if "field_map" in group and not np.array_equal(group["field_map"], field_map):
-            msg = (
-                f"{name}: the plane wave's field map in meta/json and its copy in "
-                "/crystal/field_map differ: the file has been altered since the run "
-                "wrote it"
-            )
-            raise OutputError(msg)
-    return field_map
-
-
 def _plane(output: Output, z: float, name: str) -> int:
     """Return the saved plane nearest `z`, as every reader does; refuse a NaN `z`."""
     if math.isnan(z):
         msg = f"{name}: z is NaN, which names no saved plane; give a position in m"
         raise OutputError(msg)
-    return _nearest_plane(output, z)
+    return nearest_plane_index(output, z)
 
 
 def crystal_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omega"]:
@@ -244,7 +173,7 @@ def crystal_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
     >>> crystal_field_map(example_crystal_output()).shape
     (1, 3, 2, 129)
     """
-    return _field_map(output, "crystal_field_map")
+    return checked_field_map(output, "crystal_field_map")
 
 
 def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omega"]:
@@ -308,9 +237,9 @@ def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
     >>> bool(np.array_equal(rebuilt_field_map(output), crystal_field_map(output)))
     True
     """
-    record = _record(output, "rebuilt_field_map")
+    record = crystal_record(output, "rebuilt_field_map")
     rule = record["gauge_rule"]
-    group = _group_entries(output, ("gauge_rule", "anchor_bin"))
+    group = group_entries(output, ("gauge_rule", "anchor_bin"))
     mirrored = {
         "gauge_rule": (
             group["gauge_rule"].item().decode() if "gauge_rule" in group else None,
@@ -337,7 +266,7 @@ def rebuilt_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omeg
         )
         raise OutputError(msg)
     grid = grid_of(output)
-    space = _space(record)
+    space = crystal_space(record)
     active = np.flatnonzero(grid.active_mask)
     omega_active = _array(record, "omega_active")
     if not (
@@ -442,7 +371,7 @@ def _amplitudes(
     output: Output, z: float, convention: str, name: str
 ) -> Complex[np.ndarray, "n_columns 2 n_omega"]:
     """Return the stored amplitudes of the plane `name` asks for, in `convention`."""
-    _record(output, name)
+    crystal_record(output, name)
     stored = "optics" if convention == "optics" else "fft"
     return output.plane_field(_plane(output, z, name), stored)
 
@@ -502,7 +431,7 @@ def laboratory_field(
     >>> field.shape, bool(np.any(field[0, 1] != 0))  # the slow ordinary branch is y
     ((1, 3, 129), True)
     """
-    field_map = _field_map(output, "laboratory_field")
+    field_map = checked_field_map(output, "laboratory_field")
     amplitudes = _amplitudes(
         output, z, "optics" if optics else "kernel", "laboratory_field"
     )
@@ -552,7 +481,7 @@ def crystal_statistic(
     >>> z.shape, energy.shape
     ((1,), (1,))
     """
-    _record(output, "crystal_statistic")
+    crystal_record(output, "crystal_statistic")
     names = output.stat_names
     if name not in names:
         msg = (

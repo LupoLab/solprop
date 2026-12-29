@@ -528,14 +528,15 @@ class ThinLens:
         return _apply_screen(
             state,
             transmission,
-            element=self._label(),
+            element=self.label,
             model_error=self.model_error,
             phase_only=True,
             gradient=gradient,
         )
 
-    def _label(self) -> str:
-        """Return the lens's name in reports and warnings."""
+    @property
+    def label(self) -> str:  # numpydoc ignore=RT01
+        """The lens's name in reports and warnings."""
         focus = (
             f"f={self.focal_length:g} m"
             if isinstance(self.focal_length, float | int)
@@ -718,7 +719,7 @@ class Aperture:
         result = _apply_screen(
             state,
             transmission,
-            element=self._label(),
+            element=self.label,
             model_error=self.model_error,
             phase_only=False,
             notes=(
@@ -733,8 +734,9 @@ class Aperture:
             report=replace(report, diagnostics={**report.diagnostics, **realised}),
         )
 
-    def _label(self) -> str:
-        """Return the aperture's name in reports and warnings."""
+    @property
+    def label(self) -> str:  # numpydoc ignore=RT01
+        """The aperture's name in reports and warnings."""
         outline = f"radius={self.radius:g} m" if self.shape is None else f"{self.shape}"
         return f"Aperture({outline}, {self.kind}, {self.weighting})"
 
@@ -1533,7 +1535,7 @@ class Mirror:
         diagonal[:, 1, 1] = r_s
         jones = np.einsum("ba,kbc,cd->kad", rotation, diagonal, rotation)
         _check_passive_jones(jones, "Mirror")
-        image = self._image(frame)
+        image = self.image(frame)
         flips = (False, False)
         if isinstance(state.space, FreeGrid):
             flips = _mirror_flips(state.space, image)
@@ -1566,8 +1568,20 @@ class Mirror:
             [[p_in @ frame[0], p_in @ frame[1]], [s_axis @ frame[0], s_axis @ frame[1]]]
         )
 
-    def _image(self, frame: Float[np.ndarray, "3 3"]) -> Float[np.ndarray, "2 2"]:
-        """Return the map of positions, on a frame's x and y, that reverses p."""
+    def image(self, frame: Float[np.ndarray, "3 3"]) -> Float[np.ndarray, "2 2"]:
+        """Return the map of positions, on a frame's x and y, that reverses p.
+
+        Parameters
+        ----------
+        frame : numpy.ndarray
+            The incoming plane's local frame, shape ``(3, 3)``, the rows its axes
+            (:attr:`SpatialState.frame`).
+
+        Returns
+        -------
+        numpy.ndarray
+            The mirror's reflection of a position across the beam, shape ``(2, 2)``.
+        """
         rotation = self._rotation(frame)
         return rotation.T @ np.diag([-1.0, 1.0]) @ rotation
 

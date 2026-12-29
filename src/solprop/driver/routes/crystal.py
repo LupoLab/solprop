@@ -76,8 +76,8 @@ from solprop.crystal import (
 from solprop.crystal.face import Face
 from solprop.crystal.launch import CrystalLaunch, member_text
 from solprop.driver.crystal_record import (
-    _remember_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     crystal_record,
+    remember_crystal_record,
 )
 from solprop.driver.routes.crystal_cone import (
     ConeReport,
@@ -170,6 +170,7 @@ __all__ = [
     "crystal_translation",
     "cutoff_fraction_for_angle",
     "describe",
+    "entrance_port",
     "from_crystal",
     "launch_identity",
     "launch_text",
@@ -2702,7 +2703,7 @@ def crystal_translation(
         raise
     # The problem carries the tables, not the crystal its record states: remembered,
     # so that metadata_for without a record derives the one record() writes.
-    _remember_crystal_record(
+    remember_crystal_record(
         translation.problem,
         functools.partial(record, spec),
         functools.partial(coupling_record, spec),
@@ -3325,7 +3326,7 @@ def _realise(
     return realised, tables
 
 
-def _entrance_port(
+def entrance_port(
     grid: TimeGrid,
     space: FreeGrid,
     face: Face | None,
@@ -3334,7 +3335,21 @@ def _entrance_port(
 ) -> InputPort:
     """Return the input port of a crystal run on a line or a Cartesian grid.
 
-    - ``requested``: the envelope grid as given, where the route moved its carrier.
+    Parameters
+    ----------
+    grid : solprop.grid.TimeGrid
+        The run's temporal grid.
+    space : solprop.grid.FreeGrid
+        The run's transverse grid.
+    face : solprop.crystal.face.Face or None
+        The entrance face; without one the port's metric is not known.
+    requested : solprop.grid.EnvelopeGrid or None, optional
+        The envelope grid as given, where the route moved its carrier.
+
+    Returns
+    -------
+    solprop.coupling.port.InputPort
+        The port, which admits the ``crystal`` model alone.
     """
     index = None
     metric = PlaneMetric("unknown", reason="the run has no entrance face")
@@ -3370,7 +3385,7 @@ def _refuse_another_port(
     # A plane wave has no port, and takes no field plane: the launch says so.
     if not bound or isinstance(space, PlaneWaveGrid):
         return
-    if bound != {_entrance_port(grid, space, face).identity}:
+    if bound != {entrance_port(grid, space, face).identity}:
         msg = (
             "this launch was computed for another input port: its field plane was "
             "coupled to a run on other grids or with another entrance face. Give this "

@@ -114,6 +114,7 @@ __all__ = [
     "BRANCH_CROWDED",
     "BRANCH_EVANESCENT",
     "FLUX_FORM",
+    "REAL_ROOT_TOLERANCE",
     "ForwardBranches",
     "MaskedBranches",
     "berreman_matrices",
@@ -137,7 +138,7 @@ _VACUUM_IMPEDANCE = 1.0 / (EPS0 * C)
 _IMPEDANCE_SCALE = np.array([1.0, 1.0, _VACUUM_IMPEDANCE, _VACUUM_IMPEDANCE])
 """Turns ``psi`` into ``(E_x, E_y, Z0 H_x, Z0 H_y)``, every entry in V/m."""
 
-_REAL_ROOT_TOLERANCE = 1e-9
+REAL_ROOT_TOLERANCE = 1e-9
 """Relative to ``omega / c``: a root whose imaginary part is below it counts as real.
 
 SEP 8 does not state this value; it is the implementation's own. After the
@@ -797,7 +798,7 @@ def _classified_roots(
     # Rule 1: rank by flux, the real roots first; the two leading must both be real
     # with positive flux, otherwise a forward root is evanescent.
     flux = _flux_products(np.conj(vectors), vectors)
-    real = np.abs(roots.imag) <= _REAL_ROOT_TOLERANCE * k_0[:, None]
+    real = np.abs(roots.imag) <= REAL_ROOT_TOLERANCE * k_0[:, None]
     ranking = np.argsort(np.where(real, -flux, np.inf), axis=-1)
     forward, backward = ranking[:, :2], ranking[:, 2:]
     propagating = np.take_along_axis(real & (flux > 0.0), forward, axis=-1)

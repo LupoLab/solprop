@@ -562,7 +562,7 @@ class LinearPlate:
         level = strongest[worst] / peak if peak else math.inf
         where = _nanometres(light.omega[worst])
         msg = (
-            f"{self._label()}: {share:.3e} of the energy lies at colours that the "
+            f"{self.label}: {share:.3e} of the energy lies at colours that the "
             f"plate cannot carry, most strongly near {where} nm: {why}. The strongest "
             f"plane wave there holds {level:.3e} of the field's strongest, above "
             f"{max(_RANGE_FLOOR, self.content_floor):g}. Keep the light clear of these "
@@ -826,7 +826,7 @@ class LinearPlate:
             + counts.evanescent
         )
         return close_report(
-            self._label(),
+            self.label,
             measure_energy(state, plane_flux(state)),
             measure_energy(after, plane_flux(after)),
             specified_loss=numbers["face_loss"]
@@ -836,8 +836,9 @@ class LinearPlate:
             extras=ReportExtras(diagnostics=numbers),
         )
 
-    def _label(self) -> str:
-        """Return the plate's name in a report and in a plane's history."""
+    @property
+    def label(self) -> str:  # numpydoc ignore=RT01
+        """The plate's name in a report and in a plane's history."""
         parts = [_material(self.medium)]
         if isinstance(self.medium, CrystalMedium):
             assert self.orientation is not None

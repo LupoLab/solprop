@@ -401,7 +401,7 @@ class OffAxisLedger:
         elif isinstance(element, Alignment):
             self._deliberate = self._deliberate + element.displacement
         elif isinstance(element, Mirror):
-            image = element._image(self._frame)
+            image = element.image(self._frame)
             self._causes = [(name, image @ shift) for name, shift in self._causes]
             self._deliberate = image @ self._deliberate
             self._image = image @ self._image
@@ -508,7 +508,7 @@ def _name(element: ThinLens | Aperture | TransmissionMask) -> str:
     """Return the element's name as its report gives it."""
     if isinstance(element, TransmissionMask):
         return "TransmissionMask"
-    return element._label()
+    return element.label
 
 
 def _consequence(

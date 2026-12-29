@@ -760,6 +760,7 @@ MODULES = {
                 "crystal",
                 "crystal_assembly",
                 "crystal_launch",
+                "crystal_member",
                 "crystal_face",
                 "crystal_external",
                 "crystal_plane",

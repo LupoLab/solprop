@@ -76,12 +76,12 @@ from solprop.translate.crystal_face import (
     oblique_energy,
     transverse_to_sp,
 )
-from solprop.translate.crystal_launch import (
+from solprop.translate.crystal_member import (
+    LaunchRun,
     MemberAccount,
-    _component_energy,
-    _crossed,
-    _removed_share,
-    _Run,
+    component_energy,
+    cross_face,
+    removed_share,
 )
 
 __all__ = ["plane_axis", "realise_plane", "refuse_another_medium", "refuse_planes"]
@@ -276,7 +276,7 @@ def plane_axis(launch: CrystalLaunch) -> tuple[PlaneGeometry | None, float]:
 
 def realise_plane(
     member: LaunchMember,
-    run: _Run,
+    run: LaunchRun,
     entrance: Face,
     index: Float[np.ndarray, " n_omega"],
     *,
@@ -296,7 +296,7 @@ def realise_plane(
     ----------
     member : LaunchMember
         A plane member on the run's grids and in the entrance's medium.
-    run : _Run
+    run : LaunchRun
         What the run's members are realised on
         (:func:`~solprop.translate.crystal_launch.crystal_launch_state`).
     entrance : Face
@@ -374,13 +374,13 @@ def realise_plane(
             "finely, from the stage that made the plane on",
             outside_box,
         )
-    amplitudes, reflected = _crossed(formed, run, entrance, index)
+    amplitudes, reflected = cross_face(formed, run, entrance, index)
     account = MemberAccount(
         kind=member.kind,
         given=given,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=reflected,
-        component_energy=_component_energy(formed, index, grid, space),
+        component_energy=component_energy(formed, index, grid, space),
         directions=None,
         removed_share=removed,
         cut=cut,
@@ -513,13 +513,13 @@ def _refuse_lost(
     field: Complex[np.ndarray, "n_modes 2 n_omega"],
     keep: np.ndarray,
     propagating: np.ndarray,
-    run: _Run,
+    run: LaunchRun,
 ) -> float:
     """Return the share of a member's in-band norm off `keep`, within the budget."""
-    share = _removed_share(field, keep, run.band, run.grid, run.column_weight)
+    share = removed_share(field, keep, run.band, run.grid, run.column_weight)
     if share <= run.budget:
         return share
-    evanescent = _removed_share(
+    evanescent = removed_share(
         field, propagating, run.band, run.grid, run.column_weight
     )
     msg = (

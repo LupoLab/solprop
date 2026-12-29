@@ -53,7 +53,14 @@ from solprop.output.capability import capability_of, refusal_for, withheld_from
 from solprop.output.metadata import RunMetadata
 from solprop.output.records import Convention
 from solprop.output.store import Output
-from solprop.processing.axes import _plane_field, _plane_index, grid_of, refuse_crystal
+from solprop.processing._saved import (
+    stored_spectrum,
+)
+from solprop.processing.axes import (
+    _plane_index,
+    grid_of,
+    refuse_crystal,
+)
 from solprop.translate import general
 from solprop.translate.chebyshev import EDGE_SLACK_FRACTION
 from solprop.translate.modal_tables import (
@@ -302,7 +309,7 @@ def _amplitudes(
 
     - ``index``: the plane, negative from the end.
     """
-    return _plane_field(output, index, None, convention="fft")
+    return stored_spectrum(output, index, None, convention="fft")
 
 
 def _plane_position(output: Output, index: int) -> float:
@@ -1158,7 +1165,7 @@ def physical_energy(
     """
     refuse_crystal(output, "physical_energy")
     _require_identity_metric(_require_general(output, "physical_energy"))
-    field = _plane_field(output, plane, z, convention="fft")
+    field = stored_spectrum(output, plane, z, convention="fft")
     grid = grid_of(output)
     if field.ndim == 3:
         return stats.physical_energy(grid, field)
@@ -1349,7 +1356,7 @@ def mode_amplitudes(
     chosen = range(len(output["z"])) if planes is None else planes
     results = []
     for index in chosen:
-        field = _plane_field(output, int(index), None, convention="fft")
+        field = stored_spectrum(output, int(index), None, convention="fft")
         n_columns, n_pol, n_omega = field.shape
         nodal = (basis @ field.reshape(n_columns, -1)).reshape(-1, n_pol, n_omega)
         amplitudes = np.zeros((shapes.shape[1], n_pol, n_omega), np.complex128)

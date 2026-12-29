@@ -32,7 +32,12 @@ from solprop.processing._examples import (
     example_grid,
     example_output,
 )
-from solprop.processing.axes import _plane_field, grid_of
+from solprop.processing._saved import (
+    stored_spectrum,
+)
+from solprop.processing.axes import (
+    grid_of,
+)
 from solprop.pulses import GaussianPulse
 
 WAVELENGTH = 800e-9
@@ -289,7 +294,7 @@ def test_fixed_band_cannot_improve_trial_by_clipping():
 def test_compressors_input_and_grid_parity(kind, family):
     run = example_output(kind, n_modes=3, n_pol=2)
     grid = grid_of(run)
-    stored = _plane_field(run, -1, None, convention="fft")
+    stored = stored_spectrum(run, -1, None, convention="fft")
     function = getattr(compression, f"compress_{family}")
     optics = (
         {"pair": grating(), "separation_range": (0.0, 0.001)}
