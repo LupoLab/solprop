@@ -17,6 +17,7 @@ import warnings
 
 import numpy as np
 import pytest
+from jaxtyping import TypeCheckError
 
 from builders import biaxial_medium, uniaxial_medium
 from plate_cases import (
@@ -1624,7 +1625,6 @@ def test_a_plate_that_is_none_is_refused(change, said):
         dataclasses.replace(PLATE, **change)
 
 
-@pytest.mark.skipif(TYPECHECKED, reason="the runtime type checks refuse these first")
 @pytest.mark.parametrize(
     ("change", "said"),
     [
@@ -1635,7 +1635,12 @@ def test_a_plate_that_is_none_is_refused(change, said):
     ],
 )
 def test_a_choice_that_is_none_is_refused(change, said):
-    with pytest.raises(CrystalError, match=said):
+    # The literal annotations refuse these first when the runtime checks are on.
+    (name,) = change
+    refusal, match = (
+        (TypeCheckError, f"parameter '{name}'") if TYPECHECKED else (CrystalError, said)
+    )
+    with pytest.raises(refusal, match=match):
         dataclasses.replace(PLATE, **change)
 
 

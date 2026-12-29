@@ -865,7 +865,8 @@ print(both.crystal_report())
 ```
 
 The pump is then centred on the axis of the signal's path, not on a signal that is held aside, and
-its samples are read along the signal's own $x$ and $y$.
+its samples are read along the signal's own $x$ and $y$. For a pump that follows the signal, keep
+`held=arriving.geometry.held`.
 
 **Another launch into the same crystal.** `couple(plane, port, model="crystal")` checks a plane
 against the run's {py:meth}`~solprop.driver.simulation.Simulation.input_port` and returns the
@@ -2094,6 +2095,11 @@ A resumed run continues on the native backend with its `absorbed_energy` account
 backend restores the record the file holds at its last plane, whichever backend wrote
 it ([resuming](../results/resuming.md)).
 
+On a field grid it runs every launch on this page: through a face, from sampled branch amplitudes
+and from the planes of an earlier stage. At fixed steps, tests hold such runs to the reference's
+fields within 6.5e-12 to 1.25e-11 of the peak after eight steps, depending on the case
+([what is validated](#what-is-validated)).
+
 The mask-share warning is the same on both backends. With a level, the run takes the
 mask diagnostic at every plane it observes, the launch plane of a fresh run included,
 whether or not `mask_shares` is among the statistics, and logs one warning at the first
@@ -2177,9 +2183,23 @@ where their results are kept. What has been measured so far:
   term. Two crystals with a waveplate between them, all four faces bare, transmit the product of
   the four normal-incidence transmittances to 3e-9 in each of three bands, and every account
   closes to rounding. A crystal's exit focused into a capillary couples what a quadrature of the
-  paraxial beam gives, to 9e-6. These are runs on the reference backend. On the native backend one
-  split run has been compared, over ten fixed steps, and agrees to 3e-16 of the peak. Not
+  paraxial beam gives, to 9e-6. These are runs on the reference backend. Not
   covered in a chain: biaxial crystals, and envelope grids.
+- **The same launches on the native backend's CPU build** (SEP 62 §7, V17), against the reference:
+  a beam through a bare face at an angle, sampled amplitudes on both branches and on one alone, a
+  crystal's exit plane beside a beam from outside, light launched outside the
+  [product box](#margins-instead-of-padding), and a plane under an in-stage
+  temporal absorber. Seven cases on field grids, five on lines and two on a Cartesian grid, each of
+  eight fixed steps with $\chi^{(2)}$ and Kerr terms. The guarantee is the bound the tests hold the
+  field to, 6.5e-12 to 1.25e-11 of its peak after eight steps; every statistic, the
+  `absorbed_energy` account and the field outside have bounds of their own. The differences
+  measured, on one build and one machine, change with the run and the threads, and were at most
+  6e-16 of the peak. Runs with one and four
+  threads, a run resumed on the other backend, and a second launch on one backend
+  ([the runner](../setup/running.md#many-inputs-one-backend-the-runner)) are held as well. Both
+  backends are given the launch, the face and the tables by the same code, so their agreement says
+  nothing of the physics of those; the rows above do. Not covered: these launches on a CUDA or HIP build,
+  and adaptive steps in the tests.
 
 ## Reading the output
 

@@ -110,7 +110,9 @@ _DECLARED = (
     "a beam built on its own, whose path was never carried here, is stated on the "
     "first plane and its clock: dataclasses.replace(plane, "
     "geometry=dataclasses.replace(first.geometry, held=(0.0, 0.0)), "
-    "reference=first.reference.plus(PlaneReference(0, delay)))"
+    "reference=first.reference.plus(PlaneReference(0, delay))), which puts it on the "
+    "axis of the first plane's path; for a beam that follows the first one where that "
+    "is held aside, keep held=first.geometry.held"
 )
 """The way out for a beam that shares no path with the first plane."""
 
