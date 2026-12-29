@@ -162,7 +162,9 @@ class LinearPlate:
         geometry with the beam centred in the window (``"origin"``, the default), left
         in the field (``"window"``), or removed as if the optics behind were realigned
         (``"recentre"``). A stated delay names no mode, and the slow mode's shift is
-        then taken. A radial plane holds no shift, and all three are the same there.
+        then taken. A shift of at most 1e-12 m stays in the field whichever is chosen,
+        and is reported as zero under ``held_shift`` and ``recentred``. A radial plane
+        holds no shift, and all three are the same there.
     content_floor : float
         Plane waves at or below this share of the strongest one's energy are dropped,
         in [0, 1). Default 0: every wave with light is solved.

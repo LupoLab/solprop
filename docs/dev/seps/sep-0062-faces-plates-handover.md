@@ -15,7 +15,7 @@
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phases 1 to 4 built and reported (2026-12-28); Phases 5 and 6 not started |
+| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phases 1 to 4 built and reported (2026-12-28), Phase 5 (2026-12-29); Phase 6 not started |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -3762,6 +3762,133 @@ run of this code; what is inferred is said to be.*
   - `src/solprop/driver/simulation.py` has 3938 of the 4000 lines a module may have.
   - Phase 6 writes the page on faces and plates; until then the crystal and coupling pages hold
     what a user of a chain needs.
+
+### Phase 5 report — Native backend
+
+*Written by Claude (Opus 5.6), an AI, on 2026-12-29, from the phase's commits and the records of
+its runs. "Measured" means a run of this code; what is inferred is said to be.*
+
+- **Scope:** phase 5 of §11, 2026-12-28 to 2026-12-29: V17, and the efficiency of V25, which
+  Phase 4 left to the native backend. Implemented by Claude Opus 5.6 (AI) for Chris Brahms on
+  branches of `feature/sep-0062-faces-plates-handover`: commits b4c315f95 (cases and bounds,
+  before any of them ran on native), 16ce8a276 (the comparisons), 55d7b3970 (statistics
+  across thread counts), dd301427c (a Phase 3 test that skipped under the runtime type checks),
+  the merges between them and the commit of this report.
+- **Delivered:**
+  - Tests: `tests/backends/test_native_crystal_launch.py`, its cases in
+    `crystal_launch_cases.py` and its probe in `native_crystal_launch_thread_probe.py`.
+  - Two recorded runs of the whole worked example, and one of its first crystal on a finer grid.
+  - What native has been checked on, in `docs/guide/free-space/crystals.md`.
+- **No source of either backend changed.** Native takes a launch as an array of branch
+  amplitudes, whatever made it, and no disagreement was found. The two changes to `src/` are
+  texts: the refusal of a plane that shares no path with the first now also says how to state a
+  beam that follows a first one held aside, and `LinearPlate` documents that a shift of at most
+  $10^{-12}$ m stays in the field.
+- **Deviations from the proposal:** V17 covers field grids only. Native refuses the crystal route
+  on an envelope grid by name, as before.
+
+- **V17, what was compared.** Each case takes eight fixed steps with $\chi^{(2)}$ and Kerr terms,
+  all 20 statistics and four saved planes after the launch. The bounds come from the crystal
+  route's rounding budget (SEP 8) and were fixed before the native runs; none was changed
+  after. A bound is a share of the peak field after eight steps, and is the guarantee. The last
+  two columns are what this build gave on one machine.
+
+  | Case | Grid | Bound, of the peak field | Field, measured / bound | Statistics, measured / bound |
+  |---|---|---|---|---|
+  | A bare entrance face, a beam at (4, −3) mrad with light on both branches | 24 × 20 | $8.06\times10^{-12}$ | $1.8\times10^{-5}$ | $1.2\times10^{-3}$ |
+  | Sampled amplitudes on both branches, tilted apart | line, 64 | $6.47\times10^{-12}$ | $3.5\times10^{-5}$ | $1.1\times10^{-4}$ |
+  | A first crystal's exit plane, held aside by 20 µm, beside a beam from outside | line, 64 | $6.47\times10^{-12}$ | $1.9\times10^{-5}$ | $1.5\times10^{-4}$ |
+  | $3.4\times10^{-3}$ of the energy outside the product box | line, 64 | $6.47\times10^{-12}$ | $1.7\times10^{-5}$ | $1.3\times10^{-4}$ |
+  | $4.0\times10^{-3}$ of the energy outside the product box | 24 × 20 | $8.06\times10^{-12}$ | $3.9\times10^{-5}$ | $9.3\times10^{-4}$ |
+  | A plane under an in-stage temporal absorber, the pulse close to it | line, 64 | $1.25\times10^{-11}$ | $6.8\times10^{-6}$ | $6.9\times10^{-5}$ |
+  | One branch alone, the other exactly zero at the launch | line, 64 | $6.47\times10^{-12}$ | $1.2\times10^{-5}$ | $5.3\times10^{-5}$ |
+
+  - The final states therefore differ by about $10^{-16}$ of the peak. The bounds are some $10^5$
+    above that: they are the route's budget and not a measure of the difference.
+  - The first saved plane equals the realised launch to the bit on both backends. The field and
+    the energies outside the exit face are held to bounds of their own, and reach at most
+    $1.8\times10^{-5}$ of them.
+  - A bright, a dim and again a bright launch on one native backend each equal a run on a new
+    one to the bit.
+  - A run stopped after its first plane and resumed on the other backend, in either direction,
+    ends within $1.1\times10^{-5}$ bounds of the unbroken reference run.
+  - One and four native threads: the fields within $6.8\times10^{-6}$ bounds, the statistics,
+    the energies and the absorbed-energy account among them, within $7.1\times10^{-4}$.
+- **V17, whether the tests can fail.**
+  - Without the light, the branch, the absorber or the nonlinearity that a case is about, its
+    final state moves by $7\times10^8$ to $1.5\times10^{11}$ bounds.
+  - Faults planted where Python hands the state to native each made a test fail: the light
+    outside the product box set to zero, a branch dropped or its sign turned, the last launch's
+    field or start powers kept, and a resumed run's powers or account lost.
+  - In a separate review of the tests, faults of a relative $10^{-6}$ in the tables handed to native
+    all failed the bounds. Further cases there, which are not in the suite, agreed to
+    $1.6\times10^{-15}$ of the peak or better: another cut, bare faces with held shifts, a Kerr
+    term, adaptive steps and an in-stage absorber.
+  - No fault was planted in the C++ code itself.
+- **V17, what it does not say.** The realisation of a launch, the face maps, the crystal's tables
+  and the exit are Python code that both backends share. Parity says nothing of their physics,
+  which rests on the other rows of §7. The tests take fixed steps, on a CPU build.
+
+- **V25, the efficiency.** The worked example of Part III at full length: 3 mm of type I BBO, an
+  MgF₂ plate of 6.876 mm face to face with both crystals, 3 mm of type II BBO; pump 1032 nm,
+  5.1 mJ; seed 1800 nm, 16 µJ; 48 × 48 columns and 6400 time samples; a relative step tolerance
+  of $10^{-6}$. At commit 743b433d8, on the native CPU build.
+
+  | | Native | Prototype | Radial simulation |
+  |---|---|---|---|
+  | Efficiency, reflectionless faces | 31.614 % | 31.615 % | 31.34 % |
+  | Efficiency, Fresnel faces | 26.852 % | 26.852 % | — |
+  | Efficiency after crystal 1 | 16.506 % | 16.51 % | 16.48 % |
+  | Signal duration, reflectionless; Fresnel | 124.35; 129.38 fs | 124.35; 129.38 fs | 121.8 fs; — |
+
+  - *What is counted.* The efficiency is the signal's energy inside crystal 2 at its end, less the
+    seed, over the pump energy launched inside crystal 1. The Fresnel figure therefore holds
+    four faces: crystal 1's exit, the plate's two and crystal 2's entrance. The first
+    entrance and the last exit are not in it.
+  - *The radial simulation* is the independent one of Part III, which also traces the 0.27 points
+    between the two to their inputs: 0.20 to $d_{\rm eff}$ and 0.09 to its hand-over. That was not
+    examined again.
+  - *Accounts.* Every one closes to $6\times10^{-16}$, under either face. The four Fresnel faces pass
+    0.84221 of the pump and 0.84271 of the signal, which agrees with the closed form, weighted
+    with the run's own exit spectrum, to $4\times10^{-9}$. Phase 4's short chains of 0.1 mm crystals,
+    repeated on native, take the reference's steps exactly and give its pump, signal and
+    first idler energies to $4.2\times10^{-14}$.
+  - *Cost*, on a laptop with 18 cores, 12 threads:
+
+    | Run | Steps, crystal 1; 2 | Time per step | Whole run | Peak memory |
+    |---|---|---|---|---|
+    | Reflectionless, both crystals | 784; 1379 | 1.09; 1.07 s | 39 min | 10.1 GB |
+    | Fresnel, from the stored crystal 1 | —; 1348 | 1.01 s | 23 min | 10.5 GB |
+    | Crystal 1 on 64 × 64 columns | 784 | 1.45 s | 19 min | 15.5 GB |
+
+- **V25, convergence in the transverse grid.**
+  - *Crystal 1 is converged.* On 64 × 64 columns its efficiency changes by $-4\times10^{-6}$
+    percentage points at its end, and by at most $1.7\times10^{-5}$ at any saved plane.
+  - *Crystal 2 has not been run on a finer grid*, and so neither have the two efficiencies above.
+    solprop warns at its entrance: $4.67\times10^{-4}$ of the plane's energy lies outside the
+    product box, where the light it generates can fold back onto the grid. At its end the share
+    is up to 0.49 % of the ordinary and 0.78 % of the extraordinary light. At crystal 1's end the
+    shares were $6.2\times10^{-4}$ and $4.0\times10^{-4}$, and the finer grid changed nothing that
+    matters; that ten times as much in crystal 2 is harmless too is not shown. Agreement with
+    the prototype is no evidence, since it used the same grid. Part III's plane-wave runs, which have
+    no transverse grid, give 31.62 % for the reflectionless chain. They bound folding, walk-off,
+    diffraction and the plate's dispersion together, unless these cancel, and say nothing of the
+    Fresnel chain. Until crystal 2 is run on 64 × 64 columns the efficiencies are those of a
+    48 × 48 grid.
+- **Not run:**
+  - The new launches on a GPU build, CUDA or HIP.
+  - Envelope grids, which native refuses on this route.
+  - Convergence of V25 in the time grid, the width of the window and the step tolerance.
+  - V25 after the commits merged since 743b433d8 (d2cb322b9). They change messages, the
+    construction report and the treatment of offsets below $10^{-12}$ m, so no change beyond
+    rounding is expected [inferred].
+- **Local tests** on macOS arm64: `tests/backends` in full at 16ce8a276, 6641 passed, 4 skipped,
+  1 expected failure, none failed. After that, only tests of what changed. The whole suite was
+  last run for Phase 4.
+- **Open questions:** none is raised.
+- **Cost:** counted as `poe size` counts it, against §6.9's estimate of 100 lines of source, 50 of
+  docstrings and 300 of tests: source 2 net lines, docstrings 2, tests 761.
+- **Handoff:** Phase 6 writes the pages and the gallery.
 
 ## Part III — History
 
