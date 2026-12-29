@@ -6,7 +6,7 @@
 | **Title** | Argon TDCIS target for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-05) |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); Fable 5.2 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the TDSE response route and its Kerr policies); [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and the consistency check); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the gated, edge-free source) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Fable 5.2 (AI) for John Travers. Phase 1 on the branches of [#969](https://github.com/LupoLab/solprop/pull/969) and [#977](https://github.com/LupoLab/solprop/pull/977), merged 2026-12-09 (Q5); phases 2 to 4 on `feature/sep-0056-argon-tdcis-target`; started 2026-12-09 |
-| **Manual pages** | — |
+| **Implementation** | Fable 5.2 (AI) for John Travers. Phase 1 on the branches of [#969](https://github.com/LupoLab/solprop/pull/969) and [#977](https://github.com/LupoLab/solprop/pull/977), merged 2026-12-09 (Q5); phases 2 to 4 in pull request [#986](https://github.com/LupoLab/solprop/pull/986), whose branch also carries [SEP 60](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0060-freed-electron-continuation.md) from pull request [#1029](https://github.com/LupoLab/solprop/pull/1029); started 2026-12-09; Final set 2026-12-29 |
+| **Manual pages** | [TDSE response](../../../guide/media/tdse.md#argon-tdcis) (the route, the grid and the model's first line, the drive band, the cubic complement, the demonstration segment) |
 
 ## Part I — Proposal
 
@@ -102,7 +102,7 @@ Out of scope:
 ### 3. Context
 
 The TDSE response route is described in the manual page
-[TDSE response](../../guide/media/tdse.md). SEP 12 defined the route and its Kerr
+[TDSE response](../../../guide/media/tdse.md). SEP 12 defined the route and its Kerr
 policies, among them `optmat_cubic`, the cubic replacement, for the single-active-
 electron model. SEP 20 added helium haCC through the provider's coupled-channel plan,
 with `tdse_native` only, a fixed scale of one, the atomic window and the weak-field
@@ -1265,7 +1265,7 @@ campaign records.
 
 ### 8. Documentation
 
-The manual page [TDSE response](../../guide/media/tdse.md) carries the section
+The manual page [TDSE response](../../../guide/media/tdse.md) carries the section
 "Argon TDCIS" from the draft implementation, with a runnable example, the limits and
 the grid rule with its measurements. The draft of #977 adds the section "The cubic
 complement": the source, the reference comparison inside and beyond the data, and
@@ -2447,9 +2447,60 @@ acceptance. State on 2026-12-08:
   measured ratio or the installed-provider tests, which are most of the rest.
   This phase adds no code.
 - **Manual:** the section "Argon TDCIS" of the
-  [TDSE response page](../../guide/media/tdse.md#the-demonstration-segment) gains
+  [TDSE response page](../../../guide/media/tdse.md#the-demonstration-segment) gains
   "The demonstration segment", and its notice of the route's status is brought
   up to date.
+- **Open questions:** none new. Q6 (the default window) is answered by this
+  phase: with the continued source the 40 and 80 fs windows are within the
+  criterion of the 60 fs default, which stays. Q2 (what limits the step) stays
+  answered in part, as section 12 records it.
+- **Completion (2026-12-29).** The maintainer was told on 26 December that
+  check 7 stands as not met and asked on 29 December for Final with it so
+  recorded; this commit sets it, in pull request
+  [#986](https://github.com/LupoLab/solprop/pull/986), so the SEP and its code
+  reach `main` together when that pull request is merged.
+  - *Backends.* The route runs on `numpy_ref` and on the native CPU build, and
+    their parity is check 8 (Phase 3): to rounding on a run without the time
+    window's collar, and to the controller's tolerance with it. A native GPU
+    build refuses a TDSE response by name, as for helium.
+  - *Checks not met as written*, each reported where it was scored and none
+    changed to pass:
+    - check 5, the third harmonic with the complement, against the proposal's
+      criterion; the maintainer ruled the difference a result (Phase 2);
+    - check 5 at the pump, by 1.2% of its tolerance, accepted by the
+      maintainer's ruling of 16 December as the route's stated accuracy there
+      (Phase 3);
+    - check 7, the source work, by three orders of magnitude against a
+      tolerance its evaluation could not have met, in a comparison that is not
+      the one the check defines (this phase);
+    - check 10 for the thresholds, in the energy between 120 and 260 nm,
+      reported as the route's stated accuracy (this phase);
+    - check 10 for the window without the continued source, which is not the
+      default (this phase).
+
+    Checks 4 and 5 were not run for the cubic replacement (Phase 2).
+  - *Status of the route.* Research status. Every argon run is recorded as
+    unqualified, and the manual's notice says what was and was not shown.
+  - *Open points, moved to issues.* The balance of the source's work:
+    [#1072](https://github.com/LupoLab/solprop/issues/1072). What this SEP left
+    unrun (a second pressure or capillary, a window beyond 80 fs, the window's
+    end warning, the thresholds and the third harmonic against a measurement,
+    the controls of Phase 2 beyond one case, seconds per call, qualification):
+    [#1084](https://github.com/LupoLab/solprop/issues/1084). The cubic
+    replacement in a propagation and the installed-provider tests under the
+    continued source: [#1073](https://github.com/LupoLab/solprop/issues/1073).
+    The cubic replacement with the dispersive Kerr response:
+    [#983](https://github.com/LupoLab/solprop/issues/983).
+  - *Review.* The Phase 4 entry had one independent AI review, by the drafting
+    model in a clean context, and its answers have not been read by a reviewer
+    (Part III). The maintainer's review is that of pull request #986.
+  - Verified for this commit: `tests/test_seps.py` and codespell on the changed
+    documents on an Apple M5 Max. The documentation build and the full gate are
+    the pull request's CI.
+- **Handoff:** [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0063-multimode-tdse.md)
+  and [SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0064-external-atom.md)
+  build on this route. The provider's preset identity is checked at the start
+  of a run, so a change of the preset there needs the tests' copy here to follow.
 
 ## Part III — History
 
@@ -2640,6 +2691,10 @@ acceptance. State on 2026-12-08:
   record and manual section were written (Part II). An independent AI review of
   that entry followed the same day; its findings and the answers are below
   ("AI review — 2026-12-26").
+- 2026-12-29: The maintainer asked for Final with check 7 recorded as not met.
+  `main` was merged into the branch of pull request #986, the open points were
+  moved to issues #1072, #1084, #1073 and #983, the status was set to Final and
+  this document moved to the archive (Part II, Phase 4, *Completion*).
 
 ### AI review — 2026-12-06 — Opus 5.5
 

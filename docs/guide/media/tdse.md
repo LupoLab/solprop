@@ -276,7 +276,7 @@ In a propagation the term makes the result less dependent on the window, or leav
 that dependence where it was. Each model was propagated over a capillary segment with
 two windows, with the held and with the continued source, and the exit spectra
 compared: argon TDCIS over the segment of
-[SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0056-argon-tdcis-target.md),
+[SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0056-argon-tdcis-target.md),
 and the two helium models over the last 8 cm of the helium capillary of the
 research settings below, on a time grid wide enough for the longer window. Each cell
 is the relative difference of the two exit spectra over the band / in the
@@ -1109,4 +1109,5 @@ See also §10.6 of the primer's [ionisation chapter](../../primer/ionisation.md)
 [radial nodes for expensive responses](../waveguides/radial-quadrature.md), and the API
 reference of {mod}`solprop.nonlinear.tdse`, {mod}`solprop.driver.tdse` and
 {mod}`solprop.driver.tdse_consistency`. The native backend's TDSE response and the provider's
-worker process are [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md).
+worker process are [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md);
+the argon TDCIS route is [SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0056-argon-tdcis-target.md).
