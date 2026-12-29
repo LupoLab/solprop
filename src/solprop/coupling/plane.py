@@ -50,6 +50,8 @@ from solprop.exceptions import CouplingError, PulseError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.modes.slab import PlanarGrid
+from solprop.physdata import Gas, GlassIndex, Mixture
+from solprop.profiles import ZProfile
 from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 
 __all__ = [
@@ -70,6 +72,7 @@ __all__ = [
     "basis_identity",
     "lattice_identity",
     "light_in_another_medium",
+    "medium_text",
     "modal_basis_identity",
     "quantised_digest",
     "reference_at",
@@ -900,6 +903,43 @@ class PlaneMetric:
         return samples * np.sqrt(
             np.divide(met, exact, out=np.ones_like(met), where=exact > 0)
         )
+
+
+def medium_text(medium: SpatialMedium, z: float = 0.0) -> str:
+    """Return a plane's medium in a few words, without its models' tables.
+
+    Parameters
+    ----------
+    medium : SpatialMedium
+        A medium uniform across the beam.
+    z : float, optional
+        Where a pressure that varies along z is read, m. Default 0.
+
+    Returns
+    -------
+    str
+        For example ``"Ar at 3 bar and 293.15 K"``.
+
+    Examples
+    --------
+    >>> from solprop.coupling.plane import medium_text
+    >>> from solprop.spatial import SpatialMedium
+    >>> medium_text(SpatialMedium("Ar", pressure=3.0))
+    'Ar at 3 bar and 293.15 K'
+    >>> medium_text(SpatialMedium())
+    'a constant index of 1'
+    """
+    material = medium.material
+    if isinstance(material, Mixture):
+        return repr(material)  # its species, pressure and temperature
+    if isinstance(material, Gas):
+        path = medium.pressure
+        pressure = path(np.array([z]))[0] if isinstance(path, ZProfile) else path
+        return f"{material.value} at {pressure:g} bar and {medium.temperature:g} K"
+    if isinstance(material, GlassIndex):
+        return f"{material.name} at {medium.temperature:g} K"
+    index = complex(material)
+    return f"a constant index of {index if index.imag else index.real:.8g}"
 
 
 def light_in_another_medium(

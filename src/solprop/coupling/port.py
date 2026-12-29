@@ -49,6 +49,7 @@ from solprop.coupling.plane import (
     PlaneReference,
     lattice_identity,
     light_in_another_medium,
+    medium_text,
     quantised_digest,
 )
 from solprop.exceptions import CouplingError
@@ -238,9 +239,9 @@ def plane_medium_refusal(plane: FieldPlane, outside: SpatialMedium) -> str | Non
     if changed <= _OTHER_MEDIUM:
         return None
     return (
-        f"the field plane lies in {own!r}, which for {changed:.3e} of its "
-        "light is not the medium outside the entrance face, "
-        f"{outside!r}: state the plane's medium, "
+        f"the field plane lies in {medium_text(own, where.z)}, which for "
+        f"{changed:.3e} of its light is not the medium outside the entrance face, "
+        f"{medium_text(outside)}: state the plane's medium, "
         "entrance=Face(plane.medium, ...), or carry the light into the face's "
         "medium first (PlanarInterface)"
     )

@@ -870,6 +870,7 @@ def test_report_gives_each_member_its_energy_account(given):
         if key.startswith(("launch", "entrance"))
     }
     launched = np.sum(third.launched, axis=1)
+    total = sum(np.sum(one.launched) for one in report.launch_members)
     note = " (the part the sample mask admits)" if given == "fields" else ""
     assert rows == {
         "entrance": "fresnel face; outside medium constant index 1",
@@ -877,7 +878,7 @@ def test_report_gives_each_member_its_energy_account(given):
         "beam's, of its norm in the band, and a sampled field's, of its norm over "
         f"every bin), launch budget in force {BUDGET:.4g}; beams rescaled to the "
         "requested energy, sampled fields not; 2 x 2 condition number "
-        f"{report.launch_condition:.4g}",
+        f"{report.launch_condition:.4g} run length 100 um",
         "launch member 0": "inside the crystal: 1 J/m given; launched 1 J/m slow, "
         f"0 J/m fast; removed share {first.removed_share:.4g}",
         "launch member 1": "from outside: 0.002 J/m before the face "
@@ -888,6 +889,9 @@ def test_report_gives_each_member_its_energy_account(given):
         "launch member 2": f"inside the crystal: {third.given:.4g} J/m given{note}; "
         f"launched {launched[0]:.4g} J/m slow, {launched[1]:.4g} J/m fast; removed "
         f"share {third.removed_share:.4g}",
+        "launched together": f"{report.launched_energy:.4g} J/m, where the members' "
+        f"own energies add to {total:.4g} J/m: members of one colour on one branch "
+        "interfere",
     }
     # Printed whole: no row is cut at the block's four lines.
     flat = " ".join(str(report).split())
@@ -1151,7 +1155,7 @@ def test_report_text_states_each_reading_beside_its_threshold():
         "admitted": "100 % of the active band's samples",
         "launch": f"launch: removed share {report.launch_removed_share:.4g} of the "
         f"band's norm, launch budget in force {BUDGET:.4g}; rescaled to the requested "
-        "energy; 2 x 2 condition number 1 launch member 0:",
+        f"energy; 2 x 2 condition number 1 run length 100 um launch member 0:",
         "phase matching": "not requested",
     }
     flat = " ".join(text.split())

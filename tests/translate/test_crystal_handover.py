@@ -516,8 +516,13 @@ def test_a_plane_in_another_medium_is_refused():
     # V15: argon at 1 bar is 3e-4 from the entrance's vacuum-like index.
     argon = SpatialMedium("Ar", pressure=1.0)
     plane = _signal(argon)
-    with pytest.raises(TranslationError, match=r"1\.000e\+00 of its light.*Planar"):
+    with pytest.raises(
+        TranslationError, match=r"1\.000e\+00 of its light.*Planar"
+    ) as refused:
         _simulation(CrystalLaunch.plane(plane), entrance=FACE, launch_budget=1e-6)
+    # The media in short, as the exit's report prints them.
+    assert "lies in Ar at 1 bar and 293.15 K," in str(refused.value)
+    assert "the entrance face, a constant index of 1:" in str(refused.value)
     # Its remedy, and the medium spelled as another object.
     for entrance in (plane.medium, SpatialMedium(Gas("Ar"), pressure=1.0)):
         _simulation(
@@ -787,6 +792,7 @@ def test_light_outside_the_box(share, warned, caplog):
     assert ("outside the product box" in caplog.text) is warned
     if warned:
         assert f"{share:.3e}" in caplog.text
+        assert "exit of a crystal run on the same grid, nothing needs" in caplog.text
     # A beam from outside beside it is cut at the box, as it is without a plane.
     box = product_box(SPACE, CUT.product_margin)
     alone = _realise(beside, budget=0.1)
@@ -968,6 +974,51 @@ def test_the_reports_name_a_plane_s_account():
     assert launch["kind"] == ["plane", "plane", "branch"]
     np.testing.assert_array_equal(np.isnan(launch["cut"]), [False, False, True])
     np.testing.assert_array_equal(np.isnan(launch["outside_box"]), [False, False, True])
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("phase", [0.0, 0.5 * math.pi, math.pi])
+def test_members_of_one_colour_interfere_and_the_report_says_so(phase):
+    # Two equal beams on one branch hold 2 W (1 + cos(phase)) together, not 2 W.
+    pulse = GaussianPulse(wavelength=1030e-9, fwhm=60e-15, energy=1e-3, phases=(phase,))
+    beam = SpatialPulse(pulse, 50e-6)
+    beside = CrystalLaunch.external(beam, angle=(0.0, 0.0), polarisation="p")
+    simulation = _simulation(
+        CrystalLaunch.plane(_signal()) + beside, entrance=FACE, launch_budget=1e-6
+    )
+    report = simulation.crystal_report()
+    apart = sum(float(np.sum(one.launched)) for one in report.launch_members)
+    one = 1e-3  # J/m, BEAM's energy too
+    # The plane's energy is set per component, the beam's in the vector flux: they
+    # differ by the beam's (1 / k w)^2 = 1.1e-5.
+    assert apart == pytest.approx(2 * one, rel=2e-5)
+    together = 2 * one * (1 + math.cos(phase))
+    assert report.launched_energy == pytest.approx(together, abs=4e-5 * one)
+    text = " ".join(str(report).split())
+    assert f"launched together: {report.launched_energy:.4g} J/m, where the" in text
+    assert f"members' own energies add to {apart:.4g} J/m" in text
+
+
+@pytest.mark.medium
+def test_a_run_s_length_is_the_grid_s_not_the_plane_s_history():
+    # The grid of a plane carries the length of the run that made it.
+    plane = _signal()
+    grid = dataclasses.replace(plane.grid, length=5e-3)
+    old = dataclasses.replace(plane, grid=grid)
+    for length, printed in ((None, "5 mm"), (2e-5, "20 um")):
+        run_on = (
+            old.grid if length is None else dataclasses.replace(grid, length=length)
+        )
+        one = _simulation(
+            CrystalLaunch.plane(old), grid=run_on, entrance=FACE, launch_budget=1e-6
+        )
+        report = one.crystal_report()
+        assert report.length == run_on.length
+        assert f"condition number 1 run length {printed} run axis" in " ".join(
+            str(report).split()
+        )
+        assert report.launched_energy is None
+        assert "launched together" not in str(report)
 
 
 @pytest.mark.medium
