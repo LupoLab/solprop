@@ -3929,8 +3929,9 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   Opus 5.6 (AI) for Chris Brahms on branches of `feature/sep-0062-faces-plates-handover`:
   commits 1d2db4242 and 7566f2d93 (the manual), e4fae9cd3 and 034c90fa5 (the FROG example),
   5de896bcb and cd7b50c6e (the tripler), cf31109b2 and 9096aa34f (the wedge interferometer),
-  6af36c197 (the plate's warning), a41d210db and 6ff8627e9 (links between the manual and the gallery), 483e7e016 (a
-  word in the manual), a280f19ad (the architecture page), 36792a236 (a test's name), the merges between them and the commits of this report.
+  6af36c197 (the plate's warning), a41d210db and 6ff8627e9 (links between the manual and the
+  gallery), 483e7e016 (a word in the manual), a280f19ad (the architecture page), 36792a236 (a
+  test's name), the merges between them and the commits of this report.
 - **Delivered:**
   - A manual page, [Faces and plates](../../guide/free-space/faces-and-plates.md), with every point
     that §8 lists for it. It ends with a chain that runs in seconds: a pump from air through two
