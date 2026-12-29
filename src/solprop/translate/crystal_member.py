@@ -256,7 +256,7 @@ def component_energy(
 ) -> float:
     """Return the per-component measure ``(eps0 c / 2) sum eta |E_perp|^2``.
 
-    As :class:`~solprop.translate.flux.SpatialFlux` weighs a plane. With ``E_perp =
+    As :class:`~solprop.spatial.SpatialFlux` weighs a plane. With ``E_perp =
     (b_s s_hat + b_p cos(theta) q_hat) / sqrt(eta)`` it is the equal-flux energy of
     ``(b_s, cos(theta) b_p)``.
 

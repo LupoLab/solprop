@@ -142,7 +142,7 @@ class FreeSpace:
     and place in the window, and so every gap of a chain; light that wrapped in an
     earlier gap is taken where the window shows it, the ringing in time of an angular
     band that `band_limit` or `beyond_window` cuts is not counted on its own, and other
-    elements, a :class:`SpectralTransfer` among them, are not checked.
+    elements, :class:`~solprop.coupling.elements.SpectralTransfer` too, are not checked.
 
     Attributes
     ----------
@@ -151,7 +151,7 @@ class FreeSpace:
         as a reconstruction.
     medium : solprop.spatial.SpatialMedium
         The homogeneous medium of the gap; must be the plane's medium (a change of
-        medium is a :class:`PlanarInterface`).
+        medium is a :class:`~solprop.coupling.elements.PlanarInterface`).
     output : RadialGrid, FreeGrid, LineGrid or None
         Output plane of the same kind as the source, a line for a line
         (:mod:`solprop.grid`); None keeps the source grid.

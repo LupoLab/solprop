@@ -223,8 +223,8 @@ def rechecked_design(
 ) -> SpatialAbsorberDesign:
     """Return a run's design with what it says of its launch formed for a new one.
 
-    That is the shares in its notes and, with a collar, the check
-    (:func:`_rechecked`'s rule). The band is compared with the design's own, whatever
+    That is the shares in its notes and, with a collar, the check, unless the new launch
+    is a multiple of the old one. The band is compared with the design's own, whatever
     launches came between.
 
     Parameters
