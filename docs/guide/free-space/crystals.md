@@ -366,10 +366,9 @@ holds the optic axis here, so all of the s-polarised beam becomes the ordinary w
 - Read `crystal_report().launch_members` before you run. A pump on the wrong branch shows there
   ([the account](faces-and-plates.md#which-energy-each-account-reports)).
 
-For a beam from the other side, `angle=(0.1, 0.0)`, turn the crystal with it: the same
-cut and half a turn about $z$, `from_wave_normal(match.theta - inside, math.pi / 2,
-math.pi)` with `inside` still that of −0.1 rad. The run is then the mirror image, with the
-same energies.
+For a beam from the other side, `angle = 0.1`, `inside` is positive. Turn the crystal with the beam:
+the same cut and half a turn about $z$, `from_wave_normal(match.theta + inside, math.pi / 2,
+math.pi)`. The run is then the mirror image, with the same energies.
 
 ### Launching a sampled field
 
@@ -702,8 +701,8 @@ together.
   `geometry=port.geometry`. A crystal run takes its axis from the first plane it is given. Leave
   the planes as `transport` returns them: put into the port's coordinates, two beams lose the
   distance between their paths.
-- **Follow the energy from account to account.** Each step hands on what the next is given
-  ([which account reports what](faces-and-plates.md#which-energy-each-account-reports)). A
+- **Follow the energy from account to account.** Between crystals, plates and gaps each step
+  hands on what the next is given, to rounding; a fibre measures it slightly differently ([which account reports what](faces-and-plates.md#which-energy-each-account-reports)). A
   polarisation that a fibre run does not carry is not captured: an ordinary wave along $y$
   gives an efficiency of zero in a run of one polarisation along $x$, and no error.
 

@@ -2,14 +2,14 @@
 
 Light on its way to a crystal, between two crystals and behind the last one meets
 surfaces and plates: the front and back faces of each crystal, a waveplate, a delay plate, a
-window. This page explains how solprop treats them, which model to take, and how to size
+pane of glass. This page explains how solprop treats them, which model to take, and how to size
 the grid. Four objects do the work:
 
 | to… | use | the call, step by step |
 |---|---|---|
 | send a beam from the laboratory into a crystal | `CrystalLaunch.external` and `entrance=Face(...)` | [launching from outside](crystals.md#launching-from-outside-the-crystal) |
 | read the field behind a crystal | `crystal_exit(output, Face(...))` | [the field outside](crystals.md#the-field-outside-the-crystal) |
-| pass a waveplate, a compensator or a tilted window | {py:class}`~solprop.coupling.plate.LinearPlate` in `transport` | [a linear plate](../workflows/coupling.md#a-linear-plate) |
+| pass a waveplate, a compensator or a tilted pane | {py:class}`~solprop.coupling.plate.LinearPlate` in `transport` | [a linear plate](../workflows/coupling.md#a-linear-plate) |
 | cross one surface between two glasses or gases | {py:class}`~solprop.coupling.elements.PlanarInterface` in `transport` | [the interface](../workflows/coupling.md#transporting-a-plane-between-planes) |
 
 A complete chain, from the pump in air to the light behind the second crystal, is
@@ -22,9 +22,9 @@ A beam is a sum of plane waves, and a plane face treats each of them alone. The 
 wave's frequency and its wave vector along the surface, and three things follow.
 
 - **The direction changes, by Snell's law.** In a birefringent crystal the two polarisations
-  have different indices, so one beam may continue as two, in slightly different directions. A
-  beam at a fixed angle in air has a longer wave vector along the surface at a shorter
-  wavelength, so its colours also refract differently. All of this is included.
+  have different indices, so one beam may continue as two, in slightly different directions. The
+  index also depends on the wavelength, so the colours of one beam refract into slightly different
+  directions. All of this is included.
 - **Some energy is reflected**, unless the face is coated. How much depends on the
   angle and on the polarisation: **s** is light with its electric field across the plane of
   incidence, **p** light with its field in that plane.
@@ -44,9 +44,10 @@ Every face is declared. There are two models:
   Maxwell's equations require, so s and p, and the two waves of a crystal, lose different shares.
 
 Both give the same directions. Neither knows the phase or the wavelength dependence of a real
-coating. If yours is good at the pump and poor at another colour, take `"reflectionless"` and put
-the measured transmission in an {py:class}`~solprop.coupling.elements.Attenuator`, which takes a
-function of the angular frequency.
+coating. If yours is good at one colour and poor at another, take `"reflectionless"` and account for
+the measured transmission yourself. On the way in, lower the energy you state for each beam. On a
+field plane, behind an exit for example, use an
+{py:class}`~solprop.coupling.elements.Attenuator`, which takes a function of the angular frequency.
 
 This computes what a bare face costs at 1030 nm, for beams in air. A plate reports how much of each
 polarisation passes its two faces, and the square root of that is one face's transmission:
@@ -95,7 +96,9 @@ probe = FieldPlane.from_pulse(
     space=LineGrid(1e-3, 64),
     medium=air,
 )
-cases = {  # the material, its orientation, and which mode is s and which is p
+# The material, its orientation, and which of the report's two modes is s and which is p.
+# A glass has no slow and fast mode: "slow" is then light along x, "fast" light along y.
+cases = {
     "BBO": (bbo, cut_23, "slow", "fast"),
     "MgF2": (uniaxial("MgF2"), in_face, "fast", "slow"),
     "fused silica": (silica, None, "fast", "slow"),
@@ -133,9 +136,11 @@ two waves.
 ## Launching a crystal from outside
 
 State the beam as you would set it up on the table: its angle in air, its polarisation, and the
-energy that a meter in front of the crystal reads. This sends 5 mJ per metre of $y$ into 0.2 mm of
-BBO, at +0.1 rad (5.7°) through a bare face, to be frequency doubled. A line grid is uniform in
-$y$, so every energy on it is in J/m.
+energy that a meter in front of the crystal reads. The rest is as for
+[every crystal run](crystals.md#stating-a-run), with its
+[thresholds, none of which has a default](crystals.md#thresholds-have-no-defaults). This sends
+5 mJ per metre of $y$ into 0.2 mm of BBO, at +0.1 rad (5.7°) through a bare face, to be frequency
+doubled. A line grid is uniform in $y$, so every energy on it is in J/m.
 
 ```python
 from solprop.constants import C
@@ -237,6 +242,11 @@ stage's length with it, so state the new one, `dataclasses.replace(grid, length=
 `frame` moves with the pump, the ordinary wave at 1030 nm: the pump stays where it is in the time
 window, and the harmonic falls behind it by the difference of the group delays.
 
+`from_wave_normal(theta, phi, psi)` [orients the crystal](crystals.md#stating-a-run): `theta` is the
+angle from the optic axis to $z$, `phi` the azimuth about that axis, on which the strength of the
+conversion depends, and `psi` a roll about $z$. The optic axis leans towards $-x$ with `psi=0` and
+towards $+x$ with `psi=math.pi`.
+
 ### What to state
 
 - **`angle`** is two tilts $(\theta_x,\theta_y)$ in rad, the axis of the beam in the outside
@@ -250,9 +260,9 @@ window, and the harmonic falls behind it by the difference of the group delays.
   axis in the plane of incidence, s light becomes the ordinary wave and p light the
   extraordinary one. With the axis out of that plane each feeds both waves, and the account says
   in what shares.
-- **The energy** is that in front of the face, in the unit of the grid. What the grid
-  cannot carry is cut first, within the launch budget, and the rest is scaled to the
-  energy asked for; the face then takes its share.
+- **The energy** is that in front of the face, in the unit of the grid. What the grid cannot carry is
+  cut first, within the [launch budget](crystals.md#the-launch), the share that may be lost. The rest
+  is scaled to the energy asked for, and the face then takes its share.
 - **The waist** is the beam's own, measured across its axis, not across the face. `propz` is
   the distance from the waist to the face along the axis (negative for a waist beyond the
   face, as if the outside medium went on), and `displacement` is the point where the axis
@@ -266,7 +276,7 @@ window, and the harmonic falls behind it by the difference of the group delays.
 
   $$\Delta t=\mathtt{propz}\left(\frac{1}{v_g(\lambda)}-\frac{1}{v_g(\lambda_\text{ref})}\right),$$
 
-  $v_g$ the group velocity in the outside medium: 17.8 fs for 515 nm against a reference of
+  $v_g$ the group velocity in the outside medium: 17.7 fs for 515 nm against a reference of
   800 nm over 0.5 m of air at 1 bar. In vacuum, or with `propz=0`, it is zero. To have the
   pulse at the face at $t=0$, give it `t0` $=-\Delta t$; two colours that are to meet at the
   face need this each.
@@ -308,52 +318,46 @@ at every saved plane:
 print(result["stats/product_margin_share"][-1])  # ordinary, extraordinary
 ```
 
-Here the ordinary wave has 5e-11 there and the harmonic all of its energy, 1.0, because it has twice
+Here the ordinary wave has 3e-11 there and the harmonic all of its energy, 1.0, because it has twice
 the pump's transverse wavenumber. A share that is large, or grows along the crystal, does not say that
 the result is wrong. It says that you must check: halve the spacing and compare. With
 `LineGrid(300e-6, 600)` both shares are below 1e-19, and the two energies at the end change by less than
 1e-12 of themselves, so 2 µm was enough.
 
-**The cutoff fraction.** A fine grid also admits steep waves, and the run is refused if an
-optic axis lies among them, within `angular_margin`. The
-[admitted cone](crystals.md#the-admitted-cone-and-the-gauges-tilt-limit) has the half-angle
-
-$$\theta_c=\min\!\left(\arcsin\frac{\hat q\,c}{n_{lo}\,\omega_{lo}},\ \arccos\frac{f_c}{n_{hi}}\right),$$
-
-with $\hat q$ the largest transverse wavenumber of the grid, $\omega_{lo}$ the lowest frequency of
-its active band, and $n_{lo}$ and $n_{hi}$ the least and the largest index in that band.
-The first term is the grid's and grows as $\Delta x$ falls; the second closes with
-`cutoff_fraction`, $f_c$, whatever the grid. The cutoff must also let the beam through, so
-where the grid term does not clear the axis by itself it lies between two bounds:
+**The cutoff fraction.** A plane wave is kept only if its wavenumber along $z$ is more than
+`cutoff_fraction`, $f_c$, times $\omega/c$, for both polarisations. The waves kept are the crystal's
+*mask*. A fine grid also admits steep waves, and the run is refused if an optic axis lies among them
+([the admitted cone](crystals.md#the-admitted-cone-and-the-gauges-tilt-limit)). A larger $f_c$ removes
+steep waves, but it must let the beam through. Where the grid does not clear the axis by itself, $f_c$
+lies between two bounds:
 
 $$n_{hi}\cos(\theta_\text{axis}-\theta_\text{margin})<f_c<n\cos\theta,$$
 
-with $\theta_\text{axis}$ the axis's angle from $z$, $\theta_\text{margin}$ the
-`angular_margin`, and $n\cos\theta$ that of the refracted beam, the smaller of the two
-branches' at every wavelength of the beam, whichever branch the light is on. In the example the
-axis lies 0.468 rad from $z$. The construction report gives the lower bound
-(`cone.cutoff_to_clear`), 1.545. The upper one is 1.633, that of the fast branch at
-1030 nm: 1.63 is admitted and 1.64 refused. Take $f_c$ near the lower
-bound, since a larger one also removes light generated at steeper angles. A transverse
-wave is kept or removed for both branches together, so a beam can be refused for the
-branch it does not use. Where only the beam's wings are cut, a larger `launch_budget` is
+with $n_{hi}$ the largest index in the grid's band, $\theta_\text{axis}$ the axis's angle from $z$,
+$\theta_\text{margin}$ the `angular_margin`, and $n\cos\theta$ that of the refracted beam, the smaller
+of the two branches' at every wavelength of the beam. In the example the axis lies 0.468 rad from $z$.
+The construction report gives the lower bound (`cone.cutoff_to_clear`), 1.545. The upper one is 1.633,
+that of the fast branch at 1030 nm: 1.63 is admitted and 1.64 refused. Take $f_c$ near the lower bound,
+since a larger one also removes light generated at steeper angles. A beam can be refused for the branch
+it does not use, since a plane wave is kept or removed for both together. Where only the beam's wings are cut, a larger `launch_budget` is
 another remedy.
 
 ### The windows
 
 The pulse front of a tilted beam reaches one side of its footprint later
 than the other, and a beam far from its waist arrives later at its edge than on its axis.
-The grids are periodic, so what does not fit would come back at the other end of the
-window. Such a beam is refused: when the delay across the footprint, tilt and divergence
+The grids are periodic in time and in space, so what does not fit would come back at the other
+end. Such a beam is refused: when the delay across the footprint, tilt and divergence
 together, exceeds half the time window; when the fluence at the edge of the space window
 exceeds 1e-6 of the peak; or when the beam's centre lies outside it. For a Gaussian at
 its waist the delay is about $5.3\,n_aw\tan\theta_a/c$, and the time window must be at
 least twice that, besides holding the pulse itself. For the example it is 106 fs. With a waist of
-120 µm it is 211 fs, and is refused in a window of 384 fs. These are the realised windows,
-`simulation.grid.t[-1] - simulation.grid.t[0]`: `from_limits` may make the window longer
+120 µm it is 211 fs, and is refused in a time window of 384 fs. These are the realised time windows,
+`simulation.grid.t[-1] - simulation.grid.t[0]`: `from_limits` may make them longer
 than the one asked for (640 fs for the example's 500 fs).
 
-A pulse that does not arrive at the centre of the window needs more. For a pulse whose
+A pulse that does not arrive at the centre of the time window needs more. In the rest of this
+section "the window" is the time window. For a pulse whose
 delay and phases you state, such as a `GaussianPulse`: when its `t0`, its spectral phases
 or the dispersion over `propz` move its light by a time step or more, the
 launch is also refused if the pulse's furthest reach from the centre (its own length and
@@ -371,21 +375,16 @@ held to the window:
 
 - *Refused*: the part of the pulse above a tenth of its peak power, with the front's delay
   to one side, does not fit in half the window. This holds for a pulse at the centre too.
-  The message gives the `t0` that centres the pulse. If centring is not enough, widen the
-  window, undo the chirp with `phases`, or use a smaller beam or angle, as it says. A
-  spike of noise above a tenth of the peak, which a noise floor near 1e-2 of the peak can
-  hold, counts as the pulse: cut the record to the pulse.
-- *Warned about*: fainter light is never refused for this. When more than 1e-4 of the
-  energy lies beyond the window, the launch logs one warning with the share. That light
-  comes back at the other end of the window. If it is a noise floor, cut the record to the
-  pulse, or subtract the noise floor and taper the dark part of a spectrum to zero: a hard
-  cut rings at its own edge. At a floor of 1e-2 of the peak no treatment tried silenced the
-  warning for every record. If it is a second pulse, widen the window. The run's own boundary
-  check may still stop such a run.
+  The message gives the `t0` that centres the pulse and names the other remedies. A spike of noise
+  above a tenth of the peak counts as the pulse: cut the record to the pulse.
+- *Warned about*: when more than 1e-4 of the energy lies beyond the window in fainter light, the
+  launch logs one warning with the share. That light comes back at the other end of the window. If it
+  is a noise floor, cut the record to the pulse, or subtract the floor and taper the dark part of a
+  spectrum to zero. If it is a second pulse, widen the window. The run's own boundary check may still
+  stop such a run.
 
-Noise also has colours that the pulse does not. At wavelengths too short for the spacing
-they lie outside the product box, and the launch can be refused for that: remove them from
-the data. A delay inside the shape of a {py:class}`~solprop.pulses.CustomPulse`, or inside
+Noise at wavelengths too short for the spacing lies outside the product box, and the launch can be
+refused for that: remove those colours from the data. A delay inside the shape of a {py:class}`~solprop.pulses.CustomPulse`, or inside
 a pulse class of your own, is not known to the run, and alone it is never refused.
 
 ### Close to grazing
@@ -394,9 +393,9 @@ Light of a tightly focused, steep beam that travels along the face
 or away from it counts against the launch budget. Where the beam's cone reaches grazing,
 a column of the grid may fall so close to it that the sum over columns misreads the
 beam's energy, and the launch is then refused. The columns lie at multiples of $2\pi$ over
-the width of the window, so only another width moves one off grazing, and a fraction of a
+the width of the space window, so only another width moves one off grazing, and a fraction of a
 wavelength is enough; on a Cartesian grid change the width along the tilt. More points in
-the same window change nothing. A waist of a few wavelengths at a steep angle may be
+the same space window change nothing. A waist of a few wavelengths at a steep angle may be
 refused at any width: it needs a smaller angle, a wider waist or a larger launch budget.
 With a budget above 1e-6, colours may trade energy up to the budget, and `removed_share`
 does not show it.
@@ -443,12 +442,13 @@ removed delay 1.1176 ps
 - **Refused**: a reflectionless face, when more than 1e-4 of the energy leaves within
   5.7° of grazing, where a bare face reflects much of it: take `"fresnel"`. An outside
   medium that absorbs where the light is, by the rule of the entrance. A field with more than
-  $10^{-12}$ of its energy in waves off the crystal's mask, for which the crystal has no modes.
+  $10^{-12}$ of its energy in waves off the crystal's [mask](#the-spacing-and-the-cutoff), for which
+  the crystal has no modes.
 
 ## A linear plate
 
 {py:class}`~solprop.coupling.plate.LinearPlate` stands for a waveplate, a delay plate, a
-compensator or a tilted window. It is linear: a crystal's $\chi^{(2)}$ is not used, and a plate in
+compensator or a tilted pane of glass. It is linear: a crystal's $\chi^{(2)}$ is not used, and a plate in
 which the nonlinearity matters is a crystal run. On a Cartesian or line
 plane every plane wave is solved exactly from face to face, with refraction, birefringence,
 walk-off, dispersion and diffraction, and with the losses of bare faces under
@@ -460,8 +460,9 @@ medium, `outside`.
 The plate goes from face to face and holds no air. Its output plane is square
 to the path and lies $d\cos\alpha$ beyond the input plane, for a thickness $d$ and a tilt
 $\alpha$; the longer path in the glass is in the phase. A plate in a gap of length $L$
-therefore stands between `FreeSpace` legs that add up to $L-d\cos\alpha$. A plate between two
-crystals that touch it needs no `FreeSpace` at all. A tilted
+therefore stands between `FreeSpace` legs that add up to $L-d\cos\alpha$. A plate mounted against
+two crystals, with only a thin film of air on each side, needs no `FreeSpace` at all. Each surface is
+still a face towards `outside`, so optical contact or cement is not described. A tilted
 plate's output plane cuts through the glass on one side of the axis. The field on it is there
 the field behind the plate, continued back, and not the one inside the glass. An
 element placed so close that it would touch the real plate is not noticed.
@@ -473,7 +474,7 @@ towards $+x$. A line plane takes that axis alone.
 
 A millimetre of glass delays a pulse by picoseconds, which would carry it out of the time window.
 The group delay and phase of one of the plate's two modes therefore go to the plane's
-`reference`, and that mode stays where it was in the window. The other one moves by the
+`reference`, and that mode stays where it was in the time window. The other one moves by the
 difference, to earlier times if it is the faster. `reference=` says which mode stays:
 
 - `"slow"` (the default) or `"fast"` takes the mode by its speed.
@@ -485,21 +486,51 @@ difference, to earlier times if it is the faster. `reference=` says which mode s
 - A number is a group delay in seconds, removed with no phase. It suits a pulse that the
   plate splits evenly, or a comparison at one fixed time.
 
-The light is the same for all of them: `plane.absolute()` with the plane's held shift. The delays in
-the report, `group_delay_slow` and `group_delay_fast`, are taken at the grid's reference wavelength.
-A pulse of another colour has its own.
+The light is the same for all of them: only the split between the field and the plane's record
+changes.
+
+### Reading the delay between two colours
+
+Read the delay between a pump and its harmonic from the field. This function does it for a plane on
+a field grid:
+
+```python
+def lag(plane):  # how much later than the pump the harmonic is, s
+    spectra, blue = plane.node_spectra(), plane.grid.omega > 1.5 * omega
+    times = []
+    for band in (~blue, blue):
+        # A plane is in the optics convention: conjugate it for NumPy's transform.
+        field = np.fft.irfft(np.conj(spectra * band), n=len(plane.grid.t), axis=-1)
+        power = np.fft.fftshift(np.sum(field**2, axis=(0, 1)))
+        times.append(np.sum(plane.grid.t * power) / np.sum(power))
+    return times[1] - times[0]
+
+
+print(f"{lag(outside) * 1e15:+.1f} fs")
+```
+
+It prints `+8.4 fs` for the crystal above: positive means that the harmonic arrives later.
+`node_spectra()` has the shape (nodes, polarisations, frequencies), in V/m, as a plain transform with
+no factor $\Delta t$. Each arrival is the mean time of the power, in seconds from the centre of the
+time window, $t=0$. The absolute time is `plane.reference.delay` later, for both colours alike.
+
+**The plate's report does not give this delay.** Its `group_delay_slow` and `group_delay_fast` belong
+to the two *polarisations* of *one* colour, the grid's reference wavelength. For the plate in the
+[chain](#a-chain-from-start-to-finish) at 0.1 rad, slow minus fast is 40.8 fs. The harmonic, which has
+another group delay, gains 27.6 fs on the pump there.
 
 ### Where the beam goes
 
 A tilted plate moves the beam aside, and a birefringent one walks one mode off. `displacement=` says
-what becomes of the shift of the reference mode at the carrier; the other mode, and other colours,
-keep their distance from it.
+what becomes of the shift of the reference mode, taken at the grid's reference wavelength; the other
+mode, and other colours, keep their distance from it. A shift can be *held*: kept out of the field and
+recorded in the plane as `geometry.held`, so that the beam stays centred in the space window.
 
-| `displacement` | the beam in space | in the window | use it for |
-|---|---|---|---|
-| `"origin"` (default) | displaced | centred; the shift is in `geometry.held` | any shift, also one wider than the window |
-| `"window"` | displaced | displaced | a displacement that is meant: `couple` does not warn of it, and the window must be wide enough |
-| `"recentre"` | on the axis | centred | optics realigned behind the plate |
+| `displacement` | the beam in space | in the space window | where to read the shift | use it for |
+|---|---|---|---|---|
+| `"origin"` (default) | displaced | centred | `side_shift_x`, `geometry.held` | any shift, also one wider than the window |
+| `"window"` | displaced | displaced | `side_shift_x` | a displacement that is meant: `couple` does not warn of it, and the window must be wide enough |
+| `"recentre"` | on the axis | centred | `recentred_x` | optics realigned behind the plate |
 
 ```python
 for displacement in ("origin", "window", "recentre"):
@@ -528,15 +559,16 @@ window: held 0.0 um, in the window 181.9 um, z = 0.866 mm
 recentre: held 0.0 um, in the window 0.0 um, z = 0.866 mm
 ```
 
-The first two describe the same light, and
+`side_shift_x` and `recentred_x` are in the plate's report, `report.elements[i].diagnostics`; the
+one that does not apply is zero. The first two modes describe the same light, and
 [the elements behind](../workflows/coupling.md#elements-act-about-the-path-axis)
-treat them alike, a second crystal included. The third is a physical realignment. It moves the beam
-by the ray shift of the reference mode at the carrier, `recentred_x` in the report.
+treat them alike, a second crystal included. The third is a physical realignment: it moves the beam
+by the ray shift of the reference mode.
 
 The element `Recentre()` is another realignment: it moves the beam by the centroid of its energy,
-whatever displaced it. For a glass plate the two differ by
-the spread of the shift over the colours, 0.6 nm in 186 µm for a 30 fs pulse. For a
-birefringent plate they differ by more: after 1 mm of calcite cut at 45°, with half the light
+whatever displaced it. For a glass plate the two differ by the spread of the shift over the colours:
+0.6 nm in 186 µm for a 30 fs pulse through 1 mm of BK7 at 0.5 rad. For a birefringent plate they
+differ by more: after 1 mm of calcite cut at 45°, with half the light
 in each mode, `"recentre"` puts the reference mode on the axis and leaves the other 106 µm
 away, and `Recentre()` puts them 53 µm to either side. A lens after the first still
 warns, since the energy is off the axis. Two plates that displace the beam in turn add their
@@ -547,9 +579,9 @@ shifts.
 A radial plane takes an untilted plate alone, and holds no shift. The field is kept
 axisymmetric, by one matrix for each ring. That is exact for a glass with reflectionless
 faces. For a birefringent plate it drops the walk-off and a part of the change of
-retardance with angle, and the report states the error as `radial_error_estimate`: it is
-$2\times10^{-6}$ for a 3 mm MgF₂ waveplate and $2\times10^{-2}$ for 0.2 mm of calcite cut
-at 45°, which warns.
+retardance with angle, and the report states the error as `radial_error_estimate`. For a beam of
+1 mm waist at 1030 nm it is $3\times10^{-6}$ for 3 mm of MgF₂ with its axis in the face, and
+$1.4\times10^{-2}$ for 0.2 mm of BBO cut at 45°, which warns.
 
 ### What a plate refuses
 
@@ -559,9 +591,9 @@ Each message names what to do.
   meet the other face, waves within 5.7° of grazing a reflectionless face, and those with only
   one propagating wave inside. Totally reflected light is a loss, not a refusal.
 - Light at colours where the crystal's index model does not reach, or a glass has no real
-  index, unless it is below $10^{-12}$ of the strongest plane wave (the content floor, below).
+  index, unless it is below $10^{-12}$ of the strongest plane wave.
 - A shift that would carry more than `edge_tolerance`, $10^{-4}$, of the light round the
-  window: use a wider window, or keep the shift out of it with `displacement="origin"`.
+  space window: use a wider one, or keep the shift out of it with `displacement="origin"`.
 - A beam along an optic axis of a biaxial crystal, where no mode has a delay or a shift of its
   own. Give `reference=` as a delay in seconds and `displacement="window"`.
 - An `outside` that is not the plane's medium. Take the plane into it first, through a
@@ -569,9 +601,9 @@ Each message names what to do.
 
 **The content floor.** By default every plane wave that holds any light is solved.
 `content_floor=1e-12` leaves out the waves below that share of the strongest one, whatever their
-colour, the beam's own weak ones included. It raises the limit on colours outside the index model,
-and it saves time, not memory. What it drops is counted in the report's `removed`, for all colours
-together. A weak colour beside a strong one suffers most: an idler
+colour, the beam's own weak ones included. This saves time, not memory. A value above $10^{-12}$ also
+raises the limit on colours outside the index model. What it drops is counted in the report's
+`removed`, for all colours together. A weak colour beside a strong one suffers most: an idler
 $6\times10^4$ times weaker than its pump lost $1.4\times10^{-6}$ of itself.
 
 **Time and memory.** The plate holds the whole output and solves in blocks. A Cartesian plane of
@@ -600,6 +632,9 @@ t_s=\frac{2n_1\cos\theta_1}{n_1\cos\theta_1+n_2\cos\theta_2},\qquad
 t_p=\frac{2n_1\cos\theta_1}{n_2\cos\theta_1+n_1\cos\theta_2}.
 $$
 
+The default passes the share $T=(n_2/n_1)|t_E|^2$ of the energy and reports $R=1-T$ as loss. The energy
+of an oblique wave departs from this, and the report gives the difference as approximation error.
+
 **How wrong the default gets.** Take a p-polarised beam of 30 µm waist from glass ($n=1.5$) into
 air. On the axis both models pass 0.960 of the energy. At 10° in the glass the default passes 0.979
 where 0.964 is right, and warns. Beyond about 14° it would give out more
@@ -624,8 +659,8 @@ plane is refused.
   `FreeGrid` for them. The default gives energy to light that is
   evanescent in the first medium too, and where most of the estimate comes from such light, the
   warning or the refusal says so and names how to remove it:
-  `FreeSpace(0.0, first, band_limit=1.57)`. If that gap refuses light in the window's outer
-  band, give it `edge_tolerance=1.0`: a gap of no length moves no light there.
+  `FreeSpace(0.0, first, band_limit=1.57)`. If that gap refuses light in the space window's
+  outer band, give it `edge_tolerance=1.0`: a gap of no length moves no light there.
 
 On a Cartesian plane the two oblique models give a one-component beam
 its second component, because a wave off the grid's axes holds s and p at once; a run
@@ -638,9 +673,8 @@ beam. Their reports give
   surface reflects most of that light, unless it is below $10^{-12}$ of the input;
 - `evanescent_share`, the share of the input, by $|\mathbf E_\perp|^2$, in waves that are
   evanescent in the first medium. They carry no energy but could tunnel into a denser second
-  medium, which no model here describes: above the rounding of the transforms they are
-  refused, and `FreeSpace(0.0, first, band_limit=1.57)` removes them; below it they are set
-  to zero.
+  medium, which no model here describes. Above rounding they are refused, and the gap above removes
+  them; below it they are set to zero.
 
 **Glass that absorbs.** The coefficients use the real index. A medium may absorb where there is no
 light, as a real glass does at the ends of its range; it is refused where
@@ -651,8 +685,6 @@ any angle. This average is an estimate of what the neglected absorption would ch
 bound. For most light it is far too high. It can be too low by a factor of about 4, for steep
 p-polarised light that is totally reflected, and by up to 20 at the critical angle between
 nearly equal media. An admitted plane can therefore be wrong by a few $10^{-4}$ of its energy.
-For a beam centred on the critical angle the grid can also decide: near the limit, a line of
-one width is admitted and one slightly wider is not.
 
 ## What a single pass leaves out
 
@@ -699,7 +731,8 @@ A 100 fs pulse is over long before its echo, and the single pass is right. A pul
 
 ## Which energy each account reports
 
-Every step of a chain has an account, and each hands its energy on to the next, to rounding:
+Every step of a chain has an account. The first three hand their energy on to the next to rounding;
+the fibre's measures it slightly differently (below):
 
 | step | what it is given | where it goes |
 |---|---|---|
@@ -720,7 +753,8 @@ two alone gives only $\cos^2\theta$ of the energy of p light, and all of that of
 - **Without the axial field**: every `component_energy`, given beside the exact one as a
   diagnostic, and the `energy` of a free-space run. A free-space run launched from an exit plane
   therefore reports slightly less than the plane holds when the beam is steep and p-polarised.
-- **Neither**: the `incident_energy` of a coupling into a fibre weighs all angles alike.
+- **Neither**: the `incident_energy` of a coupling into a fibre weighs all angles alike. It differs
+  from the plane's energy at second order in the beam's angles.
 
 **The launch account**, a {py:class}`~solprop.translate.crystal_launch.MemberAccount`, one for each
 beam in the launch's order. Energies are in the grid's unit:
@@ -755,7 +789,7 @@ rows are arrays over frequency:
 | `grazing_share` | the share of the transmitted energy within 5.7° of grazing |
 | `round_trip`, `duration` | the time to the front face and back, slow and fast, and the pulse's length: twice the rms width of its power, 0.85 of the full width at half maximum of a Gaussian |
 
-**A plate's report** describes each mode at the carrier, on the beam's axis:
+**A plate's report** describes each mode at the grid's reference wavelength, on the beam's axis:
 `group_delay_slow`, `displacement_slow_x`, `transmission_slow` and their like. A glass has no
 modes of its own: its two delays and displacements are equal, `transmission_slow` is that of
 light polarised along $x$ and `transmission_fast` that along $y$, which differ where the plate is
@@ -774,6 +808,8 @@ the phase. The chain is a pump from air into 0.5 mm of BBO, a gap of 10 mm with 
 in the middle, and another 0.5 mm of BBO. All faces are bare.
 
 ```python
+from dataclasses import replace
+
 from solprop.coupling import FreeSpace
 
 length = 0.5e-3
@@ -785,17 +821,6 @@ cut = CrystalOrientation.from_wave_normal(match.theta, math.pi / 2)
 def energies(plane):  # of the pump and of the harmonic, J/m
     spectrum, blue = plane.spectral_energy(), plane.grid.omega > 1.5 * omega
     return spectrum[~blue].sum(), spectrum[blue].sum()
-
-
-def lag(plane):  # how much later than the pump the harmonic is, s
-    spectra, blue = plane.node_spectra(), plane.grid.omega > 1.5 * omega
-    times = []
-    for band in (~blue, blue):
-        # A plane is in the optics convention: conjugate it for NumPy's transform.
-        field = np.fft.irfft(np.conj(spectra * band), n=len(plane.grid.t), axis=-1)
-        power = np.fft.fftshift(np.sum(field**2, axis=(0, 1)))
-        times.append(np.sum(plane.grid.t * power) / np.sum(power))
-    return times[1] - times[0]
 
 
 # The first crystal, launched from air and left through its back face.
@@ -827,9 +852,10 @@ for tilt in (0.1, 0.35):  # rad
     )
     rest = FreeSpace(gap / 2 - thickness * math.cos(tilt), air)
     arriving, ledger = transport(behind_first, [FreeSpace(gap / 2, air), plate, rest])
-    # The plane's grid holds this crystal's length already: both are 0.5 mm.
+    # The plane's grid has the first crystal's length: state the second's.
+    own = replace(arriving.grid, length=length)
     second = crystal(
-        arriving.grid, space, cut, CrystalLaunch.plane(arriving), cutoff_fraction=1.0
+        own, space, cut, CrystalLaunch.plane(arriving), cutoff_fraction=1.0
     )
     (account,) = second.crystal_report().launch_members
     final, last = crystal_exit(second.run(progress="none"), Face(air, "fresnel"))
@@ -858,9 +884,9 @@ tilt 0.35 rad: lag -0.7 fs, pump 0.3191, harmonic 0.0200 mJ/m
 The plate moves the harmonic from 25 fs behind the pump to 2 fs ahead of it. The timing is nearly the
 same at both tilts, and the phase is not: at 0.1 rad the second crystal nearly doubles the harmonic,
 and at 0.35 rad it turns more than half of it back into pump. On the bench the phase of the coatings adds to
-this, so scan the tilt there as here. The last three lines of the loop check that each account hands
-on what the next one is given. Twice the nodes, a window of 800 fs or a tolerance of 1e-7 changes none
-of the digits printed.
+this, so scan the tilt there as here. The assertions at the end of the loop check that each account
+hands on what the next one is given. Twice the nodes, a time window of 800 fs or a tolerance of 1e-7
+changes none of the digits printed.
 
 To go on into a fibre, or to bring in a second beam, see
 [launching from an earlier stage](crystals.md#launching-from-an-earlier-stage) and
