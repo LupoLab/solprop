@@ -1,0 +1,1 @@
+The spectrum and the power of a free-space plane, as the desktop service gives them, hold the same energy again: both take the flux of each field component by itself, as the run's statistics do. `field_plane(...).spectral_energy()` gives the exact flux of a wave at an angle, with its axial field (SEP 62).

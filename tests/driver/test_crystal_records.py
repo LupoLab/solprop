@@ -352,7 +352,7 @@ def test_the_crystal_file_records_the_launch(tmp_path):
         "given": np.array([one.given for one in accounts]),
         "reflected": np.array([one.reflected for one in accounts]),
         "removed_share": np.array([one.removed_share for one in accounts]),
-        "component_reading": np.array([math.nan, accounts[1].component_reading]),
+        "component_energy": np.array([math.nan, accounts[1].component_energy]),
         "launched": np.stack([one.launched for one in accounts]),
         # Of a field plane alone, and this launch has none.
         "cut": np.array([math.nan, math.nan]),

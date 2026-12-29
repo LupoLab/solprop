@@ -556,7 +556,7 @@ def test_the_exit_plane_is_a_field_plane_outside(kind, unit, model):
         ("totally reflected", 0.0),
     ):
         assert f"{name} {value:.6e} {unit}" in history[0]
-    assert report.unit == unit
+    assert report.energy_unit == unit
     # Four sums with their unit, and no array.
     assert repr(report).startswith(f"ExitReport({model}, 1 u{unit} inside, ")
     assert "array" not in repr(report) + str(report)

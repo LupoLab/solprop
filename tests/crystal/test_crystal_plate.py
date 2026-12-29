@@ -43,6 +43,8 @@ K0 = OMEGA / C
 AIR = SpatialMedium(material=1.0 + 0j)
 X, Y, Z = np.eye(3)
 NAMES = ("slow", "fast", "x", "y")
+CONSTANT = "give a constant pressure or density"
+FLAT = "give a medium without a profile"
 
 ROUNDING = 1e-12
 """Relative tolerance for 2 x 2 algebra on entries of order one: about 4500 units."""
@@ -142,11 +144,12 @@ def _apart(first, second) -> np.ndarray:
 def test_a_positive_tilt_about_y_turns_the_normal_towards_x():
     rotation = tilt_rotation((0.0, 1.0), 0.3)
     np.testing.assert_allclose(
-        rotation[:, 2], [math.sin(0.3), 0.0, math.cos(0.3)], rtol=ROUNDING
+        rotation[:, 2], [math.sin(0.3), 0.0, math.cos(0.3)], atol=ROUNDING
     )
     oblique = tilt_rotation((0.3, -1.0), 0.7)
     np.testing.assert_allclose(oblique @ oblique.T, np.eye(3), atol=ROUNDING)
-    np.testing.assert_allclose(oblique @ [0.3, -1.0, 0.0], [0.3, -1.0, 0.0])
+    axis = [0.3, -1.0, 0.0]
+    np.testing.assert_allclose(oblique @ axis, axis, atol=ROUNDING)
 
 
 @pytest.mark.parametrize(
@@ -308,7 +311,9 @@ def test_group_delays_and_walk_off(alpha):
     n_o, n_e = _index(CALCITE_O), _index(CALCITE_E)
     walk_off = (n_o**2 - n_e**2) * s * c / (n_e**2 * c**2 + n_o**2 * s**2)
     # Energy leaves the wave normal away from the axis of a negative crystal.
-    np.testing.assert_allclose(oblique.shift[1], [-d * walk_off, 0.0], rtol=1e-8)
+    np.testing.assert_allclose(
+        oblique.shift[1], [-d * walk_off, 0.0], rtol=1e-8, atol=1e-18
+    )
     np.testing.assert_allclose(oblique.shift[0], 0.0, atol=1e-18)
 
 
@@ -537,6 +542,24 @@ def test_dark_waves_are_told_apart(medium, axis):
         values = getattr(transfer, name)
         assert not np.any(values[1:]), name
         assert np.all(np.isfinite(values)), name
+
+
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+@pytest.mark.parametrize("index", [1.3, 1.45, 1.5])
+def test_a_wave_along_the_far_side_is_totally_reflected(index, face):
+    # Q = n omega / c: K_z is zero and the delay infinite. Rounding puts K_z^2 on
+    # either side of zero, by a few parts in 1e16 of k^2, from azimuth to azimuth.
+    dense = SpatialMedium(material=1.8 + 0j)
+    medium = SpatialMedium(material=index + 0j)
+    plate = _plate(medium, 1e-4, outside=dense, face=face)
+    phi = 2 * np.pi * np.arange(256) / 256
+    transfer = _many(plate, index * np.cos(phi), index * np.sin(phi), moves=True)
+    assert np.all(transfer.totally_reflected)
+    assert not np.any(transfer.live)
+    np.testing.assert_array_equal(transfer.attenuation, 1.0)
+    np.testing.assert_array_equal(transfer.delay, 0.0)
+    # A part in 1e12 inside the cutoff the wave is there.
+    assert np.all(_many(plate, [index * (1 - 1e-12)], 0.0).live)
 
 
 @pytest.mark.parametrize(
@@ -935,10 +958,16 @@ def test_a_delay_names_no_mode():
         ({"orientation": CrystalOrientation(np.eye(3))}, "no orientation"),
         ({"medium": CALCITE}, "needs its orientation"),
         ({"rotation": np.diag([1.0, 1.0, -1.0])}, "rotation"),
-        ({"medium": GRADED}, "the plate's medium .* its index varies across the beam"),
-        ({"outside": GRADED}, "the outside medium .* its index varies across the beam"),
-        ({"medium": RAMPED}, "the plate's medium .* its density varies along z"),
-        ({"outside": RAMPED}, "the outside medium .* its density varies along z"),
+        ({"medium": GRADED}, f"the plate's medium .* across the beam, .*: {FLAT}$"),
+        ({"outside": GRADED}, f"the outside medium .* across the beam, .*: {FLAT}$"),
+        (
+            {"medium": RAMPED},
+            f"the plate's medium .* density varies along z: {CONSTANT}$",
+        ),
+        (
+            {"outside": RAMPED},
+            f"the outside medium .* density varies along z: {CONSTANT}$",
+        ),
     ],
 )
 def test_a_plate_that_is_none_is_refused(options, message):
@@ -956,3 +985,24 @@ def test_a_plate_that_is_none_is_refused(options, message):
         object.__setattr__(plate, name, value)
     with pytest.raises(CrystalError, match=message):
         plate.__post_init__()
+
+
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+def test_a_wave_that_the_bulk_takes_whole_has_met_the_entrance(face):
+    # 1 cm takes exp(-785) of the field, no floating-point number: what is absorbed is
+    # still what the entrance lets in, and not nothing or all.
+    omega, zero = np.array([OMEGA]), np.zeros(1)
+    plate = PlateSolver(
+        medium=SpatialMedium(material=1.5 + 0.1j),
+        thickness=1e-2,
+        outside=SpatialMedium(material=1.0 + 0j),
+        face=face,
+        orientation=None,
+        rotation=np.eye(3),
+    )
+    waves = plate.solve(omega, np.array([0]), zero, zero)
+    entered = 1.0 if face == "reflectionless" else 0.96  # 1 - (0.5 / 2.5)^2
+    taken = waves.absorbed(np.array([[0.6, 0.8j]]))
+    # Rounding.
+    assert taken[0] == pytest.approx(entered, rel=1e-12)
+    assert np.max(np.abs(waves.jones)) < 1e-100

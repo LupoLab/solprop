@@ -23,6 +23,7 @@ import pytest
 from scipy.special import j0, j1, jn_zeros
 
 from builders import axial_field_excess
+from plate_cases import GLASS
 from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling import (
@@ -34,6 +35,7 @@ from solprop.coupling import (
     CouplingModel,
     FieldPlane,
     InputPort,
+    LinearPlate,
     Mirror,
     Outcouple,
     PlaneBasis,
@@ -992,6 +994,24 @@ def holding(plane, shift):
     return dataclasses.replace(plane, geometry=geometry)
 
 
+def behind_plate(plane, port, displacement, *after):
+    """Return the plane behind 0.5 mm of BK7 tilted by 0.1 rad, and its shift in x, m.
+
+    The plate advances the path's origin, so the plane is declared in the port's
+    coordinates.
+    """
+    plate = LinearPlate(
+        GLASS,
+        0.5e-3,
+        outside=MEDIUM,
+        face="reflectionless",
+        tilt=("y", 0.1),
+        displacement=displacement,
+    )
+    out, report = transport(plane, [plate, *after], geometry=port.geometry)
+    return out, report.elements[0].diagnostics["side_shift_x"]
+
+
 def free_port(grid, space):
     """Return the port of a free-space argon run on a transverse grid."""
     pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
@@ -1011,9 +1031,12 @@ def distance(first, second):
 def test_a_displaced_beam_couples_alike_in_either_storage(port):
     """The displacement of a tilted plate, held or in the window, and re-centred."""
     plane = placed_beam(port.grid)
-    window = in_the_window(plane, (PLATE_SHIFT, 0.0))
+    origin, shift = behind_plate(plane, port, "origin")
+    window, _ = behind_plate(plane, port, "window")
+    assert origin.geometry.held == pytest.approx((shift, 0.0), rel=1e-12)
+    assert window.geometry.held == (0.0, 0.0)
     with pytest.warns(OffAxisWarning):
-        held = couple(holding(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+        held = couple(origin, port, model=SCALAR)
     stored = couple(window, port, model=SCALAR)
     # The translation is exact on the grid: the overlaps' rounding is left.
     assert distance(held, stored) <= 1e-12
@@ -1021,12 +1044,13 @@ def test_a_displaced_beam_couples_alike_in_either_storage(port):
     assert captured == pytest.approx(stored.report.captured_energy, rel=1e-12)
     # A displaced Gaussian's share of four modes, to its last digit.
     assert held.report.efficiency == pytest.approx(0.8222, abs=1e-4)
-    for each in (window, holding(plane, (PLATE_SHIFT, 0.0))):
-        centred, _ = transport(each, [Recentre()])
-        realigned = couple(centred, port, model=SCALAR)
-        assert realigned.report.efficiency == pytest.approx(0.9994, abs=1e-4)
-        # Recentre leaves the beam within 1e-19 m of the axis: rounding again.
-        assert distance(realigned, couple(plane, port, model=SCALAR)) <= 1e-12
+    realigned = [
+        couple(behind_plate(plane, port, way, Recentre())[0], port, model=SCALAR)
+        for way in ("origin", "window")
+    ]
+    assert realigned[0].report.efficiency == pytest.approx(0.9994, abs=1e-4)
+    # Recentre leaves either beam within 1e-19 m of the axis: rounding again.
+    assert distance(*realigned) <= 1e-12
 
 
 def test_a_held_shift_moves_the_beam_by_itself_once_and_forwards(port):
@@ -1160,18 +1184,22 @@ def test_a_held_shift_needs_no_medium_but_a_metric(port):
 def test_the_report_prints_the_offset(port):
     """The beam's centroid from the port's axis, whichever way the plane keeps it."""
     plane = placed_beam(port.grid)
-    window = couple(in_the_window(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    origin, shift = behind_plate(plane, port, "origin")
+    window = couple(behind_plate(plane, port, "window")[0], port, model=SCALAR)
     with pytest.warns(OffAxisWarning):
-        held = couple(holding(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+        held = couple(origin, port, model=SCALAR)
     for result in (held, window):
         offset, radius = result.report.offset, result.report.radius
         # The narrow window cuts the displaced beam's tail, 1e-5 of its energy.
-        assert offset == pytest.approx((PLATE_SHIFT, 0.0), rel=1e-3, abs=1e-12)
-        # The rms radius of a Gaussian is its 1/e^2 radius over sqrt(2).
-        assert radius == pytest.approx(37.5e-6 / math.sqrt(2), rel=1e-3)
+        assert offset == pytest.approx((shift, 0.0), rel=1e-3, abs=1e-12)
+        # The rms radius of a Gaussian is its 1/e^2 radius over sqrt(2). In the plate
+        # it spreads as over the same thickness of argon divided by the index, 1.511.
+        spread = 0.5e-3 / 1.511 * 800e-9 / (math.pi * 37.5e-6**2)
+        expected = 37.5e-6 * math.hypot(1.0, spread) / math.sqrt(2)
+        assert radius == pytest.approx(expected, rel=1e-3)
         text = str(result.report)
         assert "beam offset" in text
-        assert "(+16.94, +0) µm from the port's axis; rms radius 26.52 µm" in text
+        assert "(+16.94, +0) µm from the port's axis; rms radius 26.56 µm" in text
     with pytest.warns(OffAxisWarning):
         above = couple(holding(plane, (0.0, -PLATE_SHIFT)), port, model=SCALAR)
     assert "(+0, -16.94) µm" in str(above.report)
@@ -1198,13 +1226,15 @@ def test_only_a_held_shift_warns(port):
     """A shift in the window may be meant; same_basis moves the beam where it is."""
     plane = placed_beam(port.grid)
     with pytest.warns(OffAxisWarning) as caught:
-        couple(holding(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+        couple(behind_plate(plane, port, "origin")[0], port, model=SCALAR)
     (warning,) = caught
     message = str(warning.message)
-    assert "+16.94 µm in x (0.64 of its rms radius, 26.52 µm)" in message
+    # The radius behind the plate (the test above).
+    assert "+16.94 µm in x (0.64 of its rms radius, 26.56 µm)" in message
     assert "Recentre()" in message and 'displacement="recentre"' in message
     # Warnings are errors here: none of these gives one.
-    couple(in_the_window(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    for displacement in ("window", "recentre"):
+        couple(behind_plate(plane, port, displacement)[0], port, model=SCALAR)
     # Within a tenth of the rms radius, 2.65 um, and just beyond it.
     couple(holding(plane, (2.6e-6, 0.0)), port, model=SCALAR)
     with pytest.warns(OffAxisWarning):
@@ -1230,7 +1260,7 @@ def test_the_warning_states_the_offset_and_what_of_it_is_held(
         couple(beam, port, model=SCALAR)
     message = str(caught[0].message)
     assert f"centroid lies {centroid} µm in x (0.64 of its rms radius" in message
-    assert "of which the plane holds +17 µm in x" in message
+    assert "off it, the plane's held shift of +17 µm in x included: it" in message
     assert 'displacement="recentre") takes away the held part alone' in message
     # The remedy that is right in both cases.
     centred, _ = transport(beam, [Recentre()])
@@ -1554,6 +1584,7 @@ def test_a_plane_elsewhere_is_told_where_and_how_to_be_restated():
         CouplingError, match=named + r".*transport\(plane, \[\], geom"
     ) as refused:
         couple(beam, port, model=SCALAR)
+    assert "entrance is at the plane's origin, (0.0, 0.0, 0.001)" in str(refused.value)
     # The two lie on one axis, so nothing is lost by restating the plane.
     assert "off the entrance's axis" not in str(refused.value)
     placed, _ = transport(beam, [], geometry=port.geometry)

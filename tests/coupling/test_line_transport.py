@@ -10,7 +10,9 @@ field uniform in y must therefore give the same field, row for row, and the same
 per metre of y (the Cartesian energy over the window's y width), to rounding.
 """
 
+import dataclasses
 import math
+import re
 import warnings
 from collections.abc import Callable
 
@@ -44,10 +46,17 @@ from solprop.coupling import (
 )
 from solprop.coupling.elements import Element, ElementResult, SpatialState
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError, SlitWidthWarning, WindowDelayWarning
-from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.exceptions import (
+    CouplingError,
+    MaterialRangeWarning,
+    OutputSpacingWarning,
+    OutputWindowWarning,
+    SlitWidthWarning,
+    WindowDelayWarning,
+)
+from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.optics import TaylorPhase
-from solprop.physdata import fused_silica
+from solprop.physdata import bk7, fused_silica
 from solprop.processing import field_plane
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
@@ -250,6 +259,44 @@ def test_the_cylindrical_lens_is_an_x_phase_screen(beam: BeamFactory):
     assert along_y.report.element == "ThinLens(f=3 m, axis=y)"
 
 
+def test_a_phase_screen_is_judged_along_each_axis_by_its_own_spacing(
+    beam: BeamFactory, grid: EnvelopeGrid
+):
+    # 12 um in x and 188 um in y, which only a gradient along y has to respect.
+    line = LineGrid(HALF_X, 256)
+    coarse = FreeGrid(HALF_X, 256, HALF_X, 16)
+    states = beam(line, WAIST), beam(coarse, WAIST)
+    tilt = Alignment(tilt=(0.02, 0.0), model_error=BUDGET)
+    for screen in (ThinLens(0.1, BUDGET, axis="x"), tilt):
+        steps = [
+            screen.apply(state).report.diagnostics["phase_step"] for state in states
+        ]
+        # The Cartesian beam's occupied nodes reach as far in x, on its row y = 0.
+        assert steps[1] == pytest.approx(steps[0], rel=1e-12)
+        assert 0.5 < steps[0] < math.pi
+    # The largest slope of the occupied field is k x / f, over one spacing in x.
+    reach = WAIST * math.sqrt(math.log(1e12) / 2)
+    largest = np.max(grid.omega[grid.active_mask]) / C * reach / 0.1 * HALF_X / 128
+    lens = ThinLens(0.1, BUDGET, axis="x").apply(states[1])
+    # The outermost node falls short of the reach by up to a spacing, 1 %.
+    assert lens.report.diagnostics["phase_step"] == pytest.approx(largest, rel=0.02)
+    refused = (
+        (ThinLens(0.02, BUDGET, axis="x"), "x"),
+        (ThinLens(0.1, BUDGET, axis="y"), "y"),
+        (ThinLens(0.1, BUDGET), "y"),
+        (Alignment(tilt=(0.0, 0.02), model_error=BUDGET), "y"),
+        (Alignment(tilt=(0.05, 0.0), model_error=BUDGET), "x"),
+    )
+    for screen, axis in refused:
+        with pytest.raises(
+            CouplingError,
+            match=f"nodes along {axis} where.*refine the transverse grid along {axis}",
+        ):
+            screen.apply(states[1])
+    with pytest.raises(CouplingError, match="nodes along the radius where"):
+        ThinLens(5e-3, BUDGET).apply(beam(RadialGrid(HALF_X, 128), WAIST))
+
+
 def test_a_cylindrical_lens_focuses_a_line_to_its_one_dimensional_waist(
     beam: BeamFactory, centre: int
 ):
@@ -279,9 +326,11 @@ def test_the_line_fresnel_output_is_a_factor_of_the_cartesian_one(beam: BeamFact
     flat = _uniform(line, space)
     out, out_flat = LineGrid(1.2e-3, 32), FreeGrid(1.2e-3, 32, 1.2e-3, 6)
     one = FreeSpace(distance, VACUUM, output=out, output_method="fresnel").apply(line)
-    two = FreeSpace(distance, VACUUM, output=out_flat, output_method="fresnel").apply(
-        flat
-    )
+    with pytest.warns(OutputWindowWarning, match="and y = 0 m"):
+        # A field uniform in y fills the window there and spreads beyond the output.
+        two = FreeSpace(
+            distance, VACUUM, output=out_flat, output_method="fresnel"
+        ).apply(flat)
     band = line.grid.active_mask & (line.grid.omega > 0)
     k = line.grid.omega[band] / C
     offset = np.subtract.outer(out_flat.y, space.y)
@@ -384,7 +433,7 @@ def test_a_lossless_map_of_an_oblique_beam_has_no_loss(grid: EnvelopeGrid):
     assert not np.any(result.state.spectrum[:, 1])
     # Read without the axial field, the p beam has lost sin^2(0.1).
     readings = report.diagnostics
-    assert readings["per_component_out"] / readings["per_component_in"] == (
+    assert readings["component_energy_out"] / readings["component_energy_in"] == (
         pytest.approx(1 - math.sin(0.1) ** 2, abs=1e-4)
     )
 
@@ -537,6 +586,46 @@ def test_a_slit_near_the_spacing_warns_of_what_it_passes(
     assert "realised_width" not in soft.report.diagnostics
 
 
+@pytest.mark.parametrize("cartesian", [False, True], ids=["line", "cartesian"])
+def test_a_soft_slit_the_grid_does_not_resolve_warns(
+    beam: BeamFactory, cartesian: bool
+):
+    space = FreeGrid(1.2e-3, 240, 1.2e-3, 8) if cartesian else LineGrid(1.2e-3, 240)
+    waist = 300e-6
+    state = beam(space, waist)
+
+    def soft(width: float, edge: float, kind: str = "tanh", **options) -> float:
+        slit = _slit(width, edge=edge, kind=kind, **options)
+        report = slit.apply(state).report
+        return 1 - report.specified_loss / report.energy_in
+
+    # A 4 um slit on a node of the 10 um grid: the light of 10 um passes.
+    with pytest.warns(SlitWidthWarning, match=r"slit of 4e-06 m.*of 1e-05 m.*two sp"):
+        share = soft(4e-6, 1e-6, "rcos")
+    # Of a Gaussian beam, sqrt(2/pi) d / w to second order in the slit's width d.
+    assert share == pytest.approx(math.sqrt(2 / math.pi) * 1e-5 / waist, rel=1e-3)
+    unresolved = (
+        (15e-6, 1e-6, "tanh", {}),  # narrow, with a sharp edge
+        (15e-6, 10e-6, "tanh", {}),  # an edge of a spacing on too narrow a slit
+        (0.1e-6, 0.01e-6, "rcos", {}),  # narrower than any sampling of the profile
+        (55e-6, 0.5e-6, "tanh", {"centre": (5e-6, 0.0)}),  # a wide one, off by a node
+    )
+    for width, edge, kind, options in unresolved:
+        with pytest.warns(SlitWidthWarning) as caught:
+            soft(width, edge, kind, **options)
+        assert not caught[0].filename.startswith(PACKAGE_FILES)
+    # The remedy the message names, in both weightings and wherever the centre lies.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for weighting in ("amplitude", "quadrature"):
+            for centre in (0.0, 2.5e-6, 5e-6):
+                for kind in ("tanh", "rcos"):
+                    options = {"weighting": weighting, "centre": (centre, 0.0)}
+                    soft(20e-6, 10e-6, kind, **options)
+        soft(3e-3, 1e-6)  # wider than the window, it clips nothing
+        soft(60e-6, 4.0, "supergauss")
+
+
 @pytest.mark.parametrize("nodes", [5, 6, 10, 20])
 def test_a_slit_of_whole_spacings_keeps_as_many_nodes_wherever_it_is(
     beam: BeamFactory, nodes: int
@@ -603,7 +692,7 @@ NARROW, BROAD = (750e-9, 850e-9), (650e-9, 1.05e-6)
 SILICA = SpatialMedium(fused_silica())
 STEEP = LineGrid(7e-3, 2048)
 STRAIGHT = LineGrid(1e-3, 64)
-FAR_LINE = LineGrid(5e-3, 2000)
+FAR_LINE = LineGrid(4.4e-3, 176)  # 50 um apart, a quarter of the beam's radius there
 # Each case: the band, the window asked for, the beam, its gap and whether it warns.
 # The delay past the one removed is L (1 / cos(0.05) - 1) / c, 4.2 ps/m, and fused
 # silica's dispersion at 800 nm is 36 fs^2/mm.
@@ -646,7 +735,7 @@ ARRIVALS: dict[str, tuple[tuple[float, float], float, dict, FreeSpace, bool]] = 
     "steep, Fresnel output": (
         NARROW,
         500e-15,
-        {"space": LineGrid(1e-3, 800), "angle": 0.05, "waist": 0.2e-3, "fwhm": 70e-15},
+        {"space": LineGrid(4e-4, 320), "angle": 0.05, "waist": 1e-4, "fwhm": 70e-15},
         FreeSpace(0.07, VACUUM, output=FAR_LINE, output_method="fresnel"),
         True,
     ),
@@ -674,6 +763,7 @@ ARRIVALS: dict[str, tuple[tuple[float, float], float, dict, FreeSpace, bool]] = 
 }
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("name", ARRIVALS)
 def test_the_delay_share_is_what_a_long_window_finds_outside(name: str):
     limits, window, beam, gap, warns = ARRIVALS[name]
@@ -696,6 +786,43 @@ def test_the_delay_share_is_what_a_long_window_finds_outside(name: str):
     # Every output holds the whole beam, the Fresnel one 3.5 mm off the axis: its energy
     # is kept to the obliquity's 1e-3 that the paraxial kernel leaves in the angle.
     assert report.energy_out == pytest.approx(report.energy_in, rel=5e-3)
+
+
+@pytest.mark.parametrize(
+    ("space", "distance", "fresnel"),
+    [
+        (LineGrid(200e-6, 128), 1e-3, False),
+        (FreeGrid(200e-6, 24, 200e-6, 24), 1e-3, False),
+        (LineGrid(200e-6, 256), 20e-3, True),  # far enough for the kernel
+    ],
+    ids=["line", "cartesian", "line, Fresnel output"],
+)
+def test_a_gap_is_silent_where_a_glass_has_no_index_and_no_light(
+    space: FreeGrid, distance: float, fresnel: bool
+):
+    # Schott's formula for N-BK7 has no real index in the band's far infrared.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MaterialRangeWarning)
+        glass = SpatialMedium(bk7())
+        grid = FieldGrid.from_limits(0.1, 800e-9, (200e-9, 5e-6), 400e-15)
+        lit = grid.active_mask & (grid.omega > 0)
+        assert np.any(np.real(glass.index(grid.omega[lit])) == 0)
+        pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
+        plane = FieldPlane.from_pulse(
+            SpatialPulse(pulse, 50e-6),
+            grid,
+            PlaneGeometry(0.0),
+            space=space,
+            medium=glass,
+        )
+    options = {"output": space, "output_method": "fresnel"} if fresnel else {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        warnings.simplefilter("ignore", MaterialRangeWarning)
+        out, report = transport(plane, [FreeSpace(distance, glass, **options)])
+    assert np.all(np.isfinite(out.samples))
+    # The warning's own threshold: 20 mm of glass lengthens the pulse to 70 fs.
+    assert report.elements[0].diagnostics["delay_wrap_share"] < 1e-6
 
 
 def test_a_chain_of_gaps_warns_where_the_light_leaves(long_grid: EnvelopeGrid):
@@ -746,6 +873,226 @@ def test_either_remedy_the_delay_warning_names_clears_it():
         atol=1e-12 * np.max(np.abs(late.samples)),
     )
     assert late.reference.delay - plane.reference.delay == pytest.approx(delay)
+
+
+def _mean_sine(plane: FieldPlane, axis: str) -> float:
+    """Return the mean sine of the light's angle to the normal along x or y."""
+    space = plane.basis.space
+    assert isinstance(space, FreeGrid)
+    if axis == "x":
+        size = np.tile(space.k_x, space.n_y)
+    else:
+        size = np.repeat(space.k_y, space.n_x)
+    lit = plane.grid.active_mask & (plane.grid.omega > 0)
+    light = np.sum(np.abs(plane.samples[:, :, lit]) ** 2, axis=1)
+    sine = -size[:, None] * C / plane.grid.omega[lit]
+    return float(np.sum(sine * light) / np.sum(light))
+
+
+@pytest.mark.parametrize("axis", ["line", "x", "y"])
+def test_an_output_too_coarse_for_the_angle_warns_and_names_the_spacing(
+    long_grid: EnvelopeGrid, axis: str
+):
+    # 0.1 rad at 800 nm needs a spacing below 4 um, less for the beam's own spread.
+    sine, along = math.sin(0.1), "y" if axis == "y" else "x"
+    tilt = (0.0, 0.1) if axis == "y" else (0.1, 0.0)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=1e-6)
+    beam = SpatialPulse(pulse, 40e-6, tilt=tilt)
+
+    def grid_of(n: int) -> FreeGrid:
+        if axis == "line":
+            return LineGrid(120e-6, n)
+        if axis == "x":
+            return FreeGrid(120e-6, n, 120e-6, 24)
+        return FreeGrid(120e-6, 24, 120e-6, n)
+
+    plane = FieldPlane.from_pulse(
+        beam, long_grid, PlaneGeometry(0.0), space=grid_of(120), medium=VACUUM
+    )
+    coarse, fine = grid_of(48), grid_of(72)  # 5.0 and 3.3 um
+    with pytest.warns(OutputSpacingWarning, match=f"um in {along}") as caught:
+        folded, report = transport(plane, [FreeSpace(0.0, VACUUM, output=coarse)])
+    assert len(caught) == 1
+    assert not caught[0].filename.startswith(PACKAGE_FILES)
+    assert report.elements[0].diagnostics["output_folded_share"] > 0.99
+    assert abs(_mean_sine(folded, along) - sine) > 0.05  # read at another angle
+    # The remedy named is met by the fine grid, and not by the coarse one.
+    named = re.search(rf"([\d.]+) um in {along}", str(caught[0].message))
+    assert named is not None and 10 / 3 < float(named[1]) < 4.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        held, report = transport(plane, [FreeSpace(0.0, VACUUM, output=fine)])
+    assert report.elements[0].diagnostics["output_folded_share"] < 1e-6
+    # The spread of angles and the band-limited sampling: far below the fold.
+    assert _mean_sine(held, along) == pytest.approx(sine, rel=1e-3)
+
+
+@pytest.mark.parametrize("radial", [False, True], ids=["line", "radial"])
+def test_an_ordinary_beam_folds_nothing_and_a_fresnel_screen_only_reports(
+    long_grid: EnvelopeGrid, radial: bool
+):
+    def grid_of(half: float, n: int) -> RadialGrid | LineGrid:
+        return RadialGrid(half, n) if radial else LineGrid(half, 2 * n)
+
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=1e-6)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, 40e-6),
+        long_grid,
+        PlaneGeometry(0.0),
+        space=grid_of(200e-6, 64),
+        medium=VACUUM,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, own = transport(plane, [FreeSpace(1e-3, VACUUM)])
+        _, near = transport(
+            plane, [FreeSpace(1e-3, VACUUM, output=grid_of(200e-6, 32))]
+        )
+        # The nodes, 0.4 mm apart, hold none of the beam's angles, 6 mrad.
+        screen = grid_of(12.8e-3, 32)
+        gap = FreeSpace(0.5, VACUUM, output=screen, output_method="fresnel")
+        _, far = transport(plane, [gap])
+    assert "output_folded_share" not in own.elements[0].diagnostics
+    assert near.elements[0].diagnostics["output_folded_share"] < 1e-10
+    assert far.elements[0].diagnostics["output_folded_share"] > 0.5
+    with pytest.warns(OutputSpacingWarning):
+        transport(plane, [FreeSpace(1e-3, VACUUM, output=grid_of(200e-6, 5))])
+
+
+def _screen(kind: str, half: float, n: int) -> RadialGrid | FreeGrid:
+    """Return a centred output grid of a half-width and a count of nodes."""
+    if kind == "radial":
+        return RadialGrid(half, n // 2)
+    return LineGrid(half, n) if kind == "line" else FreeGrid(half, n, 1.5 * half, n)
+
+
+def _inside(screen: RadialGrid | FreeGrid, centre: float, radius: float) -> float:
+    """Return a Gaussian beam's share within a screen, its centre off the axis in x."""
+    if isinstance(screen, RadialGrid):
+        return 1 - math.exp(-2 * screen.outer_radius**2 / radius**2)
+    share = 1.0
+    for axis, at in ((screen.x, centre), (screen.y, 0.0)):
+        if axis.size == 1:
+            continue  # a line's y
+        half = (axis[1] - axis[0]) / 2
+        ends = [axis[0] - half - at, axis[-1] + half - at]
+        low, high = (float(erf(math.sqrt(2) * end / radius)) for end in ends)
+        share *= (high - low) / 2
+    return share
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    ("kind", "angle", "half"),
+    [
+        ("line", 0.0, 0.3e-3),
+        ("line", 6e-3, 0.3e-3),
+        ("cartesian", 0.0, 0.25e-3),
+        ("cartesian", 6e-3, 0.25e-3),
+        ("radial", 0.0, 0.3e-3),
+        ("line", 25e-3, 0.3e-3),  # nothing arrives on the screen
+    ],
+)
+def test_light_beyond_a_fresnel_output_is_removed_and_said_to_be(
+    kind: str, angle: float, half: float
+):
+    # 4 nm wide, so that one wavelength describes the beam.
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (785e-9, 815e-9), 1.2e-12)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=0.25e-12, energy=1e-6)
+    waist, distance = 40e-6, 0.05
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, waist, tilt=(angle, 0.0) if angle else (0.0, 0.0)),
+        grid,
+        PlaneGeometry(0.0),
+        space=_screen(kind, 160e-6, 64),
+        medium=VACUUM,
+    )
+    radius = waist * math.hypot(1, distance * 800e-9 / (math.pi * waist**2))
+    centre = distance * math.sin(angle)
+    for n in (16, 32):  # two spacings, one error of the node rule each
+        screen = _screen(kind, half, n)
+        gap = FreeSpace(distance, VACUUM, output=screen, output_method="fresnel")
+        with pytest.warns(OutputWindowWarning) as caught:
+            _, report = transport(plane, [gap])
+        assert [one.category for one in caught] == [OutputWindowWarning]
+        assert not caught[0].filename.startswith(PACKAGE_FILES)
+        item = report.elements[0]
+        missed = 1 - _inside(screen, centre, radius)
+        # The band's own spread, (4 nm / 800 nm)^2, and the steep edge's part of it.
+        assert item.diagnostics["output_missed_share"] == pytest.approx(
+            missed, abs=1e-4
+        )
+        assert item.removed == pytest.approx(missed * item.energy_in, rel=2e-4)
+        # The share takes no error from the screen's nodes. The energy that is read on
+        # them does, and it stays in the approximation error: on 8 and 16 radii, whose
+        # rule meets the edge badly, 4e-2 and 2e-2, and on the others below 1e-3.
+        node_rule = {"radial": 1.0 / n}.get(kind, 5e-3)
+        assert abs(item.approximation_error) < node_rule * item.energy_in
+        assert report.ledger_residual == pytest.approx(0, abs=1e-15 * item.energy_in)
+
+    message = str(caught[0].message)
+    named = re.search(r"rms radius of ([\d.]+) um", message)
+    # The rms radius over the plane is w / sqrt(2), and w / 2 along one axis.
+    expected = radius / (2 if kind == "line" else math.sqrt(2))
+    assert named is not None
+    assert float(named[1]) * 1e-6 == pytest.approx(expected, rel=2e-3)
+    if kind != "radial":
+        place = re.search(r"centred at x = (-?[\d.e-]+) ([a-z]*)m", message)
+        assert place is not None
+        scale = {"": 1.0, "m": 1e-3, "u": 1e-6}.get(place[2], 0.0)
+        assert float(place[1]) * scale == pytest.approx(centre, abs=1e-6)
+
+
+@pytest.mark.parametrize("cure", ["widen", "tilt"])
+def test_either_remedy_of_a_missed_output_brings_the_light_back(cure: str):
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 400e-15)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=60e-15, energy=1e-6)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, 40e-6, tilt=(25e-3, 0.0)),
+        grid,
+        PlaneGeometry(0.0),
+        space=LineGrid(160e-6, 128),
+        medium=VACUUM,
+    )
+    gap = FreeSpace(0.05, VACUUM, output=LineGrid(0.8e-3, 128), output_method="fresnel")
+    with pytest.warns(OutputWindowWarning, match=r"Widen.*tilt of an Alignment"):
+        transport(plane, [gap])
+    # The message puts the light 1.25 mm off the axis with an rms radius of 0.16 mm.
+    elements = {
+        "widen": [dataclasses.replace(gap, output=LineGrid(2.2e-3, 400))],
+        "tilt": [Alignment(tilt=(-25e-3, 0.0), model_error=1e-2), gap],
+    }[cure]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, report = transport(plane, elements)
+    assert report.elements[-1].diagnostics["output_missed_share"] < 1e-5
+    assert report.energy_out == pytest.approx(report.energy_in, rel=1e-3)
+
+
+def test_a_band_limit_and_an_absorbing_gap_close_the_fresnel_ledger(
+    beam: BeamFactory,
+):
+    glass = SpatialMedium(1.5 + 2e-6j)
+    state = beam(LineGrid(160e-6, 128), 20e-6, medium=glass, fwhm=50e-15)
+    options = {"output": LineGrid(1.5e-3, 400), "output_method": "fresnel"}
+    gap = FreeSpace(0.05, glass, band_limit=8e-3, **options)
+    report = gap.apply(state).report
+    assert report.removed > 0.05 * report.energy_in
+    assert report.specified_loss > 0.3 * report.energy_in
+    # Each part of the light is lost once. The kernel is paraxial, to theta^2 / 2, and
+    # the cut's ringing leaves the screen, a part in 1e4 of which is counted as missed.
+    assert abs(report.approximation_error) < 1e-4 * report.energy_in
+
+
+def test_a_dark_plane_misses_no_output(beam: BeamFactory):
+    state = beam(LineGrid(160e-6, 64), 40e-6)
+    dark = state.with_spectrum(0 * state.spectrum)
+    gap = FreeSpace(0.05, VACUUM, output=LineGrid(0.3e-3, 16), output_method="fresnel")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        report = gap.apply(dark).report
+    assert report.diagnostics["output_missed_share"] == 0.0
+    assert report.removed == 0.0
 
 
 @pytest.mark.parametrize("fresnel", [False, True], ids=["same grid", "fresnel"])
@@ -823,7 +1170,7 @@ def test_a_dark_plane_has_no_delay_share(beam: BeamFactory):
     assert report.diagnostics["delay_wrap_share"] == 0.0
 
 
-def _line_run(space: LineGrid) -> Simulation:
+def _line_run(space: LineGrid, jones: tuple[complex, ...] = (1.0,)) -> Simulation:
     """Return a short linear line run in argon."""
     grid = EnvelopeGrid.from_limits(2e-3, 800e-9, (600e-9, 1.2e-6), 400e-15)
     pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=3e-9)
@@ -832,7 +1179,7 @@ def _line_run(space: LineGrid) -> Simulation:
         space,
         SpatialMedium("Ar", 1.0),
         [],
-        SpatialPulse(pulse, 2.5e-5),
+        SpatialPulse(pulse, 2.5e-5, jones=jones),
         settings=SimulationSettings(
             controller=PIController(rtol=1e-8, atol=1e-14),
             save_planes=[1e-3, 2e-3],
@@ -865,11 +1212,13 @@ def test_free_space_continues_a_line_run():
     assert abs(report.ledger_residual) <= 1e-14 * report.energy_in
 
 
-def _line_plane(port, space: LineGrid) -> FieldPlane:
+def _line_plane(
+    port, space: LineGrid, jones: tuple[complex, ...] = (1.0,)
+) -> FieldPlane:
     """Return a microjoule-per-metre line plane on a port's temporal grid."""
     pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
     return FieldPlane.from_pulse(
-        SpatialPulse(pulse, 5e-5),
+        SpatialPulse(pulse, 5e-5, jones=jones),
         port.grid,
         PlaneGeometry(0.0),
         space=space,
@@ -890,6 +1239,61 @@ def test_a_line_coupling_report_reads_per_metre():
     rows = dict(report._describe()[1])
     for name in ("incident", "launched", "uncaptured"):
         assert str(rows[name]).endswith("J/m")
+
+
+@pytest.mark.parametrize("cartesian", [False, True], ids=["line", "cartesian"])
+def test_the_reports_and_the_plane_print_what_a_line_s_energy_is(
+    grid: EnvelopeGrid, cartesian: bool
+):
+    space = FreeGrid(HALF_X, 32, HALF_X, 32) if cartesian else LineGrid(HALF_X, 32)
+    unit, kind = ("J", "cartesian") if cartesian else ("J/m", "line")
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, WAIST),
+        grid,
+        PlaneGeometry(0.0),
+        space=space,
+        medium=VACUUM,
+    )
+    assert plane.kind == "cartesian"
+    assert repr(plane).startswith(f"FieldPlane({kind}, {space.n_columns}x")
+
+    half, report = transport(plane, [Attenuator(0.5), FreeSpace(1e-3, VACUUM)])
+    assert report.energy_unit == unit
+    assert repr(report) == f"TransportReport(2 elements, 1 u{unit} in, 500 n{unit} out)"
+    text = str(report)
+    assert f"specified loss:      500 n{unit}" in text
+    assert "[1]:" in text
+    assert "FreeSpace(L=0.001 m)" in text
+    _, nothing = transport(half, [])
+    assert nothing.energy_unit == unit
+    assert repr(nothing).startswith("TransportReport(0 elements, 500 n")
+
+    longer = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 400e-15)
+    _, moved = regrid(plane, longer)
+    assert moved.energy_unit == unit
+    assert repr(moved) == f"RegridReport(direct, 1 u{unit} in, 1 u{unit} out)"
+    assert f"1 u{unit}" in str(moved)
+    unknown = dataclasses.replace(moved, energy_in=None, energy_out=None)
+    assert repr(unknown) == "RegridReport(direct, unknown in, unknown out)"
+
+
+@pytest.mark.medium
+def test_a_two_component_plane_names_what_a_one_component_run_needs():
+    space, same = LineGrid(3e-4, 128), CouplingModel("same_basis")
+    port = _line_run(space).input_port()
+    plane = _line_plane(port, space, jones=(0.8, 0.6j))
+    with pytest.raises(CouplingError, match=r"one component.*jones=\(1, 0\)"):
+        couple(plane, port, model=same)
+    # The remedy, on the receiving run's own beam.
+    receiver = _line_run(space, jones=(1.0, 0.0))
+    launch = couple(plane, receiver.input_port(), model=same).launch
+    continued = receiver.with_input(launch)
+    first = field_plane(continued.run(progress="none"), 0, source=continued)
+    assert first.samples.shape == plane.samples.shape
+    # Both components, 0.64 and 0.36 of the energy, are launched as they are.
+    shares = np.sum(np.abs(first.samples) ** 2, axis=(0, 2))
+    assert shares[1] / shares[0] == pytest.approx(0.36 / 0.64, rel=1e-12)
 
 
 def test_couple_refuses_a_line_plane_into_any_other_port():

@@ -147,7 +147,7 @@ Where each measure is used:
   too, inside the crystal and out.
 - `FieldPlane.component_energy()` is the scalar, per-component reading of the same
   plane, as a diagnostic; a transport element's report has it in its diagnostics, and a
-  crystal's launch and exit accounts as `component_reading` and `component_energy`.
+  crystal's launch and exit accounts as `component_energy`.
 - A free-space run's launch, its `stats/energy`, and the functions of {py:mod}`solprop.spatial`
   keep the per-component measure, which is the one the scalar forward equation
   conserves. **A free-space run's energy statistic and the energy of the plane read from it

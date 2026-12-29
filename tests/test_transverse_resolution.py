@@ -11,6 +11,7 @@ launch, and refused by name where it cannot be.
 
 import dataclasses
 import math
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -19,14 +20,18 @@ from capability_routes import ROUTES
 from solprop.boundaries import SpatialAbsorber
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import DriverError, TranslationError
-from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
+from solprop.grid import EnvelopeGrid, FieldGrid, LineGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialDispersion, SpatialMedium
 from solprop.stepper import PIController, RungeKutta
 from solprop.translate.problem import LOG_DBL_MAX
 from solprop.translate.routes import transverse_of
-from solprop.translate.transverse import band_wavenumbers, resolve_transverse
+from solprop.translate.transverse import (
+    _column_power,  # pyright: ignore[reportPrivateUsage]
+    band_wavenumbers,
+    resolve_transverse,
+)
 
 SPATIAL = ("radial", "cartesian", "line", "planar")
 LENGTH = 0.01
@@ -282,3 +287,23 @@ def test_an_attenuation_no_collar_can_reach_is_refused_by_name() -> None:
     # one at the band's red end, 1.6 um: ten thousand cannot be met however strong.
     with pytest.raises(TranslationError, match="could not be bracketed"):
         suite(2.6, SpatialAbsorber(kappa=2.5e5, attenuation=1e4)).translate()
+
+
+@pytest.mark.parametrize(("n_columns", "n_omega"), [(512, 1024), (7, 70000)])
+def test_a_launch_s_columns_are_summed_in_little_memory(n_columns, n_omega) -> None:
+    space = LineGrid(300e-6, n_columns)
+    generator = np.random.default_rng(1)
+    parts = generator.normal(size=(2, n_columns, 2, n_omega))
+    launch = parts[0] + 1j * parts[1]
+    mask = np.arange(n_omega) < 0.9 * n_omega
+    whole = np.sum(np.abs(launch[..., mask]) ** 2, axis=(1, 2))
+    tracemalloc.start()
+    power = _column_power(space, launch, mask)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    # The same additions in blocks: a few roundings of a sum of positive numbers.
+    expected = np.asarray(space.spectral_weights) * whole
+    np.testing.assert_allclose(power, expected, rtol=1e-14, atol=0.0)
+    # In one pass 1.35 launches. The fewest columns taken together are two or three, so
+    # three of seven columns at 1.35 of themselves are the most a block can hold.
+    assert peak < 0.6 * launch.nbytes

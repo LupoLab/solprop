@@ -43,7 +43,7 @@ from scipy import fft
 from solprop.exceptions import CouplingError
 from solprop.grid import FreeGrid
 
-__all__ = ["ModeMoves", "late_share", "shifted_shares"]
+__all__ = ["ModeMoves", "late_share", "mode_parts", "shifted_shares"]
 
 _LENGTHS = (4, 5, 7, 9, 11, 16)
 """Lengths, in windows, of the longer window that a record may take."""
@@ -120,6 +120,40 @@ class ModeMoves:
                     "finite phase and moves"
                 )
                 raise CouplingError(msg)
+
+
+def mode_parts(
+    direction: Float[np.ndarray, "..."],
+    x: Complex[np.ndarray, "..."],
+    y: Complex[np.ndarray, "..."],
+) -> tuple[Complex[np.ndarray, "..."], Complex[np.ndarray, "..."]]:
+    """Return a field's parts along a plate's two modes.
+
+    Parameters
+    ----------
+    direction : numpy.ndarray
+        Angle of the slow mode's polarisation from the plate's x axis, rad.
+    x, y : numpy.ndarray
+        The equal-flux field on the plate's transverse axes, of the same shape.
+
+    Returns
+    -------
+    slow : numpy.ndarray
+        The part along `direction`, of that shape.
+    fast : numpy.ndarray
+        The part at right angles to it, of that shape.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.plate_wrap import mode_parts
+    >>> along_y = np.zeros(1) + 0j, np.ones(1) + 0j
+    >>> slow, fast = mode_parts(np.array([np.pi / 6]), *along_y)
+    >>> f"{slow[0].real:.3f} {fast[0].real:.3f}"
+    '0.500 0.866'
+    """
+    cosine, sine = np.cos(direction), np.sin(direction)
+    return cosine * x + sine * y, cosine * y - sine * x
 
 
 def late_share(moves: ModeMoves, removed: float, window: float) -> float:

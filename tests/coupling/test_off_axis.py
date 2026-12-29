@@ -48,9 +48,9 @@ from solprop.coupling import (
 )
 from solprop.coupling.elements import ElementResult, SpatialState
 from solprop.coupling.off_axis import OFFSET_THRESHOLD, OffAxisLedger
-from solprop.exceptions import CouplingError, OffAxisWarning
+from solprop.exceptions import CouplingError, OffAxisWarning, SlitWidthWarning
 from solprop.fourier import spectrum_to_internal
-from solprop.grid import FreeGrid
+from solprop.grid import FreeGrid, LineGrid
 from solprop.optics import TaylorPhase
 
 K0 = 2 * math.pi / WAVELENGTH
@@ -147,6 +147,34 @@ def test_an_aperture_agrees_to_its_edge_sampling(name):
     # The two storages sample the edge at different points, and a soft edge is resolved
     # to this: 3e-7 to 6e-7 measured.
     assert _behind(SPACE, (SHIFT, 0.0), APERTURES[name]) < 1e-6
+
+
+def test_a_soft_slit_is_judged_where_it_lies_in_the_window():
+    # 50.5 um with a sharp edge, on nodes 8.3 um apart: centred on a node it keeps 7 of
+    # them, 15 % too much light, and off one 6, within 1 %. The held shift counts as a
+    # stated centre does.
+    space = LineGrid(400e-6, 96)
+
+    def warned(held: float, centre: tuple[float, float] | None) -> bool:
+        plane = beam_plane(space, held=(held, 0.0))
+        slit = Aperture(
+            0.0,
+            shape="slit",
+            extent=50.5e-6,
+            edge=0.1e-6,
+            kind="tanh",
+            centre=centre,
+            **QUIET,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            transport(plane, [slit])
+        return any(one.category is SlitWidthWarning for one in caught)
+
+    step = 800e-6 / 96
+    at = [warned(0.0, (share * step, 0.0)) for share in (0.0, 0.25, 0.5)]
+    assert at == [True, False, False]
+    assert at == [warned(-share * step, None) for share in (0.0, 0.25, 0.5)]
 
 
 def test_a_lens_steers_a_beam_by_its_distance():
@@ -293,10 +321,20 @@ def test_a_plate_before_a_lens_is_named(hold):
 
 
 def test_an_offset_from_the_plane_warns():
-    for plane in (beam_plane(at=(150e-6, 0.0)), SHIFTED):
+    sources = {
+        "from the plane's field (for example walk-off in a preceding crystal run)": (
+            beam_plane(at=(150e-6, 0.0))
+        ),
+        "from the shift that the plane holds (geometry.held)": SHIFTED,
+        "from the plane's field and the shift that it holds (geometry.held)": (
+            beam_plane(at=(90e-6, 0.0), held=(60e-6, 0.0))
+        ),
+        "from the plane's field;": beam_plane(at=(149e-6, 0.0), held=(1e-6, 0.0)),
+    }
+    for source, plane in sources.items():
         (message,) = _warnings(plane, [LENS])
+        assert source in message
         assert "the beam's centroid is +150 µm in x off it (2.12 of its" in message
-        assert "from the plane's field" in message
         assert "LinearPlate" not in message
         assert "the lens will steer it by -1.5 mrad in x" in message
     # A tenth of the rms radius is 7.07 um.
@@ -399,7 +437,8 @@ def test_each_element_warns_once():
     # A second call starts empty: the same beam, now without a cause.
     held, _ = transport(beam_plane(), [PLATE])
     (message,) = _warnings(held, [LENS])
-    assert "from the plane's field" in message
+    assert "Plate (element" not in message
+    assert "that the plane holds" in message
 
 
 def test_an_aperture_and_a_mask_give_their_own_consequence():
@@ -438,12 +477,18 @@ def test_a_mirror_images_the_ledger():
     assert "displaced the beam by -185.8 µm in x and +60 µm in y" in about_y
     (about_x,) = _warnings(beam_plane(), [plate, along_y, LENS])
     assert "displaced the beam by +185.8 µm in x and -60 µm in y" in about_x
+    turned = "The figures are along the plane's own x and y, which a mirror has turned."
     for message in (about_x, about_y):
         assert "its centroid is now" not in message
+        assert message.endswith(turned)
+    # A second fold, back to the first direction, turns the axes back.
+    unfold = Mirror(1.0, -1.0, (1, 0, 0), (0, 0, 1), (0, 1, 0))
+    (twice,) = _warnings(beam_plane(), [plate, FOLD, unfold, LENS])
+    assert turned not in twice
     # The offset the plane came with is imaged too: still the plane's.
     (came,) = _warnings(SHIFTED, [FOLD, LENS])
     assert "-150 µm in x off it" in came
-    assert "from the plane's field" in came
+    assert "from the shift that the plane holds" in came
 
 
 def test_a_beam_elsewhere_than_its_plate_put_it_is_said_to_be():
@@ -503,9 +548,29 @@ def test_both_causes_of_an_offset_are_named(space, arrived, moves, offset, fold)
     (message,) = _warnings(plane, [*moves, *fold, LENS])
     assert f"centroid is {sign * offset:+d} µm in x off it" in message
     assert (
-        f"of which the plane's field brought {sign * arrived * 1e6:+.4g} µm in x and "
-        "the elements before this one the rest"
+        "of which the shift that the plane holds (geometry.held) brought "
+        f"{sign * arrived * 1e6:+.4g} µm in x and the elements before this one the rest"
     ) in message
+
+
+@pytest.mark.parametrize(
+    ("arrived", "steered", "said"),
+    [
+        (0.5e-6, 5.4e-6, "where the elements before it have sent it"),
+        (4e-6, 5e-6, "(geometry.held) brought +4 µm in x and the elements before"),
+        (5.4e-6, 0.5e-6, "from the shift that the plane holds"),
+    ],
+)
+def test_the_cause_is_right_just_above_the_threshold(arrived, steered, said):
+    # A gap of 20 mm spreads the sheet to an rms width of 56.1 um, so the warning begins
+    # at 5.61 um, more than the larger of the two parts alone.
+    gap = 0.02
+    tilt = Alignment(tilt=(steered / gap, 0.0), model_error=0.5)
+    plane = beam_plane(LINE, held=(arrived, 0.0))
+    (message,) = _warnings(plane, [tilt, FreeSpace(gap, AIR), LENS])
+    assert f"{1e6 * (arrived + steered):+.4g} µm in x off it" in message
+    assert "56.1" in message
+    assert said in message
 
 
 def test_a_plane_on_the_axis_brought_none_of_an_offset():

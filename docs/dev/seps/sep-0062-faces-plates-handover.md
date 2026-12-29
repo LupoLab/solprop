@@ -15,7 +15,7 @@
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phase 1 built and reported (2026-12-28); Phases 2 to 6 not started |
+| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phases 1 to 4 built and reported (2026-12-28); Phases 5 and 6 not started |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -2962,7 +2962,7 @@ run of this code; what is inferred is said to be.*
     such member is recorded and changes nothing else.
   - *Q16, for the entrance: per bin and per branch.* Each member's `launched` has the shape
     `(2, n_omega)`, 16 bytes per bin; the printed report gives the branch totals and the file
-    the arrays. `given`, `reflected`, `component_reading` and `removed_share` are totals.
+    the arrays. `given`, `reflected`, `component_energy` and `removed_share` are totals.
     Q16 stays open for a launch from a plane (Phase 4).
   - *A sampled array is cut at the mask and at the product box, and judged over every bin.*
     It is never rescaled, so light outside the active band would otherwise vanish without a
@@ -3141,6 +3141,612 @@ run of this code; what is inferred is said to be.*
     exempt from the cut at the product box (§4.8), which sampled arrays are not.
   - Phase 6 writes the page on faces and plates; until then the crystal page holds what a
     user of the entrance needs.
+
+### Phase 2 report — The exit face, the interface and line planes
+
+*Written by Claude (Opus 5.6), an AI, on 2026-12-28, from the phase's commits, the
+measurements recorded while it was built and runs made for this report. "Measured" means a
+run of this code; what is inferred is said to be.*
+
+- **Scope:** phase 2 of §11, 2026-12-28, on `numpy_ref`. Implemented by Claude Opus 5.6
+  (AI) for Chris Brahms on `feature/sep-0062-faces-plates-handover`: commits e534b42df,
+  d7ae9142a and 336518359 (a plane's energy as its vector flux), 521960169 and ff32a2940
+  (line planes), 54888997e, d6d5c658d, b808b002d, d803aabbf and 98454aaa4 (the certificate
+  and the uniform maps), ce0009637, 5b83851b4, 529343c6b, b97ea790b and bf3f37a4d (the
+  exit), a76fb6959, 73b355c42, 377ec2d7e, 896f0740d, 587a44339, 62750faa9 and 301f409a1 (the
+  interface), 65b04e264, 295ba9563, 5f33d9b3b, 6ed0d4602 and 0a0900025 (light outside a
+  crystal, tested from end to end), 31514cfd9, 22e145949, 42039a48f and 62c1ce23f (the manual),
+  312adc393 and f625b6597 (the output's spacing), 63ca19660 (the test of an incident launch), the
+  merges between them and the commits of this report.
+- **Delivered:**
+  - A plane's energy: `src/solprop/coupling/flux.py` (new), the exact axial flux of a column,
+    its s and p parts and the equal-flux amplitudes. `FieldPlane.energy()`, every energy of
+    `transport` and `couple`, and the request met by `FieldPlane.from_pulse` are in this
+    measure. `FieldPlane.component_energy()` and the diagnostics `component_energy_in` and
+    `component_energy_out` give the reading without the axial field.
+  - Thin screens and uniform maps in the same measure: `ScreenCertificate`,
+    `PolarisationTransform` and `Mirror` (`src/solprop/coupling/elements.py`).
+  - Line planes in `transport`: every element of §5.5 that makes sense on a line,
+    `ThinLens(axis=)`, `Aperture(shape="slit")`, `Attenuator`, the one-dimensional Fresnel
+    output, `FieldPlane.from_analytic` on a line, and energies in J/m.
+  - The exit: `src/solprop/processing/crystal_exit.py` (new) with `crystal_exit` and
+    `ExitReport`, `field_plane(..., exit=)`, `apply_exit` in
+    `src/solprop/translate/crystal_face.py`, and the crystal frame's delay in the file.
+  - The interface: `PlanarInterface(first, second, model=)` and
+    `src/solprop/coupling/interface.py` (new).
+  - Light that leaves the time window: `src/solprop/coupling/moves.py` (new) and
+    `WindowDelayWarning`. Also new:
+    `SlitWidthWarning`, `OutputSpacingWarning`, `OutputWindowWarning` and
+    `ObliqueInterfaceWarning`.
+  - Tests: `tests/coupling/test_flux.py`, `test_line_transport.py`, `test_moves.py` and
+    `test_interface.py`, and `tests/processing/test_crystal_exit.py` (new);
+    `tests/coupling/test_elements.py`, `test_transport.py` and `test_couple.py`, and
+    `tests/processing/test_plane_file.py`.
+  - Pages: `docs/guide/workflows/coupling.md`, `docs/guide/free-space/crystals.md`,
+    `docs/guide/free-space/flux.md`, `docs/guide/results/output.md`, `docs/api/index.md`,
+    `docs/dev/architecture.md`, ADR-083 and ten entries in `changelog.d/`.
+- **Deviations from the proposal:**
+  - *The time-window warning ships here, not with the plate* (§5.5). Gaps already carried
+    light out of the window in silence. A beam at 0.05 rad in a window of 645 fs is due 417 fs
+    late after 0.1 m of vacuum and appeared at −228 fs.
+  - *The warning counts the light, not the delay alone* (§5.5). The share is that of each
+    column's own temporal profile, moved by its delay $L\,dk_z/d\omega$, that falls outside the
+    window. A comparison of delays with the window does not see the pulse's duration, its
+    chirp or an earlier gap, and missed a case with 6.7 % of the energy outside. The ringing
+    in time of an angular band that a gap cuts is not counted: $1.5\times10^{-3}$ outside was
+    reported as $8\times10^{-6}$ in one case.
+  - *Waves with $\cos\theta<10^{-6}$ carry no flux* (§4.2). On a window of a whole number of half
+    wavelengths a column lies on $k_z=0$ to rounding, and rounding decided its weight. A map
+    of a 30 µm beam on a 100 µm line was wrong by 18 % in the field; it is now $1.56\times10^{-5}$, the
+    value of a line of 100.3 µm.
+  - *A gap still carries such a wave* (§4.2). It neither grows nor decays, and counting it as
+    evanescent refused ordinary beams over negative distances. The test of rays that leave the
+    window counts it, at 90°. A 20 µm slit on a 100 µm line is therefore refused by default,
+    at $1.42\times10^{-6}$ against $10^{-6}$, and admitted with a larger `sampling_tolerance`.
+  - *A one-component plane stays so under a map that has no $x$-to-$y$ term* (§4.2). The map
+    of §4.2 adds a second component of $10^{-13}$ to $10^{-7}$, and `couple` then refuses to
+    launch the plane into a one-component run. $E_x$ differs from the full map's by
+    $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$ at 25 µm. A plane given two components takes the full map.
+  - *The oblique interface does return two components* from a one-component Cartesian plane
+    (§4.4). There s and p are transmitted differently. A one-component run refuses such a plane.
+  - *The default interface refuses a plane that would gain energy* (§4.4), where §4.4 keeps the
+    default as it was. The condition is more energy out than in, and an estimated error above
+    the 1 % at which the warning begins; below that a gain, such as the $10^{-6}$ of p light
+    from a gas into vacuum, is admitted. From glass into air p light is refused beyond 14.1°;
+    at 35° the coefficient gives out 1.54 times the energy. The message names
+    `model="fresnel"`, a `FreeGrid` for a radial plane, or the removal of light that is
+    evanescent in the first medium.
+  - *The interface's absorption is averaged over all the incident light* (§4.4), where §4.4
+    leaves out what is totally reflected. By that rule a metal beyond the critical angle of its
+    real index passed as a perfect mirror. One wave counts at most $\min(1,8\sqrt{x})$ with
+    $x=|\mathrm{Im}\,n|/\mathrm{Re}\,n$, about what absorption changes in the reflected share at
+    the critical angle. Without the cap one column on that angle refused a beam at any
+    absorption.
+  - *Light off the crystal's mask is refused at the exit* above $10^{-12}$ of the energy, and
+    counted as reflected below it (§5.4). The crystal's tables have no field there.
+  - *No plane-wave record from the public readers* (§5.4). A `FieldPlane` has no such kind, so
+    they refuse the plane-wave grid; the tests use the array function `apply_exit`.
+  - *The round trip in the crystal is NaN* where no three neighbouring frequencies on the axis
+    are on the mask (§5.4). It only informs, and the plane is still returned.
+  - *The plane's history line is shorter than §5.4's sketch*, and the exit's reading without the
+    axial field is one total, not one per frequency.
+  - *A crystal file without a frame record is read with an uncalibrated arrival time* (§4.6). No
+    release wrote such a file.
+  - *The exit plane's origin is $(0,0,z-z_0)$* (§4.6). It does not continue the axis of a plane
+    the crystal was launched from, which needs Phase 4.
+  - *A hard slit keeps the nodes with $X-D_x/2\le x<X+D_x/2$* (§5.5). With a closed rule rounding
+    set their number: a 60 µm slit passed 50 to 70 µm. The report gives the width realised, and
+    a warning is issued beyond 5 %; a soft slit that the grid does not resolve warns where the
+    light it passes is as far off. A slit wider than the window clips nothing and does not warn.
+  - *The two-dimensional Fresnel output is divided by its own sum over $y$ in V19* (§7). The
+    Cartesian window's edge in $y$ changes it by up to 31 %, which is not an error of the line.
+  - *V12's gap is behind a filter* (§7). The two inputs leave at 17 mrad and put $1.7\times10^{-4}$ of the
+    energy in the outer band of the window, over the $10^{-4}$ admitted. An `Attenuator` passes
+    the sum frequency alone, and every default tolerance stands.
+  - *V27's random gratings reach 0.9986 of the bound, not 0.9999* (§4.2). The draws and the line
+    differ from the prototype's. No change exceeded the bound.
+  - *Requests and energies change at second order* (§9). `from_pulse` now meets a request in the
+    exact flux: the samples of a 100 µm beam change by $0.8\times10^{-6}$ and those of a 10 µm
+    beam by $0.8\times10^{-4}$ (half the measured change of energy).
+  - *`couple` can change its verdict, in both directions* (§4.2). Its paraxial measure weighs the
+    transverse field alone, and the plane's exact flux, which it is compared with, now includes
+    the axial field. For a round beam the `source metric` item falls from about $\theta^2/2$ to
+    $\theta^4$; for steep p light it rises.
+- **Added beyond the proposal:**
+  - `load_field_plane(path, medium=)`. A file does not hold a live medium, and without one a
+    saved plane could not be carried on. The medium is compared with the stored admittance, and
+    refused when more than $10^{-6}$ of the light lies where the two differ by more than
+    $10^{-9}$.
+  - `SpatialPulse.incident(line=)`. `from_pulse(index=)` on a line gave 0.0798 J/m for 1 µJ/m
+    asked for, a fault older than this work.
+  - `output_folded_share` in the report of a `FreeSpace` with an `output=`, and
+    `OutputSpacingWarning` above $10^{-4}$ for the angular one. On a grid too coarse for its angle
+    light was read at another angle without a word: a beam at −0.1 rad, put on a line with nodes
+    6 µm apart, read +0.033 rad.
+  - `output_missed_share` in the report of a `FreeSpace` with a Fresnel output, that light
+    counted as `removed`, and `OutputWindowWarning` above 1 %. A screen that missed the beam
+    returned an almost empty plane and showed the loss as a negative approximation error. The
+    share is the integral of the Fresnel field over the output's window, in closed form in the
+    source samples, so the output's own sampling error stays apart from it. It agrees with a
+    Gaussian beam's closed form to $10^{-4}$ in the tests, the spread of the band.
+  - `energy_unit`, J or J/m, in the reports of `couple`, `transport`, `regrid` and the exit,
+    and a message of `couple` that names both origins, their sideways offset and the remedy
+    when a plane does not lie where the port is.
+  - `ScreenCertificate.cone_cosine` is removed, since the certificate of §4.2 has no cone.
+- **Decisions:** ADR-083 records the measure of a plane's energy.
+  - *Q5 is settled: a keyword.* `PlanarInterface(model=)` takes `"normal"`, `"fresnel"` or
+    `"reflectionless"`. The default stays `"normal"`, so existing results do not change,
+    except that a plane which would gain energy is refused, as above. It warns where its
+    estimated error exceeds 1 % of the energy.
+  - *Q19 is settled: `ThinLens(axis="x")`* focuses along $x$ alone, on a line or a Cartesian
+    plane. On a line the default, `axis=None`, is the same lens.
+  - *Grazing light under `"fresnel"` is reported and not refused.* §4.3 refuses it for the
+    reflectionless model alone.
+- **Verification:** on macOS arm64, double precision. Tests are in
+  `tests/coupling/test_interface.py` (I), `tests/coupling/test_line_transport.py` (T),
+  `tests/coupling/test_elements.py` (M), `tests/processing/test_crystal_exit.py` (X) and
+  `tests/processing/test_plane_file.py` (P).
+
+  | # | Measured | Test |
+  |---|---|---|
+  | V3 | Against [2] to 0.1° of grazing and of the critical angle, within $10^{-12}$; reflected p share at Brewster's angle below $10^{-14}$; $R+T=1$ within $10^{-12}$, the reflected energy formed from the reflected waves | I `test_the_coefficients_are_byrnes_at_every_angle`, `test_no_p_wave_is_reflected_at_brewsters_angle` |
+  | V4 and V5, exit | Amplitudes against the 4×4 solve $3.6\times10^{-15}$, reflected energy $1.8\times10^{-14}$ relative, the reflectionless exit against the polar factor $1.9\times10^{-15}$; uniaxial and biaxial, outside indices 1 and 1.3 | X `test_the_exit_is_the_four_by_four_solution` |
+  | V7 | Nothing transmitted beyond the critical angle, exactly; inside = transmitted + reflected + totally reflected within $1.4\times10^{-16}$ | X `test_the_exit_accounts_for_every_column` |
+  | V12 | Mean $q$ of the sum frequency outside against $q_1+q_2$: 0.80 rad/m of $3.4\times10^4$, bound 908; angle in air 3.344779 mrad against 3.344778 by Snell's law; shift over 5 mm 16.7239 µm, as $L\langle q/k_z\rangle$ within $5\times10^{-16}$ m. The inputs' wave vectors outside, signs included, within $5.2\times10^{-6}$ of $n\omega\sin\theta/c$ | X `test_the_sum_frequency_leaves_at_the_sum_of_the_wavevectors` |
+  | V12, far field | 80 mm behind the crystal, a beam tilted by 2 mrad into an index of 1.3: place within $2.5\times10^{-6}$ and radius within $1.2\times10^{-6}$ of the closed form; the share a slit passes within $7.5\times10^{-7}$ of the sum over its nodes, certificate $8.7\times10^{-6}$ | X `test_far_field_and_aperture_readings_outside` |
+  | V16 | The default against the code before it, 18 cases on radial, line and Cartesian planes: spectra and loss equal to the last bit (a comparison by script). Fused silica, $|\mathrm{Im}\,n|/\mathrm{Re}\,n$ up to $4.2\times10^{-4}$ at the red end of the band, into air: energy against $4n/(1+n)^2$ at the carrier, $-3.3\times10^{-7}$ under the default and $-4.4\times10^{-7}$ under `"fresnel"`; light at the absorbing end is refused | I `test_normal_incidence_is_unchanged`, `test_fused_silica_into_air`, `test_absorption_is_judged_where_the_light_is` |
+  | V18 | A share set to $0.99\times10^{-4}$ reported within $10^{-12}$ and one of $1.01\times10^{-4}$ refused, at the exit and at the interface. A beam at 38.8° in glass, whose edge passes the critical angle: $8.790\times10^{-5}$, equal to a sum over its waves within $3\times10^{-16}$; at 39.4°, $1.4\times10^{-3}$, refused | X `test_a_grazing_exit_is_reported_and_refused`; I `test_light_near_grazing_is_refused_without_reflection`, `test_a_beam_near_the_critical_angle_reports_its_grazing_share` |
+  | V19 | Line against Cartesian: field $5.2\times10^{-16}$ of the peak, energy per metre $6.7\times10^{-16}$; the Fresnel outputs $3.6\times10^{-15}$; Fresnel against angular at 0.3 m $7.9\times10^{-8}$, reported bound $1.2\times10^{-3}$ rad | T `test_a_line_element_is_the_uniform_cartesian_one`, `test_the_line_fresnel_output_is_a_factor_of_the_cartesian_one`, `test_the_line_fresnel_output_against_the_angular_one` |
+  | V20, Phase 2 | Each refused, with its cause named | T `test_couple_refuses_a_line_plane_into_any_other_port`, `test_an_element_refuses_a_grid_it_does_not_fit`, `test_an_attenuator_refuses_what_is_no_power_fraction`, `test_outcouple_refuses_a_line`; X `test_a_state_off_the_mask_is_refused`, `test_an_absorbing_medium_is_judged_on_the_light_that_leaves`, `test_an_exit_is_stated_on_a_crystal_run_and_no_other`; I `test_a_radial_plane_keeps_the_normal_model_and_names_the_grid`, `test_light_that_could_tunnel_is_refused`, `test_a_metal_absorbs_and_does_not_reflect_totally`; P `test_a_medium_that_is_not_the_plane_s_is_refused` |
+  | V27 | The p grating changes the flux by $3.914\times10^{-3}$, bound $3.931\times10^{-3}$, and is refused at $10^{-3}$; the s one $-1.904\times10^{-4}$, bound $1.908\times10^{-4}$, admitted; 300 random gratings at most 0.9986 of the bound | M `test_a_grating_that_scatters_p_light_to_grazing_is_refused`, `test_no_grating_changes_the_flux_by_more_than_its_certificate` |
+  | V28 | Net loss of 50 random unitary maps $9\times10^{-16}$ (line) and $4\times10^{-16}$ (Cartesian); a lossless mirror with an occupied Nyquist column $1.1\times10^{-15}$; no negative loss in 30 passive maps | M `test_a_unitary_map_keeps_the_flux_of_every_wave`, `test_a_passive_map_never_reports_a_negative_loss`, `test_a_lossless_mirror_keeps_the_flux`, `test_uniform_maps_keep_the_poynting_flux_in_an_absorbing_medium` |
+  | V29, on planes | Flux per frequency at $T=0.3$, line and Cartesian, 0 and 30°, within $6.7\times10^{-15}$. The launch into a second crystal is Phase 4 | T `test_an_attenuator_takes_its_fraction_of_every_bin`, `test_an_attenuator_closed_and_open` |
+
+  - Whole paths against ray optics, with no row in §7. A 30 fs s beam at 25 mrad through 1 mm of
+    BBO, both faces and 2 mm of air: place within $10^{-3}$ µm, arrival within 0.07 fs and energy
+    within $3\times10^{-7}$. A beam at 30 mrad in the crystal, out into a plate of index 1.5,
+    through 0.5 mm of it, out of that by `PlanarInterface(model="fresnel")` and 1 mm on in air:
+    place within $1.0\times10^{-5}$, arrival within $2.3\times10^{-6}$ and energy within
+    $3.0\times10^{-7}$ (X `test_a_beam_through_a_crystal_and_a_gap_arrives_where_and_when_it_should`,
+    `test_a_beam_leaves_through_a_window_and_a_gap`).
+  - A saved plane, from a crystal's exit or not, is carried on after loading to the same bits as
+    before saving, on radial, Cartesian and line grids
+    (P `test_a_plane_is_transported_after_a_file_as_before_it`,
+    X `test_a_file_s_exit_is_the_live_run_s`).
+  - Errors put into the source on purpose: 29 in the exit's code. Two of the first 19 were not
+    caught; a case was added for each, and all are now.
+  - Local tests, the whole suite on macOS arm64 at 42039a48f: 27884 passed, 59 skipped, 5
+    expected failures and 3 failures. One is
+    `test_the_node_rows_follow_the_settings_node_budget[10-native]`, as in Phase 1. The other
+    two are the cases of
+    `test_an_incident_launch_keeps_what_the_channels_capture_under_the_runs_metric`, which
+    compared the coupling report's paraxial energy with the request. The request is now met by
+    the plane's vector flux, and the two differ by $8.8\times10^{-7}$ for a 3 µm beam in glass. 63ca19660
+    compares the vector flux instead, through the ratio of the two measures in closed form, and
+    agrees within the $10^{-10}$ the test had. `OutputSpacingWarning` was added after that run.
+    After it only the affected tests were run: those of couplings, the crystal's exit, the
+    general modal route, the relaunch, the manual's examples, the API reference and the SEPs,
+    without a failure. The whole suite has not been run again.
+- **Sources checked:** the interface's coefficients come from the face of Phase 1 and are tested
+  against the formulae of [2]; the exit against the 4×4 system built in the test. No paper was
+  opened again for this phase, and no reference or material constant is new.
+- **Limitations:**
+  - One exit face, normal to $z$, in a single pass. Reflected light is counted, not followed.
+    The report compares the round trip in the crystal with the pulse's length.
+  - Run statistics keep the forward equation's own measure (§4.2). A free-space run's `energy`
+    is not the vector flux of its plane; a crystal run's is.
+  - The Fresnel output is paraxial. Light at an angle $\theta$ lands $L\theta^3/2$ short and
+    arrives $3L\theta^4/8c$ early: 10 µm and 2.5 fs at 0.1 rad over 20 mm. Its
+    `fresnel_phase_bound` is far above this for a tilted beam, since it is taken at the grid's
+    shortest wavelength and the screen's far edge.
+  - The interface's `oblique_departure` is an estimate. Where the warning begins it is within
+    about 25 % of the error between glass and air, and a factor of 2 at a high contrast.
+  - The interface's absorption rule is an estimate too. It understates the change in the
+    reflected share by up to 4 for steep p light that is totally reflected, and by up to 20 at
+    the critical angle between nearly equal media. An error of a few $10^{-4}$ can be admitted;
+    the largest found for one wave was $3.8\times10^{-4}$, for indices that differ by 0.01 or
+    more. For a beam centred on the critical angle, close to the limit, the choice of line
+    width can decide.
+  - `PlanarInterface` accepts a second medium with a transverse profile and uses one index for
+    it. It should refuse it, as the crystal's faces do.
+  - A gap warns when the light leaves the time window. Other elements that delay light,
+    `SpectralTransfer` among them, do not, and light that had wrapped before is not seen.
+  - A `FreeSpace` over a long negative distance fails with a message on a non-finite spectrum
+    when empty columns lie beyond cutoff: at −100 µm for a 5 µm beam. The code before this SEP
+    does the same, and it is not mended here.
+  - The interface on $256^2$ columns and 71 frequencies takes 1.6 to 1.7 s with six threads.
+  - The exact energy costs time in every element. On $256^2$ columns and 216 frequencies, with
+    four threads, a gap takes 3.8 s where it took 2.7 s, the default interface 2.3 s where it
+    took 1.2 s, and `plane.energy()` 0.19 s where it took 0.06 s. These are the shortest of five
+    runs each, before (a47882c36) and after, on a laptop with other work on it.
+    The exit's memory is 1.05 times the state's on $256^2$ columns and 193 frequencies.
+- **Open questions:** Q5 and Q19 are closed, as above. No new question is raised.
+- **Cost:** net lines added from a47882c36 to f625b6597, counted as `poe size` counts them:
+
+  | | §6.9's estimate | Added |
+  |---|---|---|
+  | Source | 500 | 1412 |
+  | Docstrings | 350 | 1338 |
+  | Tests, all lines | 700 | 4419 |
+
+  With comments and blank lines `src/solprop` grew by 2952 lines. The source is 2.8 times the
+  estimate, the docstrings 3.8 times and the tests 6.3 times. §6.9 predates the thin-screen
+  certificate, the uniform maps in the vector flux and `Attenuator`, and says that the oblique
+  interface was not built in the prototype. Not foreseen there were the light that leaves the
+  time window, the waves at cutoff, the absorption rule's cap, the saved plane's medium and the
+  energy of a beam per metre.
+- **Handoff:**
+  - `src/solprop/coupling/elements.py` has 3428 of the 4000 lines a module may have, 723 more
+    than before this phase. The plate of Phase 3 should be a module of its own.
+  - The plate's time wrap (§5.5) is to use `share_outside_window` of
+    `src/solprop/coupling/moves.py`, with its two modes as the parts of a column.
+  - Phase 4 continues the axis of a plane that a crystal was launched from, in the exit's origin,
+    and adds V29's launch into a second crystal.
+  - Phase 6 writes the page on faces and plates; until then the coupling and crystal pages hold
+    what a user of the exit and the interface needs.
+
+### Phase 3 report — The linear plate, held shifts and the path axis
+
+*Written by Claude (Opus 5.6), an AI, on 2026-12-28, from the phase's commits, the
+measurements recorded while it was built and runs made for this report. "Measured" means a
+run of this code; what is inferred is said to be.*
+
+- **Scope:** phase 3 of §11, 2026-12-28, on `numpy_ref`. Implemented by Claude Opus 5.6
+  (AI) for Chris Brahms on branches of `feature/sep-0062-faces-plates-handover`: commits
+  9c9b785e7 and 5b5f73f0c (the plate per plane wave), b7d1ee6b0 (a beam's position),
+  1cde422a3, da86587ef, a300897f5, 817693248 and a96e786a2 (the count of light that leaves the
+  window), b37d8fe74, 77dde5c21, cebae2ef4 and 2d4d7364b (the held shift), 23d6b0ac8, 5df1c5790,
+  ed53b4101, fe31ccad3 and 40065d313 (elements about the path axis), 09164eabd, f17f4fa83,
+  052ee4557, e10019553, f437175ea, a7a314485 and c58020329 (radial planes), 20056aadb,
+  57d037b89, c47e5e1dd, 5640c5e17, a1d810f1a, b5cbf1ab4, d52c91587, 822ef5f93 and 8b8c7d48a (the
+  element), 736472095, 8cd764b1a and 1fe12b9b3 (tests), 2028f6435 and 0cf856737 (the manual),
+  66ca5a6a6 (memory and the plate's label), d555e5388 (the warning's words), the merges between them and
+  the commit of this report.
+- **Delivered:**
+  - The plate per plane wave: `src/solprop/crystal/plate.py` (`PlateSolver`) and
+    `src/solprop/crystal/uniaxial.py`, the closed-form modes of a uniaxial crystal (both new).
+  - The element `LinearPlate`: `src/solprop/coupling/plate.py`, with
+    `src/solprop/coupling/plate_radial.py` for radial planes (both new).
+  - What leaves the window: `src/solprop/coupling/plate_wrap.py` (new), in time and in space,
+    `WindowShiftWarning` and `RadialPlateWarning`.
+  - The held shift: `PlaneGeometry.held`, carried by `transport`, imaged by `Mirror`, kept in
+    the plane file, and refused by `couple`.
+  - Elements about the path axis: `centre=` and `warn_offset=` on `ThinLens`, `Aperture` and
+    `TransmissionMask`, the element `Recentre`, the ledger and `OffAxisWarning`
+    (`src/solprop/coupling/off_axis.py` and `position.py`, both new).
+  - Tests: `tests/crystal/test_crystal_plate.py` and `test_crystal_uniaxial.py`;
+    `tests/coupling/test_linear_plate.py`, `test_plate_radial.py`, `test_plate_wrap.py`,
+    `test_position.py`, `test_off_axis.py`, `test_recentre.py` and `test_plate_sequences.py` (all
+    new).
+  - Pages: `docs/guide/workflows/coupling.md`, `docs/api/index.md`, `docs/dev/architecture.md`
+    and entries in `changelog.d/`.
+- **Deviations from the proposal:**
+  - *Light that wraps in time is counted where it lands* (§4.7), and not where a wave moves by
+    more than half the window. Two calcite plates of 153 fs each in a window of 510 fs put one
+    polarisation 306 fs late, and it reappears 203 fs early; §4.7's rule says nothing.
+  - *The same count in space* (§4.7), beside its refusal for the beam as a whole. Two beams at
+    ±0.1526 rad through two glass plates belong at ±540 µm in a window of ±400 µm and fold back.
+    §4.7's share is $2\times10^{-29}$, the count's 1.0.
+  - *The count follows each mode by its retardance* (§4.7). Each wave moves by the mean of its
+    two modes' moves, and its light is split about that mean along the direction
+    $(\cos2\theta,\sin2\theta)$ of the slow mode. A split into modes bin by bin counted light
+    near an optic axis that goes nowhere: $2\times10^{-5}$ in time for untilted c-cut calcite.
+  - *`WindowShiftWarning` begins at $10^{-4}$, not $10^{-6}$* (§4.7, §5.5). The ringing of a beam cut
+    by a hard edge alone reads up to $2\times10^{-4}$ on 128 nodes and $9\times10^{-4}$ on 64. The
+    level in time stays $10^{-6}$.
+  - *Total reflection at the entrance is a specified loss* (§4.7), not energy removed: it is
+    physics.
+  - *Light that the crystal's cutoff mask cuts although it propagates is refused* above
+    $10^{-4}$ (§4.7), where §4.7 only reports it. It is one refusal, for the sum of this light,
+    the light that would meet the other face and the light near grazing.
+  - *§4.3's refusal of grazing light applies to a reflectionless plate too*, outside and inside
+    it. §5.6 names exits and interfaces alone. A reflectionless BK7 plate at 88.8° would pass
+    everything; with bare faces it passes 2 % of the p light.
+  - *`"x"` is the plane's own x axis* (Q15). Behind a `Mirror` that is not the laboratory's.
+  - *Displacements come from the modes' Poynting vectors and delays from the derivatives of the
+    index models* (§4.7), not from differences of phases, which left 0.7 nm in $y$ for a tilt
+    about $y$. The differences are the tests' check: they agree within $6\times10^{-11}\,d$.
+  - *The number of azimuths and the thresholds of the mask are not parameters* (§4.7). The
+    quadrature doubles until it settles, and the thresholds are SEP 8's.
+  - *The kink at an optic axis counts only a slow branch that bends up or a fast one that bends
+    down* (§4.7). Three of §4.7's figures change: c-cut calcite $7.1\times10^{-6}$ to 0, and a
+    biaxial crystal $4.0\times10^{-4}$ to $3.9\times10^{-4}$ at $10^{-3}$ rad from its axis and
+    $4.5\times10^{-5}$ to $3.3\times10^{-5}$ at $10^{-2}$ rad. The others agree.
+  - *The report's keys are `delay_wrap_share`, `shift_wrap_share_x` and `shift_wrap_share_y`*
+    where §4.7 has `late_share` and `far_share`: the shares in space are given along each axis,
+    since a corner would count twice in a sum.
+  - *The plate's label differs from §5.5's example.* It names the material, a crystal's axes, the
+    tilt's axis, the face and the reference, and `displacement=recentre` where the beam is moved.
+    `"origin"` and `"window"` are one light and have one label.
+  - *`reference` has a default, `"slow"`* (§5.5).
+  - *A stated delay removes no phase* (§4.7), since it names no mode.
+  - *Colours without a real index are dropped* up to $10^{-12}$ of the strongest wave and refused
+    above it (§4.7). A real glass has none at the ends of a broad grid.
+  - *A plate's medium must be homogeneous* (§5.6), and so must the second medium of a
+    `PlanarInterface`. This closes a limitation of Phase 2.
+  - *A plane file is of schema 2 only where the plane holds a shift* (§5.5). Other planes are
+    written as before, and earlier releases read them.
+  - *`couple` refuses a held shift by name* (§4.8), and names what to do. §4.8's translation is
+    Phase 4's.
+  - *The warning states what it knows* (§5.5): the plate and its displacement, or that the
+    elements before made the offset, or that it came with the plane, or how much of it did. A slit,
+    a half-plane and a cylindrical lens are judged along the axis they act on.
+  - *`Alignment` refuses a displacement that carries more than $10^{-4}$ of the field round the
+    window*. This is a breaking change.
+  - *V10 fits no phase* (§7). Both planes state their own reference, and the absolute fields are
+    compared.
+  - *V24 has two devices* (§7): quartz for one plane wave, MgF₂ on the grids. The polariser is
+    tested with two crossed plates on a line.
+  - *V26's `Recentre()` puts the centroid of the energy's flux on the axis*, as §4.8 defines it.
+    The centroid of $|\mathbf E_\perp|^2$ then lies $5.6\times10^{-16}$ m beside it, $6\times10^{-12}$ of
+    the beam's radius, since it weighs the light's angles otherwise.
+- **Added beyond the proposal:** `radial_error_estimate`, the azimuths used, and each mode's
+  walk-off over the beam's rms radius with its share of the light, in a radial plate's report;
+  `PlateSolver.at`, which evaluates the media once for several solves;
+  `solprop.crystal.face.inhomogeneity`.
+- **Decisions:** by the author on 2026-12-28.
+  - *Q15 is settled.* `reference` takes `"slow"`, `"fast"`, `"x"`, `"y"` or a delay in seconds. `"x"`
+    is the mode that carries at least 90 % of light polarised along $x$, which allows an axis up
+    to 18° from it; otherwise it is refused. Where the two modes agree within $10^{-3}$ in group
+    index and ray angle, the slow one is taken.
+  - *Q20 is settled:* `PlaneGeometry.held`.
+  - *Q21 is settled:* the ledger lasts one `transport` call.
+- **Verification:** on macOS arm64, double precision. Tests are in
+  `tests/crystal/test_crystal_plate.py` (C), `tests/coupling/test_linear_plate.py` (L),
+  `test_plate_radial.py` (R), `test_plate_sequences.py` (S), `test_off_axis.py` (O) and
+  `test_recentre.py` (E).
+
+  | # | Measured | Test |
+  |---|---|---|
+  | V8 | The plate against `FreeSpace(d)` and its excess phase, of the peak: $3.2\times10^{-12}$ (Cartesian), $2.7\times10^{-12}$ (line), $3.8\times10^{-12}$ (radial). An absorbing glass against $e^{-2d\,\mathrm{Im}K_z}$: $2\times10^{-16}$ | L `test_a_plate_is_free_space_and_its_excess`; C `test_the_isotropic_plate_is_its_closed_form`, `test_glass_that_absorbs_loses_the_beer_lambert_share` |
+  | V9 | Displacement against $d\sin(\alpha-\beta)/\cos\beta$: $2\times10^{-16}$ relative; the centroid against the ray: $3.4\times10^{-6}$, the lateral colour; walk-off $3\times10^{-16}$; round trip 3.0226026 $d/c$ | L `test_the_beam_leaves_where_the_ray_does`, `test_birefringent_delays_and_walk_off`; C `test_group_delays_and_walk_off`, `test_the_round_trip_uses_both_roots` |
+  | V10 | The absolute field behind 100 µm of a crystal cut at 45° against a crystal run without a tensor: $3.1\times10^{-13}$, with reflectionless and with Fresnel faces, for either reference mode; no constant phase remains ($5\times10^{-14}$ rad). The prototype's $4.18\times10^{-9}$ came after a fit. The input is the run's own plane at 0. A plane from `from_pulse` differs from that by $2.17\times10^{-5}$ already: the run launches the periodic sum of the Gaussian and `from_pulse` the Gaussian alone, in a window of only 3.2 waists (the run's plane has the periodic sum's spectrum to $4\times10^{-9}$, all of it the columns that the launch's box zeroes) | S `test_the_plate_is_a_crystal_run_without_chi2` |
+  | V20, plate | Each refused or warned of, with its cause named: light that meets the other face; a shift that wraps in space; a second colour, and crossed beams over two plates, that leave the time window; `Recentre` with nothing to do on a radial plane, and its move refused where it wraps | L `test_light_that_meets_the_other_face_is_refused`, `test_light_that_wraps_in_space_is_refused_or_warned`, `test_a_second_colour_delayed_by_a_window_warns`, `test_crossed_beams_that_wrap_over_two_plates_warn`; E `test_recentre_on_a_radial_plane_is_the_identity`, `test_a_move_that_wraps_is_refused` |
+  | V22 | Reported error: calcite, 3 mm, at 0 and 45° $2.477\times10^{-5}$ and $1.752\times10^{-5}$; MgF₂ $1.66\times10^{-6}$; quartz $1.32\times10^{-6}$; cut obliquely, 0.2 mm, quartz $1.154\times10^{-3}$ and calcite $2.126\times10^{-2}$, which both warn. The Cartesian error agrees within 10 % and $2\times10^{-7}$. All stop at 16 azimuths. A ring's energy and its Fresnel mean: $10^{-12}$ | R `test_the_error_is_the_cartesian_one`, `test_a_ring_keeps_its_energy`, `test_a_fresnel_ring_transmits_the_mean` |
+  | V23 | Jones matrices $1.8\times10^{-12}$; tilted retardance $1.9\times10^{-12}$; Fresnel moduli $1\times10^{-15}$; 0.968593 against 0.965316 from the isotropic substitution | C `test_waveplates`, `test_tilted_waveplates`, `test_an_extraordinary_wave_does_not_take_the_isotropic_substitution`; L `test_a_waveplate_at_the_central_column` |
+  | V24 | MgF₂, $\pm20.09$ fs, the central wave: delay within $2.1\times10^{-10}$ fs, phase slope within $3.3\times10^{-10}$ relative, the held replica's arrival constant to $1.4\times10^{-12}$ relative. On rings the whole beam's phase is within $7.4\times10^{-8}$ rad, the reported error being up to $1.2\times10^{-4}$ | S `test_the_translating_wedge_interferometer`, `test_a_polariser_behind_the_interferometer_shows_its_fringes`; C `test_a_translating_wedge_interferometer` |
+  | V26, transport | A plate, a mirror, a gap, a lens and an aperture with a Gaussian edge, the shift held against in the window: $7.3\times10^{-16}$ (Cartesian) and $8.2\times10^{-16}$ (line); with a super-Gaussian edge of order 4, $2\times10^{-10}$, the edge's sampling; with a hard one 3 to 5 %. `"recentre"` leaves $3.4\times10^{-6}$ of the displacement, and `Recentre()` then finds the energy within $6\times10^{-21}$ m of the axis. Two lobes that a move would wrap are refused at a share of 0.200 | S `test_the_storages_agree_through_a_sequence`, `test_recentring_leaves_the_lateral_colour`; E `test_a_move_that_wraps_is_refused` |
+  | V26, the warning | The plate named in either storage, +185.8 µm, 2.63 rms radii, a steer of −1.858 mrad; each remedy it names, followed, clears it. A crystal run's walk-off draws it too, as the plane's own | S `test_the_offset_warning_names_the_plate`, `test_the_offset_remedies_clear_the_warning`, `test_the_ledger_forgets_after_recentre`, `test_a_walk_off_in_a_crystal_run_warns_at_a_lens` |
+  | V26, not measured before | `Recentre()` against `"recentre"` behind 1 mm of calcite cut at 45°, half the light in each mode: the second centres its mode and leaves the other 106.3 µm away, the first puts them at ∓53.2 µm | S `test_recentre_centres_the_energy_and_the_plate_its_reference` |
+
+  - Light along $x$ stays where it was in the time window through 1 mm of MgF₂ and 0.5 mm of
+    calcite under `reference="x"`, to $7\times10^{-9}$ fs. Under `"slow"` it moves by −302.9916 fs, the
+    closed form (S `test_a_held_pump_stays_through_two_plates`).
+  - Two crossed beams with energies of 1 and 0.3: the place, the steer and the centre in the
+    warning are those of the energy, and each remedy clears it. At ±0.05 rad a plate at 0.3 rad
+    moves their centroid by 89.7 µm and the ray on the axis by 105.0 µm, the value in the
+    warning (S `test_the_warning_is_true_of_crossed_beams`).
+  - A plate before a capillary of 75 µm radius: the held shift of 16.94 µm is refused. With
+    `Recentre()` or `"recentre"` 0.99942 of the energy is coupled, against 0.99944 without the
+    plate, and with `"window"` 0.822166, the prototype's value to the digits it gave
+    (S `test_couple_s_remedies_clear_its_refusal`).
+  - Errors put into the joint tests on purpose, 14 in all (a plate dropped, a sign turned, a
+    plate $10^{-9}$ thicker, a wrong face, no `Recentre()`): each made its test fail. A plate
+    that advanced the plane by $d$ and not $d\cos\alpha$ passed them all; a test of a tilted plate
+    in a gap was added, which it fails.
+  - Local tests, the whole suite on macOS arm64 at 663f03559: 28590 passed, 63 skipped, 5
+    expected failures and 1 failure,
+    `test_the_node_rows_follow_the_settings_node_budget[10-native]`, as in Phase 1. Only this
+    report has changed since. An earlier run at 2028f6435 also failed
+    `test_every_numpy_comparison_states_its_absolute_tolerance`, which 8cd764b1a mends.
+- **Sources checked:** the closed forms are those of §4.7 and of [8] as §7 states them. No paper
+  was opened again for this phase. The Sellmeier coefficients in the tests are illustrative.
+- **Limitations:**
+  - One pass. Reflections between the faces are left out; the report says how late the first is.
+  - A tilted plate is refused on a radial plane.
+  - The radial quadrature can stop too early where its error is large: for a 20 µm beam in 3 mm
+    of calcite cut at 45° it reports 1.15, and 1.32 with 128 azimuths. It warns in both cases.
+  - The count of light that leaves the time window can read low, by up to 0.066, for one pulse
+    spread over more than ten windows.
+  - A beam with a hard edge can draw `WindowShiftWarning` with nothing amiss.
+  - Behind a plate, crossed beams are described by the ray on the axis: the displacement that the
+    warning gives is not their centroid's. The centroid is given beside it, except where the two
+    differ by little.
+  - `transport` judges the light it is given: a tilt made on purpose and then a long gap draws
+    `OffAxisWarning` at the next lens.
+  - A plate counts late light, and a gap does; a `SpectralTransfer` still does not.
+  - `Mirror` refused a lossless matrix as active in 1 of 180 cases on radial planes, by rounding.
+    This is older than the phase and is not mended here.
+- **Open questions:** Q15, Q20 and Q21 are closed, as above. No new question is raised.
+- **Cost:** net lines added from ca4b571e4 to 2028f6435 (what came later is not counted), counted as `poe size` counts them, without
+  e92139e96, which belongs to Phase 4:
+
+  | | §6.9's estimate | Added |
+  |---|---|---|
+  | Source | 550 | 2644 |
+  | Docstrings | 350 | 1824 |
+  | Tests, all lines | 850 | 6671 |
+
+  The source is 4.8 times the estimate, the docstrings 5.2 times and the tests 7.8 times. §6.9
+  predates the held shift, the ledger and its warning, which its own table puts at 1022 lines
+  with Phase 4's part. Not foreseen there were the counts of light that leaves the window, the
+  converged radial quadrature, the refusals of light that a plate cannot carry and the messages
+  that name a remedy.
+
+  Time of a plate, on eight threads:
+
+  | Plane | Frequencies | Time |
+  |---|---|---|
+  | 256 × 256 | 185 | 13.8 s |
+  | 256 × 256 | 742 | 60.9 s |
+  | line, 2304 | 742 | 1.95 s |
+  | radial, 256 rings | 209 | 0.88 s |
+
+  The times were taken before 66ca5a6a6, which does not slow the plate.
+
+  A plate allocates 4.8 times its plane's samples beside them at the peak, measured on 128 × 128
+  nodes with 1728 frequencies and on 256 × 256 with 192 and 768. A line of 2304 nodes takes 5.2
+  times. For 256 × 256 nodes, 742 frequencies and two components this scales to 9.0 GB, the 1.6 GB
+  of the plane included. Before 66ca5a6a6 the figure was 6.3 times on 128 × 128 nodes.
+
+  A plane wave at one frequency costs 0.40 to 0.55 µs in a glass or a uniaxial crystal and
+  9.5 µs in a biaxial one.
+- **Handoff:**
+  - Phase 4 translates a held shift at a Cartesian or line port, and lifts `couple`'s refusal
+    there. One sentence of the manual changes, under "A plane, and what it means".
+  - `src/solprop/coupling/elements.py` has 3584 of the 4000 lines a module may have.
+  - `src/solprop/coupling/plate.py` imports six private names from `elements.py`. A shared module
+    for them would be better.
+  - Phase 6 writes the page on faces and plates; until then the coupling page holds what a user
+    of the plate needs.
+
+### Phase 4 report — Hand-over into a crystal
+
+*Written by Claude (Opus 5.6), an AI, on 2026-12-28, from the phase's commits, the
+measurements recorded while it was built and runs made for this report. "Measured" means a
+run of this code; what is inferred is said to be.*
+
+- **Scope:** phase 4 of §11, 2026-12-28, on `numpy_ref`, with one run on the native CPU build.
+  Implemented by Claude Opus 5.6 (AI) for Chris Brahms on branches of
+  `feature/sep-0062-faces-plates-handover`: commits 568d4d99b and a47882c36 (the cone code in a
+  module of its own, moved unchanged), e92139e96 (the flag for a launch handed over), e8af89860
+  and 8b6eeaae8 (`to_cartesian`), f4ce7b70a, 2ab1db859 and c31ffbd88 (planes as members of a
+  launch), 5a04129f4 and 7bf48c516 (`couple` about the path axis), 45f57c664, 22f49c7bb,
+  8811667c4, b8b17bd95 and ee52c5efd (the session methods), 6cd69d321 (tolerances of Phase 3's tests),
+  82d32964d and 51ecd3a17 (whole chains), 40a9ec634 (the manual), 64350900d (test tiers), the
+  merges between them and the commit of this report.
+- **Delivered:**
+  - A field plane as a member of a crystal launch, alone or beside others, at its true place,
+    delay and carrier phase: `CrystalLaunch.plane`, `src/solprop/translate/crystal_plane.py`
+    (new), and the exit that continues the run's axis and time origin.
+  - The product-box exemption: `CrystalTables.handed_over`.
+  - `input_port`, `with_input` and `runner` of a crystal run, and `couple(model="crystal")`:
+    `src/solprop/driver/routes/crystal_session.py` (new).
+  - `couple` about the path axis for a plane that holds a shift, and the beam's offset in its
+    report.
+  - `to_cartesian` and `CartesianReport`: `src/solprop/coupling/cartesian.py` (new).
+  - Tests: `tests/translate/test_crystal_handover.py` and `test_crystal_lab_frame.py`,
+    `tests/driver/test_crystal_session.py` and `test_crystal_chains.py`,
+    `tests/coupling/test_cartesian.py` (all new), and cases in `tests/coupling/test_couple.py`
+    and `test_plate_sequences.py`.
+  - Pages: `docs/guide/free-space/crystals.md` (launching from an earlier stage, a chain of
+    stages), `docs/guide/workflows/coupling.md` (a radial plane on a Cartesian grid, a beam off
+    the port's axis) and entries in `changelog.d/`.
+- **Deviations from the proposal:**
+  - *`to_cartesian` refuses a radial plane that its own grid does not resolve* (§4.8 has no
+    such test): more than $10^{-4}$ of the field above 0.9 of the radial grid's band. No option
+    lifts it, and the report gives the share per frequency as well.
+  - *Light outside the product box is warned about above $10^{-6}$* of the energy, or above the
+    launch budget if that is larger (§4.8). The default budget allows rounding alone, and a
+    crystal's own exit holds a little light there, so every split run would warn.
+  - *`CrystalLaunch.plane(plane)` takes no `model`* (§5.3). The face is the run's `entrance`,
+    as Phase 1 has it, and the plane's medium is checked against the face's.
+  - *`couple` returns a `CouplingResult` on every other route*, where §5.3 says
+    `CouplingLaunch`. With `model="crystal"` it returns a `CrystalLaunch`, as §5.3 says.
+  - *`with_input` keeps the receiving run's resolved frame* (§5.3). The frame is stated once,
+    when the run is built.
+  - *A runner refuses a launch whose split temporal collar needs another step limit* than it
+    was built with. `with_input` finds the limit again.
+  - *A transverse collar stays the first launch's* through `with_input`. The band it was made
+    for is in the configuration, as `collar_band`, so such a run and one built afresh have
+    different keys.
+  - *The crossing rule's test of the outer band after the move is not made apart* (§4.8). In
+    time and in space the share before it wraps bounds it.
+  - *`OffAxisWarning` at a port needs two things* (§4.8): the beam's centroid a tenth of its
+    rms radius off the axis, and a held shift larger than that. A held shift that brings the
+    beam onto the axis is silent.
+  - *V11's cut at the product box is measured at `product_margin` 0.5* (§7). There it moves the
+    state by $3.87\times10^{-5}$. At 0.45, the margin of V11's own runs, it is
+    $1.46\times10^{-4}$.
+  - *V30(d) compares two launches* (§7), so an error that both share does not show in it. Such
+    errors are held by the tests of the launch itself.
+- **Decisions:** by the author on 2026-12-28.
+  - *Q8 is settled.* The cone rule stays the only limit on tilted light in the paraxial models.
+    The neglect of $E_z$ costs an energy error of $1/\cos\theta-1$ to first order, which is an
+    eighth of `model_error` at the cone's edge [derived]. The budget is a share of the incident
+    light and says nothing of how much couples: at half the cone's angle a 48 µm beam uses 0.29
+    of its budget and couples $4.6\times10^{-7}$. The report's efficiency is the only sign.
+  - *Q16 is settled:* a plane's entrance account is per bin and per branch, like that of a beam
+    from outside.
+  - *Q22 is settled.* `input_port()` takes no position. A path that ends at a guide or a
+    free-space run is declared with `transport(..., geometry=port.geometry)`. Planes for a
+    crystal are not declared: in the port's coordinates two of them would lose the distance
+    between their paths. The first plane's path is the run's axis.
+  - *V25's efficiency is recorded in Phase 5*, with the native backend.
+  - *Launches from a plane run on the native backend without a warning*, once one split run
+    agrees on both. It does (V11 below).
+- **§6.5 is confirmed.** The kernel is unchanged. One field crosses the seam,
+  `CrystalTables.handed_over`, and no field was added to the run request. The flag alters no
+  array, and a launch without a plane gives the same state as before.
+- **Verification:** on macOS arm64, double precision. Tests are in
+  `tests/translate/test_crystal_handover.py` (H) and `test_crystal_lab_frame.py` (F),
+  `tests/driver/test_crystal_chains.py` (N) and `test_crystal_session.py` (S),
+  `tests/coupling/test_cartesian.py` (C) and `test_couple.py` (P).
+
+  | # | Measured | Test |
+  |---|---|---|
+  | V11 | Two runs of 50 µm against one of 100 µm, at a step tolerance of $10^{-8}$: $1.39\times10^{-10}$ with $\chi^{(2)}$, $1.30\times10^{-10}$ with $\chi^{(2)}$ and Kerr. The second half on native against `numpy_ref`, ten equal steps: $3\times10^{-16}$ of the peak, against a budget of $9.1\times10^{-12}$. Bare faces and no tensor: each bin within $3\times10^{-5}$ of $(4n_o/(1+n_o)^2)^2$ | H `test_a_split_run_equals_one_run_within_the_step_tolerance`, `test_a_handed_over_state_marches_alike_on_native`, `test_a_hand_over_cut_at_the_product_box_is_another_run` |
+  | V13 | BBO, a lens of 11.14 mm and 4.87 mm of argon into HE₁₁ of a 75 µm capillary: the test's quadrature gives 0.907004, and the coupling is $8.8\times10^{-6}$ below it, relative. The ordinary wave along $y$ couples $1.1\times10^{-34}$, and the report shows it uncaptured | N `test_a_crystal_s_light_is_focused_into_a_capillary` |
+  | V25, short | Two crystals of 100 µm with different cuts, an MgF₂ plate face to face with both, 32 × 32 columns: every account closes to $1.6\times10^{-15}$ and hands its energy to the next. Four bare faces against the closed form: pump $-1.3\times10^{-9}$, signal $-2.5\times10^{-10}$, idler $+2.9\times10^{-9}$ (0.84033, 0.84012, 0.84436) | N `test_two_crystals_with_a_plate_between_them` |
+  | V25, recorded | The worked example's crystals and beams (5.1 mJ at 1032 nm, 16 µJ at 1800 nm), 0.1 mm each, 6.8785 mm of MgF₂ between them, 48 × 48 columns, `numpy_ref`, at 51ecd3a17, 80 and 98 to 99 steps. Every account closes to $4\times10^{-16}$ and hands on what the next is given, under both faces. Plate delay, signal against pump, −269.98 fs. Four Fresnel faces against the closed form weighted with the run's own exit spectrum: pump 0.842207 ($-7\times10^{-11}$), signal 0.842709 ($-5\times10^{-9}$), idler 0.846681 ($-1.4\times10^{-6}$); reflectionless ones pass 1 less $5\times10^{-11}$, $5\times10^{-9}$ and $1.4\times10^{-6}$. These differences are what the plate's `content_floor=1e-12` leaves out of each colour: $5\times10^{-11}$, $5\times10^{-9}$ and $1.4\times10^{-6}$ of it. Nothing was cut or lay outside the product box | by hand |
+  | V26, launch | With the plate itself, its displacement held or in the window: the same launched state within $10^{-13}$ beside an external pump and beside a second plane, $10^{-12}$ behind a lens; the offset against $d\sin(\alpha-\beta)/\cos\beta$ within $10^{-5}$. A second stage 40 µm off exits there, and light that went round it lands 40 µm from it | F `test_a_plate_s_storage_of_its_displacement_changes_no_launch`; H `test_a_stage_beside_the_laboratory_s_axis_meets_what_bypassed_it` |
+  | V26, port | A plate before a capillary, its shift held or in the window: the same coupling, 0.8222, and 0.9994 after `Recentre()` | P `test_a_displaced_beam_couples_alike_in_either_storage` |
+  | V30(a) to (c) | Against the closed form at the nodes $6.4\times10^{-10}$ at worst; energies to $4\times10^{-16}$ | C |
+  | V30(d) | A radial beam, scalar and elliptical, into BBO cut at (40°, 30°) against the beam built on the Cartesian grid: within $10^{-6}$. A scalar plane against the same with $E_y=0$: equal to the bit | N `test_a_radial_beam_enters_a_crystal_through_a_cartesian_grid`; H `test_a_scalar_plane_is_polarised_along_its_x_axis` |
+  | V30(e), recorded | 40 fs, 60 µm waist, 1 mm of BK7 with $n_2=3.2\times10^{-20}$ m²/W, 128 radial nodes over 300 µm converted, against the Cartesian run: the table below | — |
+
+  | V30(e) | Columns | Half-width 240 µm | Half-width 300 µm |
+  |---|---|---|---|
+  | 1.6 µJ, 744–862 nm at $10^{-3}$ of the peak | $32^2$ | $5.1\times10^{-4}$ | $2.9\times10^{-3}$ |
+  | 1.6 µJ | $64^2$ | $1.8\times10^{-7}$ | $3.3\times10^{-6}$ |
+  | 4 µJ, 707–902 nm | $64^2$ | $1.5\times10^{-4}$ | $7.3\times10^{-4}$ |
+  | 4 µJ | $96^2$ | $4.8\times10^{-6}$ | $3.7\times10^{-5}$ |
+
+  - The departures of V30(e) fall with the Cartesian spacing, in either window, so they are
+    the Cartesian grid's resolution, as §7 found. They are not the prototype's figures, whose
+    window and glass response §7 does not give.
+  - A split run's exit has the whole run's arrival time, phase and calibration, and
+    `with_input` gives the state that `from_crystal` does, exactly (S).
+  - Errors put into the code or the chains on purpose, 14 in all (among them a wrong sign, a
+    lens 1 % off, a gap 5 % off, a plate turned by 90°, a second cut 1° off, one plate too
+    many): 13 made a test of the chains or the hand-over fail. The last, a launch without the
+    conjugation, is one that V30(d) cannot see; twelve tests of the launch fail with it.
+  - Local tests, the whole default lane on macOS arm64 at 93189f4f2, `tests/backends` included:
+    28868 passed, 63 skipped, 5 expected failures, none failed. Only this report has changed
+    since.
+- **Faults between the parts**, found by joining them:
+  - Phase 3's test of the plate before a capillary expected `couple` to refuse the held shift.
+    It now warns, and both of the remedies it names are run.
+  - A row of the manual said that a receiver takes no held shift.
+  - Four comparisons in Phase 3's tests expected a zero with a relative tolerance alone. One
+    failed on Linux, whose rounding differs.
+- **Sources checked:** no paper was opened for this phase. The indices of BBO and MgF₂ are
+  optmat's, and the tensors in the tests are illustrative.
+- **Limitations:**
+  - The default temporal absorber's rate follows each run's own length. A crystal split in two
+    then differs from the whole one, by $8\times10^{-5}$ in one case, unless every stage is given
+    the whole run's `settings.absorber`; with it the exits agree to $8\times10^{-16}$.
+  - The native backend is checked for one split run, on a line grid. The full set is Phase 5's.
+  - §4.8's allowance for the norm in `to_cartesian`, $2\sqrt{s_b}$ for the light lost at the
+    band's edge, is loose. That light is orthogonal to what is kept and lowers the norm by $s_b$
+    alone, so with $s_b=10^{-6}$ an error of the norm up to $2\times10^{-3}$ passes.
+  - Light that a radial run made far beyond its band has folded to smaller angles, and no test
+    of the plane can tell.
+  - A plate given `content_floor=1e-12` (the default is 0) takes part of a much weaker colour,
+    since the floor is a share of the plane's strongest wave: $6.9\times10^{-4}$ of an idler
+    $4\times10^7$ times weaker than its pump. The report counts it in `removed`, for all
+    colours together.
+  - `with_input` reads the axial wavenumbers back from the operator, 16 bytes per sample while
+    it works, which the memory estimate does not count.
+  - **Every crystal run's resume key has changed**: files written before are read but not
+    resumed.
+- **Open questions:** Q8, Q16 and Q22 are closed, as above. No new question is raised.
+- **Cost:** net lines added from f2fa7f6e5 to 51ecd3a17 with those of e92139e96, counted as
+  `poe size` counts them:
+
+  | | §6.9's estimate | Added |
+  |---|---|---|
+  | Source | 450 | 1623 |
+  | Docstrings | 300 | 1555 |
+  | Tests, all lines | 700 | 4601 |
+
+  §6.9's estimates predate `to_cartesian`, the laboratory positions and the off-axis warning,
+  as it says.
+- **Handoff:**
+  - Phase 5 takes V17 and V25's efficiency, on the native backend.
+  - `src/solprop/driver/simulation.py` has 3934 of the 4000 lines a module may have.
+  - Phase 6 writes the page on faces and plates; until then the crystal and coupling pages hold
+    what a user of a chain needs.
 
 ## Part III — History
 
@@ -3504,6 +4110,10 @@ run of this code; what is inferred is said to be.*
   bin and per branch. Q10 is closed with option A for every beam shape, so V21's option B
   rows are not tested. The report corrects two figures of §4.2 and §4.5 and
   a sentence of §4.5 on when the pulse arrives; Part I is unchanged. Recorded by Claude (Opus 5.6), an AI.
+- 2026-12-28: Phase 2 built and reported in Part II. Q5 is settled by
+  `PlanarInterface(model=)`, whose default keeps today's coefficient, and Q19 by
+  `ThinLens(axis=)`. The report lists where the code departs from §4.2, §4.4, §4.6, §5.4,
+  §5.5, §7 and §9; Part I is unchanged. Recorded by Claude (Opus 5.6), an AI.
 
 ### AI review — 2026-12-21
 

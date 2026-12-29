@@ -204,11 +204,11 @@ def _rechecked(
     )
 
 
-_SAME_BAND = 1e-3
+_SAME_BAND = 1e-2
 """How far a launch's band may lie above its collar's and count as the same, relative.
 
-The same beam through an entrance face differs in the sixth digit, and no design turns
-on the fourth.
+The same beam from its constructor and from a field plane differs by up to 0.5 % on a
+coarse Cartesian grid, and no collar's design turns on a hundredth of its band.
 """
 
 

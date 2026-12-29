@@ -31,8 +31,14 @@
   move out of the time window.
 - :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
   energy flux, and the share of it that a move carries past the window's edge (SEP 62).
+- :mod:`~solprop.coupling.plate`: :class:`~solprop.coupling.plate.LinearPlate`, the
+  element for a waveplate, a window or a tilted slab (SEP 62).
 - :mod:`~solprop.coupling.plate_wrap`: the shares that a birefringent plate moves out of
   the window in time and in space (SEP 62).
+- :mod:`~solprop.coupling.plate_radial`: an untilted plate on a radial plane, one matrix
+  a ring, with the error of keeping the field axisymmetric (SEP 62).
+- :mod:`~solprop.coupling.cartesian`: :func:`~solprop.coupling.cartesian.to_cartesian`
+  puts a radial plane on a Cartesian grid, for a stage that has no radial form (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
 spatial plane's power metric is its exact axial Poynting flux
@@ -45,6 +51,7 @@ installing a launch is :meth:`solprop.driver.simulation.Simulation.with_input`. 
 manual page is ``docs/guide/workflows/coupling.md``.
 """
 
+from solprop.coupling.cartesian import CartesianReport, to_cartesian
 from solprop.coupling.coupler import (
     AdmissionItem,
     CouplingReport,
@@ -100,6 +107,7 @@ from solprop.coupling.plane import (
     reference_at,
     space_record,
 )
+from solprop.coupling.plate import LinearPlate
 from solprop.coupling.port import (
     ENTRANCE_TOLERANCE,
     METRIC_TOLERANCE,
@@ -126,6 +134,7 @@ __all__ = [
     "Attenuator",
     "BasisChange",
     "Calibration",
+    "CartesianReport",
     "CouplingLaunch",
     "CouplingModel",
     "CouplingReport",
@@ -137,6 +146,7 @@ __all__ = [
     "FreeSpace",
     "InputPort",
     "InterfaceModel",
+    "LinearPlate",
     "MetricKind",
     "Mirror",
     "NodalField",
@@ -166,5 +176,6 @@ __all__ = [
     "reference_at",
     "regrid",
     "space_record",
+    "to_cartesian",
     "transport",
 ]

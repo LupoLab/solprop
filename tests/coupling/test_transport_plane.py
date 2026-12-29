@@ -29,8 +29,13 @@ from solprop.coupling import (
     transport,
 )
 from solprop.coupling.elements import ElementResult, SpatialState
+from solprop.coupling.transport import _state
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError, WindowDelayWarning
+from solprop.exceptions import (
+    CouplingError,
+    PlaneNormalRequiredError,
+    WindowDelayWarning,
+)
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.optics import GratingPair, TaylorPhase, littrow_angle
@@ -404,6 +409,36 @@ def test_transport_refuses_what_it_cannot_carry():
     assert lensed.exterior == "unknown"
     with pytest.raises(CouplingError, match="neither an element"):
         transport(plane, [object()])
+
+
+class _Closed:
+    """An element of a user's own, which refuses with an error that holds a field."""
+
+    def apply(self, state: SpatialState) -> ElementResult:
+        """Refuse any plane."""
+        raise PlaneNormalRequiredError("the shutter is closed", axes=(1, 2))
+
+
+def test_a_refusal_in_a_sequence_names_the_element(grid):
+    air = SpatialMedium()
+    plane = _plane(grid, RadialGrid(1.5e-3, 64), air)
+    lens = ThinLens(1.0, model_error=1e-2)
+    wrong = PlanarInterface(SpatialMedium(1.5), air)
+    with pytest.raises(CouplingError) as alone:
+        wrong.apply(_state(plane))
+    with pytest.raises(CouplingError) as caught:
+        transport(plane, [lens, wrong])
+    assert str(caught.value) == f"transport[1]: PlanarInterface: {alone.value}"
+    # A message that already starts with the element's name does not repeat it.
+    strong = ThinLens(1e-3, model_error=1e-2)
+    with pytest.raises(
+        CouplingError, match=r"^transport\[0\]: ThinLens\(f=0.001 m\): "
+    ):
+        transport(plane, [strong, lens])
+    with pytest.raises(PlaneNormalRequiredError) as own:
+        transport(plane, [lens, lens, _Closed()])
+    assert str(own.value) == "transport[2]: _Closed: the shutter is closed"
+    assert own.value.axes == (1, 2)
 
 
 def test_a_fixed_frame_sets_the_removed_affine_term():

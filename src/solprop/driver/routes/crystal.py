@@ -957,14 +957,14 @@ def _account_text(account: MemberAccount, kind: str) -> str:
     """
     unit = _ENERGY_UNITS[kind]
     slow, fast = np.sum(account.launched, axis=1)
-    if account.component_reading is None:
+    if account.component_energy is None:
         text = f"inside the crystal: {account.given:.4g} {unit} given"
         if account.kind == "sampled fields":
             text += " (the part the sample mask admits)"
     elif account.kind == "plane":
         text = (
             f"field plane, as given: {account.given:.4g} {unit} before the face "
-            f"({account.component_reading:.4g} {unit} as the per-component measure "
+            f"({account.component_energy:.4g} {unit} as the per-component measure "
             f"reads what the mask admits), {account.reflected:.4g} {unit} reflected, "
             f"{account.cut:.4g} {unit} cut at the mask, share outside the product box "
             f"{account.outside_box:.4g}"
@@ -972,7 +972,7 @@ def _account_text(account: MemberAccount, kind: str) -> str:
     else:
         text = (
             f"from outside: {account.given:.4g} {unit} before the face "
-            f"({account.component_reading:.4g} {unit} as the per-component measure "
+            f"({account.component_energy:.4g} {unit} as the per-component measure "
             f"reads it), {account.reflected:.4g} {unit} reflected"
         )
     text += (

@@ -78,7 +78,7 @@ from solprop.translate.crystal_face import (
 )
 from solprop.translate.crystal_launch import (
     MemberAccount,
-    _component_reading,
+    _component_energy,
     _crossed,
     _removed_share,
     _Run,
@@ -361,7 +361,7 @@ def realise_plane(
         given=given,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=reflected,
-        component_reading=_component_reading(formed, index, grid, space),
+        component_energy=_component_energy(formed, index, grid, space),
         directions=None,
         removed_share=removed,
         cut=cut,

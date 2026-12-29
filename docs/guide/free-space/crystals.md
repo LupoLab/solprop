@@ -522,12 +522,12 @@ unit:
 | `given` | the energy in front of the face, as requested |
 | `reflected` | the energy the face reflects; zero to rounding for a reflectionless face |
 | `launched` | the energy in the crystal per branch (slow, fast) and frequency bin; summed, it is `given` less `reflected` |
-| `component_reading` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
+| `component_energy` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
 | `directions` | the unit wave normal of the beam's axis inside, per carrier and branch; NaN at a carrier the run does not hold |
 | `removed_share` | the share of the beam cut before it was scaled to `given` |
 
 A member launched inside the crystal has the same account: its `given` is the energy inside,
-`reflected` is 0, and `component_reading` and `directions` are `None`.
+`reflected` is 0, and `component_energy` and `directions` are `None`.
 
 The resolution in frequency tells which branch each colour of a broadband or two-colour
 pulse enters. A crystal turned to the wrong azimuth shows here, as a pump on the wrong
@@ -711,7 +711,8 @@ spreads less.
 - It keeps its arrival time and its place: `exit_plane.reference.delay` is the delay that the
   run's moving frame removed, and `exit_plane.geometry.origin` lies at the length run, on the
   $z$ axis. Walk-off is in the field, not in the origin.
-- It always has two components, so a run that takes it over on the same grid needs two.
+- It always has two components, so a run that takes it over on the same grid needs two:
+  give that run's own beam `jones=(1, 0)`.
 - A plane wave has no field plane, and is refused: run it on a line.
 
 **The account**, an {py:class}`~solprop.processing.crystal_exit.ExitReport`. Its four
@@ -860,13 +861,49 @@ assert abs(weaker_account.given / account.given - 0.5) < 1e-12
 - A plane-wave crystal run has no input port, but takes a `CrystalLaunch` of pulses in the same
   way.
 
+**A chain of stages** is these calls one after another: `crystal_exit`, `transport` through
+plates, lenses and gaps, then the next crystal, or `couple` into a fibre. Two rules hold it
+together.
+
+- **State the geometry for a fibre, not for a crystal.** A guide or a free-space run has its
+  entrance at the place its port says, so tell `transport` that the path ends there, with
+  `geometry=port.geometry`. A crystal run takes its axis from the first plane it is given. Leave
+  the planes as `transport` returns them: put into the port's coordinates, two beams lose the
+  distance between their paths.
+- **Four accounts follow the energy**, each to rounding, and what one hands on the next is given:
+
+  | stage | what it is given | where it goes |
+  |---|---|---|
+  | exit face, `crystal_exit` | `inside` | `transmitted`, `reflected`, `totally_reflected` |
+  | plates, lenses and gaps, `transport` | `energy_in` | `energy_out`, `specified_loss`, `removed`, `approximation_error` |
+  | into a crystal, `crystal_report().launch_members` | `given` | `launched`, `reflected`, `cut` |
+  | into a fibre, `couple(...).report` | `incident_energy` | `captured_energy`, and what the modes do not take |
+
+  `regrid` with `truncate` or `crop_band` sits outside them: it reports what it drops itself. A
+  polarisation that a fibre run does not carry is not captured either: an ordinary wave along $y$
+  gives an efficiency of zero in a run of one polarisation along $x$, and no error.
+
+A crystal launch is exact at any angle. A coupling into a fibre under `scalar_paraxial` is not:
+light steeper than $\theta_*$, where $1-\cos\theta_*$ is an eighth of `model_error`, counts in full
+against the budget ([tilted beams](../workflows/coupling.md#the-admission-budget-and-the-report)). A
+beam within the budget can still couple almost nothing, and the report's efficiency is the only
+sign of it.
+
+A beam from a radial run goes through
+[`to_cartesian`](../workflows/coupling.md#a-radial-plane-on-a-cartesian-grid) before a crystal. Its
+spacing there must hold the light in the *crystal's* product box as well, which ends at
+`product_margin` $\times\,\pi/\Delta x$, not at $\pi/\Delta x$: watch `outside_box`.
+
 ### A beam that leaves at an angle
 
 A crystal's grid is narrow, and a tilted beam soon walks off it. The tilted run above leaves at
 0.1 rad on a line 0.4 mm wide, and a gap of 1 mm on that line is refused. The Fresnel output, on
 a screen that reaches the beam, is refused at any distance: the line's 1.48 µm spacing is too
-coarse for it. The crystal need not be run again: a gap of zero length puts the plane on another
-line, wider or finer, and adds nothing to the field.
+coarse for it. The crystal need not be run again: a gap of zero length puts the plane on a wider
+line at the same spacing, or on a finer one, and changes nothing in the field. The new line's
+spacing must stay below $\lambda/(2\sin\theta)$ for the shortest colour present: 2 µm for the
+harmonic here, and 1.8 µm with the beam's own spread of angles. On a coarser line the light would
+be read at another angle, and an {py:class}`~solprop.exceptions.OutputSpacingWarning` says so.
 
 ```python
 from solprop.constants import C
@@ -890,7 +927,11 @@ print(f"phase bound {ledger.elements[1].diagnostics['fresnel_phase_bound']:.0f} 
 ```
 
 Without the `frame_delay`, light at 0.1 rad would come 0.33 ps late and leave the time window
-([what the warning means](../workflows/coupling.md#transporting-a-plane-between-planes)).
+([what the warning means](../workflows/coupling.md#transporting-a-plane-between-planes)). One
+delay moves the whole beam, though, and the beam's spread of angles also spreads its arrival. At
+100 mm, 6 % of the energy leaves the 0.40 ps window even with the right `frame_delay`. A window of
+1.6 ps, given to the plane by `regrid` before the gap (`1200e-15` in `FieldGrid.from_limits`),
+holds it all to $10^{-8}$.
 
 **Which to take.** The wider line, as long as the grid stays affordable: it keeps the
 crystal's spacing, and its half-width must leave the beam, at $L\tan\theta$, clear of the
@@ -900,9 +941,10 @@ resolve the phase of the field and of the kernel together, which needs
 $$\Delta x<\frac{\lambda_{\min}}{2\,[\sin\theta+(X+r)/L]},$$
 
 with $X$ the half-width of the screen, $r$ the radius out to which the source plane holds light,
-$\theta$ the steepest angle in the beam and $\lambda_{\min}$ the shortest wavelength that the
-time grid keeps, in the medium. Here $\lambda_{\min}$ is 319 nm, a little below the 350 nm
-asked for, and the rule gives 0.7 µm.
+$\theta$ the steepest angle in the beam and $\lambda_{\min}$ the shortest wavelength of the time
+grid's active band, in the medium:
+`2 * math.pi * C / grid.omega[grid.active_mask].max()`, with `grid = exit_plane.grid`, over the
+index there. Here that is 319 nm, a little below the 350 nm asked for, and the rule gives 0.7 µm.
 
 **What the phase bound means.** `fresnel_phase_bound` is the largest phase error of the paraxial
 kernel anywhere: for the shortest wavelength, from one edge of the source to the far edge of the
@@ -917,7 +959,8 @@ an angle $\theta$ is
 
 Look at these three, not at the bound. The energy is not affected, provided that the screen
 holds the beam and resolves its angle, with nodes closer than $\lambda L/2X$;
-`ledger.approximation_error` shows it if not. At 100 mm, nodes 11 µm apart read the energy
+`ledger.removed` shows the light beside the screen, with a warning above 1 %, and
+`ledger.approximation_error` a screen that is too coarse. At 100 mm, nodes 11 µm apart read the energy
 0.4 % too high, and nodes 2.8 µm apart read it right to 0.01 %. A coarse screen still gives the
 right profile, but not the light's direction, so don't carry the field on from it. The screen
 above, 3 µm apart, resolves the pump's angle and not the harmonic's.
@@ -2084,6 +2127,14 @@ where their results are kept. What has been measured so far:
 - **The Kerr term's carrier groups on an envelope grid** (V-K2, V-K3): the energy
   exchange between a wave and its third harmonic, and the doubly conjugated group on
   the mask, against the field grid's pass and run.
+- **Light handed from stage to stage** (SEP 62 §7, V11, V13, V25, V30). A crystal split in two
+  gives the whole one's field to 1.4e-10, at a step tolerance of 1e-8, with and without the Kerr
+  term. Two crystals with a waveplate between them, all four faces bare, transmit the product of
+  the four normal-incidence transmittances to 3e-9 in each of three bands, and every account
+  closes to rounding. A crystal's exit focused into a capillary couples what a quadrature of the
+  paraxial beam gives, to 9e-6. These are runs on the reference backend. On the native backend one
+  split run has been compared, over ten fixed steps, and agrees to 3e-16 of the peak. Not
+  covered in a chain: biaxial crystals, and envelope grids.
 
 ## Reading the output
 

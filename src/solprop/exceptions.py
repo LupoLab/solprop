@@ -50,6 +50,8 @@ __all__ = [
     "OpticsGeometryError",
     "OutputError",
     "OutputRequestError",
+    "OutputSpacingWarning",
+    "OutputWindowWarning",
     "ParameterPath",
     "PlaneNormalRequiredError",
     "PolarisationError",
@@ -636,10 +638,21 @@ class ObliqueInterfaceWarning(SolpropWarning):
 
     Issued by :class:`solprop.coupling.elements.PlanarInterface` with its default model
     where that coefficient's error, estimated from the energies of the s and p parts of
-    every plane wave, exceeds 1 % of the incident energy (SEP 62 section 4.4). The
+    every plane wave, exceeds 1 % of the incident energy (SEP 62 section 4.4). A plane
+    that would, besides, leave with more energy than it brought is refused instead. The
     remedy is ``model="fresnel"``, on a Cartesian or line grid. Where most of
     that error comes from light that is evanescent in the first medium, to which the
     coefficient gives energy in the second, the remedy is to remove that light first.
+    """
+
+
+class OutputSpacingWarning(SolpropWarning):
+    """The output grid of a gap is too coarse for the angle of the light on it.
+
+    Issued by :class:`solprop.coupling.elements.FreeSpace` with an angular `output`
+    where more than 1e-4 of the energy lies in waves that the output's spacing cannot
+    hold. The field at the output's nodes is right, but those waves are read at another
+    angle there, and by everything after it. The remedy is a finer output.
     """
 
 
@@ -649,19 +662,30 @@ class OffAxisWarning(SolpropWarning):
     Issued by :func:`solprop.coupling.transport`, at most once for each element, where
     the beam's centroid is more than a tenth of its rms radius from the axis and the
     element has no stated centre (SEP 62 section 5.5). The remedies are to bring the
-    beam back onto the axis, or to state the element's centre.
+    beam back onto the axis, or to state the element's centre. The message's figures are
+    along the plane's own axes, which a mirror turns with the beam.
     :func:`solprop.coupling.coupler.couple` issues it, by the same limit, where a
     guide's port takes a plane that holds the beam's displacement
     (:attr:`solprop.coupling.plane.PlaneGeometry.held`).
     """
 
 
-class SlitWidthWarning(SolpropWarning):
-    """A hard slit on a transverse grid is not as wide as the one asked for.
+class OutputWindowWarning(SolpropWarning):
+    """Part of the light a gap carries falls outside its output plane.
 
-    It keeps whole nodes, so its width is their number times the spacing. Issued by
-    :class:`solprop.coupling.elements.Aperture` where that is more than 5 % off the
-    requested width (SEP 62 section 5.5).
+    Issued by a :class:`solprop.coupling.elements.FreeSpace` with a Fresnel output where
+    more than 1 % of the energy that arrives lies beyond the edges of that plane. It is
+    booked as removed, and the message says where the light is (SEP 62 section 5.5).
+    """
+
+
+class SlitWidthWarning(SolpropWarning):
+    """A slit on a transverse grid passes more or less light than the one asked for.
+
+    A hard slit keeps whole nodes, so its width is their number times the spacing. A
+    soft one narrower than about two spacings, or with a much sharper edge than one, is
+    not resolved. Issued by :class:`solprop.coupling.elements.Aperture` where the width,
+    or the light a soft slit passes, is more than 5 % off (SEP 62 section 5.5).
     """
 
 
@@ -689,11 +713,13 @@ class WindowDelayWarning(SolpropWarning):
     """Part of a transported beam is delayed past the end of the time window.
 
     Light at an angle arrives later than light along the axis, by more than the one
-    delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field.
-    Issued where a gap moves more than 1e-6 of the energy out of the time window, given
-    the light's duration and place in the window at its input, so that it appears at a
-    wrong time (SEP 62 section 5.5). The remedy is a longer window or, if
-    all the light is late together, a ``frame_delay`` at its arrival.
+    delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field;
+    and the two modes of a birefringent :class:`solprop.coupling.plate.LinearPlate`
+    arrive apart. Issued where a gap or a plate moves more than 1e-6 of the energy out
+    of the time window, given the light's duration and place in the window at its input,
+    so that it appears at a wrong time (SEP 62 sections 4.7 and 5.5). The remedy is a
+    longer window or, if all the light is late together, its arrival as the delay to
+    remove: a gap's ``frame_delay`` or a plate's ``reference``, in seconds.
     """
 
 

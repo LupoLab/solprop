@@ -317,7 +317,7 @@ def true_shares(
         (np.sum(power, axis=1), wide.y, space.radius_y),
     ):
         # The node on the edge stands for half a cell on either side.
-        edge = np.isclose(np.abs(axis), radius, rtol=1e-9)
+        edge = np.isclose(np.abs(axis), radius, rtol=1e-9, atol=0.0)
         beyond = np.where(edge, 0.5, np.abs(axis) > radius)
         shares.append(float(profile @ beyond / np.sum(profile)))
     return shares[0], shares[1]

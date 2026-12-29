@@ -1,6 +1,6 @@
 `PlaneGeometry.held`, a pair of lengths in metres along the plane's own axes, says that a
-plane's beam sits displaced from the centre of its window, so that a beam can be moved by
-more than the window allows. `transport` carries it, a `Mirror` images it, and a plane file
+plane's window sits displaced from the path's axis, and the beam in it with it, so that a
+beam can be moved by more than the window allows. `transport` carries it, a `Mirror` images it, and a plane file
 keeps it: a file written before has none, and a plane that holds a shift is written with
 schema 2, which earlier releases refuse. `PlaneGeometry.oriented_as` compares it. `couple`
 moves a Cartesian or line field by the shift into the port's window, so a displaced beam

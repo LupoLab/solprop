@@ -22,10 +22,12 @@ import h5py
 import numpy as np
 import pytest
 
+from backends.crystal_rows import field_bound
 from backends.crystal_runs import mixed_matching_angle
 from builders import one_pole_index, uniaxial_medium
 from crystal_route_cases import THRESHOLDS
 from driver.test_resume import CrashError, Interrupt
+from parity_ladder import Built
 from runtime_types import unchecked
 from solprop import fourier
 from solprop.constants import EPS0, C
@@ -36,7 +38,9 @@ from solprop.coupling import (
     PlaneGeometry,
     PlaneMetric,
     PlaneReference,
+    couple,
     regrid,
+    to_cartesian,
     transport,
 )
 from solprop.crystal import (
@@ -112,13 +116,19 @@ def _grid(length: float) -> FieldGrid:
 GRID = _grid(LENGTH / 2)
 
 
-def _medium(*, tensor: bool = True) -> CrystalMedium:
-    """The type I crystal: d22, d12 = d26 of 2 pm/V (test values), or no tensor."""
+def _medium(*, tensor: bool = True, chi3: float | None = None) -> CrystalMedium:
+    """The type I crystal: d22, d12 = d26 of 2 pm/V (test values), or no tensor.
+
+    With a Kerr term of `chi3`, m^2/V^2, if one is given.
+    """
     d = np.zeros((3, 6))
     if tensor:
         d[1, 1] = d[0, 1] = d[1, 5] = 2e-12
     return uniaxial_medium(
-        one_pole_index(STRENGTHS[0], 0.15), one_pole_index(STRENGTHS[1], 0.15), d
+        one_pole_index(STRENGTHS[0], 0.15),
+        one_pole_index(STRENGTHS[1], 0.15),
+        d,
+        chi3=chi3,
     )
 
 
@@ -128,6 +138,7 @@ def _simulation(
     *,
     entrance: Face | None = None,
     tensor: bool = True,
+    chi3: float | None = None,
     grid: TimeGrid | None = None,
     **changes,
 ) -> Simulation:
@@ -148,7 +159,7 @@ def _simulation(
     return Simulation.from_crystal(
         cast("FieldGrid", grid or _grid(length)),
         SPACE,
-        _medium(tensor=tensor),
+        _medium(tensor=tensor, chi3=chi3),
         ORIENTATION,
         launch,
         **(given | changes),
@@ -160,14 +171,14 @@ def _run(simulation: Simulation) -> MemoryOutput:
 
 
 @functools.cache
-def _one(length: float) -> MemoryOutput:
-    return _run(_simulation(PUMP, length))
+def _one(length: float, chi3: float | None = None) -> MemoryOutput:
+    return _run(_simulation(PUMP, length, chi3=chi3))
 
 
 @functools.cache
-def _exit() -> FieldPlane:
+def _exit(chi3: float | None = None) -> FieldPlane:
     """The half run's light in air, through a reflectionless face."""
-    return field_plane(_one(LENGTH / 2), exit=FACE)
+    return field_plane(_one(LENGTH / 2, chi3), exit=FACE)
 
 
 def _spec(simulation: Simulation) -> CrystalSpec:
@@ -186,27 +197,107 @@ def _relative(given: np.ndarray, reference: np.ndarray) -> float:
 
 
 @pytest.mark.medium
-def test_a_split_run_equals_one_run_within_the_step_tolerance():
-    # V11. The half run's exit enters an identical crystal through a reflectionless
-    # face. A run holds light beyond the product box, which a cut would drop; as given,
-    # the split run is the one run, the two faces cancelling to rounding.
-    simulation = _simulation(CrystalLaunch.plane(_exit()), entrance=FACE)
+@pytest.mark.parametrize("chi3", [None, 5e-22], ids=["chi2", "chi2 and Kerr"])
+def test_a_split_run_equals_one_run_within_the_step_tolerance(chi3):
+    # V11. The half run's exit is coupled into an identical crystal through a
+    # reflectionless face. A run holds light beyond the product box, which a cut would
+    # drop; as given, the split run is the one run, the two faces cancelling to
+    # rounding.
+    second = _simulation(PUMP, entrance=FACE, chi3=chi3)
+    simulation = second.with_input(
+        couple(_exit(chi3), second.input_port(), model="crystal")
+    )
     realised = _spec(simulation).launch_state
     assert realised.handed_over
     assert realised.removed_share == 0.0
     box = product_box(SPACE, CUT.product_margin)
     assert np.any(realised.state[~box] != 0.0)
-    # Rounding of two transforms and two faces.
-    assert _relative(realised.state, _last(_one(LENGTH / 2))) < 1e-15
+    # Rounding of two transforms and two faces, and of the axial wavenumbers, which
+    # with_input reads back from the operator.
+    assert _relative(realised.state, _last(_one(LENGTH / 2, chi3))) < 1e-15
     split = _run(simulation)
-    assert _relative(_last(split), _last(_one(LENGTH))) < RTOL
+    assert _relative(_last(split), _last(_one(LENGTH, chi3))) < RTOL
     crystal = cast("dict[str, Any]", cast("RunMetadata", split.metadata).crystal)
     assert crystal["handed_over"] is True
     assert crystal["launch"]["kind"] == ["plane"]
-    second = field_plane(split, exit=FACE)
-    assert second.geometry.origin == pytest.approx((0.0, 0.0, LENGTH), rel=1e-12)
+    after = field_plane(split, exit=FACE)
+    assert after.geometry.origin == pytest.approx((0.0, 0.0, LENGTH), rel=1e-12)
     # The lone axis: the second exit is where the one run's is.
-    assert second.geometry.z == pytest.approx(LENGTH, rel=1e-12)
+    assert after.geometry.z == pytest.approx(LENGTH, rel=1e-12)
+
+
+@pytest.mark.medium
+def test_a_hand_over_cut_at_the_product_box_is_another_run():
+    # The premise of the test above: the light beyond the box matters. Cut there by
+    # hand, the hand-over departs from the one run by the root of the share removed,
+    # thousands of step tolerances. At the default margin of one half, which a run
+    # without a Kerr term may have.
+    changes: Any = {"thresholds": THRESHOLDS}
+    first = _run(_simulation(PUMP, **changes))
+    one = _last(_run(_simulation(PUMP, LENGTH, **changes)))
+    whole = field_plane(first, exit=FACE)
+    box = product_box(SPACE, THRESHOLDS.product_margin)
+    cut = dataclasses.replace(whole, samples=whole.samples * box[:, None, None])
+    simulation = _simulation(CrystalLaunch.plane(cut), entrance=FACE, **changes)
+    given = _last(first)
+    assert not np.any(_spec(simulation).launch_state.state[~box])
+    share = float(np.sum(np.abs(given[~box]) ** 2) / np.sum(np.abs(given) ** 2))
+    departure = _relative(_last(_run(simulation)), one)
+    # What was cut keeps its norm to the rest of the run, but for the conversion there.
+    assert departure == pytest.approx(math.sqrt(share), rel=0.05)
+    # The departure measured on another implementation (SEP 62 section 4.8).
+    assert departure == pytest.approx(3.87e-5, rel=0.05)
+    # And the seam takes the whole state only as a hand-over.
+    problem = _simulation(
+        CrystalLaunch.plane(whole), entrance=FACE, **changes
+    ).translate()
+    route: Any = problem.route
+    requested = dataclasses.replace(
+        problem,
+        route=dataclasses.replace(
+            route, tables=dataclasses.replace(route.tables, handed_over=False)
+        ),
+    )
+    with pytest.raises(TranslationError, match="product box"):
+        requested.validate_launch(_simulation(PUMP).run_request())
+
+
+@pytest.mark.medium
+def test_a_stage_beside_the_laboratory_s_axis_meets_what_bypassed_it():
+    # V26. A stage launched on a path 40 um off the laboratory's axis exits there,
+    # and the light on the axis crosses the stage's length in air. Launched together,
+    # the second lies 40 um to the other side of the first. Light along y is ordinary,
+    # which does not walk off. The stage is thin, or its delay would carry the bypass
+    # out of the time window.
+    length = 10e-6
+    beam = _signal(beam=dataclasses.replace(BEAM, jones=(0.0, 1.0)))
+    aside = dataclasses.replace(
+        beam, geometry=PlaneGeometry(0.0, origin=(40e-6, 0.0, 0.0))
+    )
+    stage = _simulation(
+        CrystalLaunch.plane(aside),
+        length,
+        entrance=FACE,
+        tensor=False,
+        launch_budget=1e-6,
+    )
+    through = field_plane(_run(stage), exit=FACE)
+    assert through.geometry.origin == pytest.approx((40e-6, 0.0, length), rel=1e-12)
+    bypass, _ = transport(beam, [FreeSpace(length, AIR)])
+    assert bypass.geometry.origin == pytest.approx((0.0, 0.0, length), rel=1e-12)
+
+    def centre(state: np.ndarray) -> float:
+        weight = np.sum(np.abs(np.fft.ifft(state, axis=0)) ** 2, axis=(1, 2))
+        return float(weight @ SPACE.x / np.sum(weight))
+
+    def state(launch: CrystalLaunch) -> np.ndarray:
+        simulation = _simulation(launch, entrance=FACE, launch_budget=1e-6)
+        return _spec(simulation).launch_state.state
+
+    first = state(CrystalLaunch.plane(through))
+    both = state(CrystalLaunch.plane(through) + CrystalLaunch.plane(bypass))
+    # Rounding of the difference of two states.
+    assert centre(both - first) - centre(first) == pytest.approx(-40e-6, rel=1e-9)
 
 
 @pytest.mark.medium
@@ -269,6 +360,40 @@ def test_an_exit_continues_the_run_s_axis():
 def _simulation_state(plane: FieldPlane) -> np.ndarray:
     simulation = _simulation(CrystalLaunch.plane(plane), entrance=FACE)
     return _spec(simulation).launch_state.state
+
+
+@pytest.mark.medium
+def test_a_handed_over_state_marches_alike_on_native():
+    # V11's split run on both backends: the second crystal in ten equal steps, on
+    # native and on the reference, from one launch that holds light outside the box.
+    pytest.importorskip("solprop_native")
+    length, steps = LENGTH / 2, 10
+    step = length / steps
+    fixed = SimulationSettings(
+        backend="numpy_ref",
+        controller=PIController(rtol=RTOL, atol=0.0),
+        schedule=FixedSchedule.uniform(0.0, length, step),
+        save_planes=[length],
+        dz_init=step,
+        dz_max=step,
+    )
+    parent = _simulation(PUMP, entrance=FACE, settings=fixed)
+    launch = couple(_exit(), parent.input_port(), model="crystal")
+    runs = {}
+    for backend in ("native", "numpy_ref"):
+        second = parent.with_input(launch)
+        second.settings = dataclasses.replace(second.settings, backend=backend)
+        assert _spec(second).launch_state.handed_over
+        run = _run(second)
+        record = cast("RunMetadata", run.metadata).backend
+        assert record is not None and record.name == backend
+        runs[backend] = _last(run)
+    built = Built(parent.translate(), cast("Any", None), parent.grid)
+    # The route's parity budget: the rounding of each step's transforms and sums.
+    bound = field_bound(steps, built)
+    assert bound < 1e-10  # a cut at the box moves the state by 4e-5
+    peak = np.max(np.abs(runs["numpy_ref"]))
+    assert np.max(np.abs(runs["native"] - runs["numpy_ref"])) <= bound * peak
 
 
 @pytest.mark.medium
@@ -343,14 +468,17 @@ BEAM = SpatialPulse(
 )
 
 
-def _signal(medium: SpatialMedium = AIR, **changes) -> FieldPlane:
+def _signal(
+    medium: SpatialMedium = AIR, beam: SpatialPulse = BEAM, **changes
+) -> FieldPlane:
     """A beam's plane on the runs' grids."""
     plane = FieldPlane.from_pulse(
-        BEAM, GRID, PlaneGeometry(0.0), space=SPACE, medium=medium
+        beam, GRID, PlaneGeometry(0.0), space=SPACE, medium=medium
     )
     return dataclasses.replace(plane, **changes)
 
 
+@pytest.mark.medium
 def test_a_plane_s_identity_is_what_it_holds(tmp_path):
     # V14, exact.
     plane = _signal()
@@ -507,6 +635,7 @@ def _plane(
     return dataclasses.replace(plane, **changes)
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
 def test_the_account_closes(model):
     # Both polarisations, in every bin: what is given is launched, reflected or cut.
@@ -525,7 +654,7 @@ def test_the_account_closes(model):
     total = np.sum(account.launched) + account.reflected + account.cut
     assert total == pytest.approx(account.given, rel=1e-12)
     assert account.given == pytest.approx(plane.energy(), rel=1e-12)
-    assert account.component_reading == pytest.approx(
+    assert account.component_energy == pytest.approx(
         plane.component_energy(), rel=1e-12
     )
     # Bin by bin, against the plane's own flux.
@@ -676,6 +805,12 @@ def test_planes_that_cannot_be_launched_are_refused(tmp_path):
     )
     with pytest.raises(CrystalError, match="to_cartesian"):
         CrystalLaunch.plane(radial)
+    # Its remedy, on the run's Cartesian grid: the energy, to the beam's tail at the
+    # edge of the window, exp(-2 (R / w)^2) = 2e-8.
+    space = FreeGrid(150e-6, 32, 150e-6, 32)
+    square, _ = to_cartesian(radial, space)
+    account = _realise(CrystalLaunch.plane(square), space=space).members[0]
+    assert account.given == pytest.approx(radial.energy(), rel=1e-7)
     path = tmp_path / "plane.h5"
     save_field_plane(_signal(), path)
     with pytest.raises(CrystalError, match=r"load_field_plane\(path, medium="):

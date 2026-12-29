@@ -445,8 +445,9 @@ last for a position outside the saved planes; a NaN position is refused. Besides
 [outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal) and take only
 a position that was saved. Every other processing and plotting reader refuses it by name and
 says why: most read modal or spatial columns, which a crystal file does not hold; the plot of
-statistics reads them in the units of modal and spatial runs. A file's capability statement names the readers it admits,
-`solprop.capabilities.output(handler).admitted_readers` on a crystal file. A live view of
+statistics reads them in the units of modal and spatial runs. A file's capability statement
+names the readers it admits, `solprop.capabilities.output(handler).admitted_readers` on a
+crystal file. A live view of
 a running crystal run (an `observe_plane` reporter) reads the plane's `z`, `stats` and
 `stored()`; its field and spectrum readers refuse when called, and the observer is then
 detached with a warning while the run continues. Setting up and reading a crystal run is
@@ -462,7 +463,7 @@ the launch's order ([the account](../free-space/crystals.md#launching-from-outsi
 | `given` | `(n_members,)` | its energy as given: in front of the face for one that crossed it, in the crystal for the others |
 | `reflected` | `(n_members,)` | the energy the face reflected |
 | `launched` | `(n_members, 2, n_omega)` | its energy in the crystal per branch (slow, fast) and bin, the member alone |
-| `component_reading` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
+| `component_energy` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
 | `removed_share` | `(n_members,)` | the share of the member that the run does not hold |
 | `cut` | `(n_members,)` | the energy of a field plane that the sample mask cut; NaN for other members |
 | `outside_box` | `(n_members,)` | the share of a field plane launched outside `product_box`; NaN for other members |

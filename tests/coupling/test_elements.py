@@ -56,6 +56,7 @@ from solprop.output.serialisation import serialise
 from solprop.profiles import Linear
 from solprop.spatial import SpatialFlux, SpatialMedium
 from solprop.stats import ApertureSet, StatsSpec, collect
+from solprop.transverse_profile import PowerLawProfile
 
 BeamFactory = Callable[..., SpatialState]
 EPS = np.finfo(float).eps
@@ -265,6 +266,15 @@ def test_fresnel_interface_conserves_energy_and_tracks_the_medium(
     with pytest.raises(CouplingError, match="second medium absorbs"):
         PlanarInterface(air, SpatialMedium(1.5 + 0.01j)).apply(state)
     assert grid.n_omega > 0
+
+
+def test_an_interface_takes_no_medium_that_varies_across_the_beam(
+    beam: BeamFactory, air: SpatialMedium
+):
+    graded = SpatialMedium(1.5, profile=PowerLawProfile(1e-3, 25e-6))
+    state = beam(RadialGrid(4e-3, 64), 1e-3)
+    with pytest.raises(CouplingError, match="varies across the beam"):
+        PlanarInterface(air, graded).apply(state)
 
 
 def test_spectral_transfer_attenuates_by_its_squared_modulus(
@@ -1325,10 +1335,10 @@ def test_a_report_gives_the_component_reading_beside_the_flux(
         result = element.apply(state)
         diagnostics = result.report.diagnostics
         # Two orders of one sum.
-        assert diagnostics["per_component_in"] == pytest.approx(
+        assert diagnostics["component_energy_in"] == pytest.approx(
             reading(state), rel=1e-13
         )
-        assert diagnostics["per_component_out"] == pytest.approx(
+        assert diagnostics["component_energy_out"] == pytest.approx(
             reading(result.state), rel=1e-13
         )
-        assert diagnostics["per_component_in"] < result.report.energy_in
+        assert diagnostics["component_energy_in"] < result.report.energy_in

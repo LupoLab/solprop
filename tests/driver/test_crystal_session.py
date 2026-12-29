@@ -255,6 +255,20 @@ def _assert_close(given: np.ndarray, expected: np.ndarray, tolerance: float) -> 
     np.testing.assert_allclose(given, expected, rtol=0.0, atol=tolerance * scale)
 
 
+def _assert_same_record(given: Any, expected: Any) -> None:
+    """Two records of a collar: the same words, and numbers equal but for rounding."""
+    assert given.keys() == expected.keys()
+    for name, value in expected.items():
+        if value is None or isinstance(value, (str, bool)):
+            assert given[name] == value
+        else:
+            # The shares are of one launch: below 1e-20 of it they are rounding alone,
+            # which one platform does not repeat of another.
+            np.testing.assert_allclose(
+                given[name], value, rtol=SAME, atol=1e-20, err_msg=name
+            )
+
+
 def _assert_same_account(given: Any, expected: Any) -> None:
     """Every number of two launches' member accounts, to the state's own agreement."""
     assert len(given) == len(expected)
@@ -399,7 +413,8 @@ def test_the_step_bounds_follow_the_launch(scheme):
             assert given is None and expected is None
             continue
         assert given is not None and expected is not None
-        assert given.launch_limit == expected.launch_limit
+        # The derived run reads its parent's roots back (SAME): rounding, no more.
+        assert given.launch_limit == pytest.approx(expected.launch_limit, rel=SAME)
 
 
 def test_a_fixed_step_past_the_launch_s_limit_is_refused():
@@ -447,10 +462,12 @@ def test_a_transverse_collar_is_checked_for_the_new_launch():
     parent = _parent(GRID, COLLARED, **kept)
     derived = parent.with_input(_collared())
     fresh = _fresh(_collared(), GRID, COLLARED, **kept)
-    assert _check(derived) == _check(fresh) != _check(parent)
+    _assert_same_record(_check(derived), _check(fresh))
+    assert _check(derived)["nodes"] != _check(parent)["nodes"]
     assert _key(derived) == _key(fresh)
 
 
+@pytest.mark.medium
 def test_a_collar_made_for_another_launch_is_in_the_key(tmp_path):
     # The collar's band is the launch's: a derived run keeps its parent's operator.
     kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True)}
@@ -468,9 +485,11 @@ def test_a_collar_made_for_another_launch_is_in_the_key(tmp_path):
         derived.run(path, progress=Interrupt(2))
     with pytest.raises(OutputError, match="configuration"):
         fresh.run(path, resume=True, progress="none")
-    # Without a collar the operator is no launch's, and nothing is recorded.
+    # The ramp alone is no launch's, and its run records nothing.
     assert "collar_band" in fresh.metadata().configuration
-    assert "collar_band" not in _parent().metadata().configuration
+    ramped = _parent(spatial_absorber=None)
+    assert _transverse(ramped) is not None
+    assert "collar_band" not in ramped.metadata().configuration
 
 
 def test_a_chain_of_launches_is_held_to_the_collar_s_own_band():
@@ -487,6 +506,21 @@ def test_a_chain_of_launches_is_held_to_the_collar_s_own_band():
         run.with_input(CrystalLaunch.plane(_plane(GRID, COLLARED)))
 
 
+def test_the_same_beam_as_a_field_plane_is_within_the_collar_s_band():
+    # On this coarse Cartesian grid the band of one 90 um waist, read from a field plane
+    # and from the beam's own constructor, differs by 0.17 % in x and 0.52 % in y.
+    space = FreeGrid(300e-6, 48, 300e-6, 40, collar_fraction=1.7)
+    kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True)}
+    run = _fresh(CrystalLaunch.ordinary(_beam(space)), GRID, space, **kept)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", BoundaryWarning)
+        run.with_input(CrystalLaunch.plane(_plane(GRID, space)))
+    # A waist a tenth narrower has a band a tenth wider, and is still warned about.
+    with pytest.warns(BoundaryWarning, match="spreads beyond the band"):
+        run.with_input(CrystalLaunch.ordinary(_beam(space, waist=81e-6)))
+
+
+@pytest.mark.medium
 @pytest.mark.parametrize("collar", [False, True])
 def test_the_record_s_shares_are_the_new_launch_s(collar):
     space = COLLARED if collar else LINE
@@ -514,7 +548,7 @@ def test_the_record_s_shares_are_the_new_launch_s(collar):
             output = runner.run(launch(12e-6), progress="none")
     assert output.metadata is not None
     for record in (derived, output.metadata.transverse):
-        assert cast("dict[str, Any]", record)["notes"] == expected
+        _assert_same_record(cast("dict[str, Any]", record)["notes"], expected)
 
 
 def test_a_derived_launch_is_checked():
@@ -568,6 +602,7 @@ def test_a_derived_problem_has_its_own_record():
         metadata_for(copy, parent.run_request(), parent.grid)
 
 
+@pytest.mark.medium
 def test_the_coupling_record_follows_a_replaced_launch(tmp_path):
     parent = _parent()
     other = PlaneReference(0.2, 1.32e-12)
@@ -889,6 +924,7 @@ def test_a_crystal_launch_is_refused_by_other_runs():
         )
 
 
+@pytest.mark.medium
 def test_a_runner_runs_each_input_and_not_its_first(monkeypatch):
     built = []
     select = runner_module.select

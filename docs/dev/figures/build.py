@@ -633,7 +633,10 @@ MODULES = {
                 "off_axis",
                 "moves",
                 "position",
+                "plate",
                 "plate_wrap",
+                "plate_radial",
+                "cartesian",
             ),
         ),
         Module(

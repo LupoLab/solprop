@@ -1520,7 +1520,7 @@ def test_every_inside_member_has_an_account(kind):
         )
         assert not account.crossed
         assert account.reflected == 0.0
-        assert account.component_reading is None
+        assert account.component_energy is None
         assert account.directions is None
     ordinary, fields = realised.members
     assert not np.any(ordinary.launched[1])  # the ordinary wave is the slow one here

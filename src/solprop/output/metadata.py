@@ -856,7 +856,7 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "product_box, shape (n_members,); NaN for a member of another kind, which is "
         "cut there",
     ),
-    "launch.component_reading": (
+    "launch.component_energy": (
         _LAUNCH_ENERGY,
         "each crossing member's energy before the face as the per-component measure "
         "(refractive index times cos(theta) times |E_x|^2 + |E_y|^2) reads it, low by "

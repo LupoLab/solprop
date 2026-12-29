@@ -22,12 +22,14 @@ import pytest
 from optmat.solid.models.registry import default_model
 
 from crystal_route_cases import THRESHOLDS
+from plate_cases import BK7, GLASS, index_at
 from solprop import fourier
 from solprop.constants import C
 from solprop.coupling import (
     Attenuator,
     FieldPlane,
     FreeSpace,
+    LinearPlate,
     Mirror,
     PlaneGeometry,
     PlaneReference,
@@ -181,6 +183,7 @@ def _relative(given: np.ndarray, reference: np.ndarray) -> float:
 # --- Time and phase -----------------------------------------------------------------
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("grid", [GRID, ENVELOPE], ids=["field", "envelope"])
 def test_two_planes_meet_at_their_true_delay_and_phase(grid):
     # Equal pulses at the centre of their windows, B's written 40 fs and 0.7 rad on
@@ -204,6 +207,7 @@ def test_two_planes_meet_at_their_true_delay_and_phase(grid):
     assert _relative(second, alone * np.conj(factor)) < ROUNDING
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("grid", [GRID, ENVELOPE], ids=["field", "envelope"])
 def test_a_pump_beside_a_late_plane_arrives_with_it(grid):
     # The run's time origin is the plane's reference, once: a pump requested at t0 = 0
@@ -226,6 +230,7 @@ def test_a_pump_beside_a_late_plane_arrives_with_it(grid):
     assert _relative(swapped.state, delayed.state) < ROUNDING
 
 
+@pytest.mark.medium
 def test_a_plane_carries_the_phase_of_the_same_beam_from_outside():
     # The plane of a beam and the beam requested from outside are one light: the same
     # state, so its conjugation and its time origin are the kernel's.
@@ -305,6 +310,7 @@ def test_the_collar_holds_no_more_after_a_delay_than_the_unwrapped_share():
 # --- Position -----------------------------------------------------------------------
 
 
+@pytest.mark.medium
 def test_both_storages_of_a_displacement_launch_one_state():
     # V26: a beam displaced in its window, and the same beam centred in a window held
     # there. Beside a pump on the axis they are one launch.
@@ -319,6 +325,7 @@ def test_both_storages_of_a_displacement_launch_one_state():
     assert offset == pytest.approx(SHIFT, rel=1e-9)  # rounding
 
 
+@pytest.mark.medium
 def test_both_storages_of_a_converging_beam_launch_one_state():
     # The same behind a lens the beam met on its own axis: a curved front, displaced in
     # the window by the translation written out, or held.
@@ -330,6 +337,62 @@ def test_both_storages_of_a_converging_beam_launch_one_state():
     assert _relative(_launched(held), _launched(stored)) < 1e-12  # rounding
 
 
+TILT = 0.5
+"""The plate's tilt about y, rad."""
+
+
+def _plate(displacement, thickness: float = 1e-3, tilt: float = TILT) -> LinearPlate:
+    """A slab of BK7 in the planes' air, which displaces a beam towards positive x."""
+    return LinearPlate(
+        GLASS,
+        thickness,
+        outside=AIR,
+        face="reflectionless",
+        tilt=("y", tilt),
+        displacement=displacement,
+    )
+
+
+def _refracted() -> float:
+    """The ray's displacement by the plate at the carrier, d sin(a - b) / cos(b), m."""
+    inside = math.asin(math.sin(TILT) / index_at(BK7))
+    return 1e-3 * math.sin(TILT - inside) / math.cos(inside)
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("beside", ["pump", "plane", "nothing behind a lens"])
+def test_a_plate_s_storage_of_its_displacement_changes_no_launch(beside):
+    # V26 with the plate itself: a beam through it, beside a pump on the axis; beside
+    # the beam that crossed as long a path in the same glass, untilted; and alone,
+    # behind a lens on the path's axis, which it meets displaced.
+    signal = _signal()
+    bypass, _ = transport(signal, [_plate("window", 1e-3 * math.cos(TILT), 0.0)])
+    after = {"nothing behind a lens": [ThinLens(0.5, model_error=0.5, centre=(0, 0))]}
+    found = []
+    for displacement in ("origin", "window"):
+        path = [_plate(displacement), *after.get(beside, [])]
+        plane, _ = transport(signal, path)
+        assert (plane.geometry.held == (0.0, 0.0)) is (displacement == "window")
+        launch = CrystalLaunch.plane(plane)
+        if beside == "pump":
+            launch += _pump()
+        elif beside == "plane":
+            launch += CrystalLaunch.plane(bypass)
+        found.append((_realise(launch, budget=1e-9).state, plane))
+    (held, plane), (stored, _) = found
+    # Rounding, and behind the lens that of the screen's own phases.
+    assert _relative(held, stored) < (1e-12 if after.get(beside) else ROUNDING)
+    if beside == "nothing behind a lens":
+        return
+    first = _launched(plane, budget=1e-9)
+    other = held - first
+    offset = _centroid(first)[0] - _centroid(other)[0]
+    # The colours of a 50 fs pulse are displaced a little apart.
+    assert offset == pytest.approx(_refracted(), rel=1e-5)
+    assert _refracted() == pytest.approx(SHIFT, rel=1e-4)
+
+
+@pytest.mark.medium
 def test_a_path_origin_and_a_held_shift_add():
     base = _signal()
     both = PlaneGeometry(0.0, origin=(3e-5, 0.0, 0.0), held=(2e-5, 0.0))
@@ -339,6 +402,7 @@ def test_a_path_origin_and_a_held_shift_add():
         assert _centroid(second)[0] == pytest.approx(5e-5, rel=1e-9)
 
 
+@pytest.mark.medium
 def test_the_first_plane_member_sets_the_run_s_axis():
     # B's path lies 60 um along +x of A's. The pump sits on the run's axis: on A's path
     # in A + B + pump, and 60 um from A in B + A + pump.
@@ -355,6 +419,7 @@ def test_the_first_plane_member_sets_the_run_s_axis():
     assert apart[1] == pytest.approx(offset, rel=1e-9)
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("way", [(1.0, 0.0), (0.0, 1.0), (1.0, -0.5)])
 @pytest.mark.parametrize("place", [_at, _held], ids=["origin", "held"])
 def test_positions_on_a_cartesian_grid(place, way):
@@ -372,6 +437,7 @@ def test_positions_on_a_cartesian_grid(place, way):
     assert found[1] - centre[1] == pytest.approx(y, rel=1e-9, abs=1e-14)
 
 
+@pytest.mark.medium
 def test_turned_axes_place_a_member_along_themselves():
     # Two planes whose x axis is the laboratory's y: an offset along y is along x here.
     def turned(y: float) -> FieldPlane:
@@ -381,18 +447,21 @@ def test_turned_axes_place_a_member_along_themselves():
     assert _centroid(second)[0] == pytest.approx(5e-5, rel=1e-9)  # rounding
 
 
+@pytest.mark.medium
 def test_a_line_ignores_y():
     aside = PlaneGeometry(0.0, origin=(0.0, 3e-3, 0.0), held=(0.0, 1.0))
     state = _launched(_signal(), _signal(aside))
     np.testing.assert_array_equal(state, _launched(_signal(), _signal()))
 
 
+@pytest.mark.medium
 def test_a_lone_plane_s_path_origin_moves_nothing():
     # It is the run's own axis, wherever it lies.
     far = _signal(PlaneGeometry(0.3, origin=(0.2, -0.1, 5.0)))
     np.testing.assert_array_equal(_launched(far), _launched(_signal()))
 
 
+@pytest.mark.medium
 def test_a_mirror_turns_the_crystal_s_frame():
     # Turned back at normal incidence with s along y, a beam at +100 um along x lies at
     # -100 um along the new x axis, which is -x. By the mirror's convention its field is
@@ -419,6 +488,7 @@ def test_a_mirror_turns_the_crystal_s_frame():
     assert _relative(_launched(turned, orientation=fixed), expected) > 0.1
 
 
+@pytest.mark.medium
 def test_a_mirror_turns_the_sign_of_the_conversion():
     # BBO, class 3m, at theta = 29 deg, phi = 0.3 and psi = 0. In its own axes the
     # laboratory's x is -e and y is -o, for the o + o -> e coefficient d_eff = e.d:oo
@@ -462,6 +532,7 @@ def test_a_mirror_turns_the_sign_of_the_conversion():
     assert given[1] == pytest.approx(-given[0], rel=1e-12)
 
 
+@pytest.mark.medium
 def test_an_attenuated_plane_launches_its_share():
     # V29: 30 % of the energy is sqrt(0.3) of every amplitude.
     plane = _signal()
@@ -578,6 +649,7 @@ SHORT = FieldGrid.from_limits(1e-3, 800e-9, (650e-9, 1.0e-6), 0.9e-12)
 """A 0.9 ps window (collar beyond +-0.45 ps) with a period of 1.16 ps or more."""
 
 
+@pytest.mark.medium
 def test_a_pulse_delayed_across_the_window_is_refused():
     # Pulses at -0.38 and +0.38 ps delayed by 0.38 ps: the late one leaves the window.
     pair = _lobes(
@@ -601,6 +673,7 @@ def test_light_moved_into_the_collar_is_refused():
     assert _share(refused) == pytest.approx(1.0, abs=1e-3)  # the pulse's own tail
 
 
+@pytest.mark.medium
 def test_light_leaving_the_collar_does_not_hide_light_that_wraps():
     # The spatial case's counterpart: 2 % leaves the collar, 1 % passes the end.
     late = PlaneReference(delay=0.3e-12)
@@ -611,6 +684,7 @@ def test_light_leaving_the_collar_does_not_hide_light_that_wraps():
     assert _share(refused) == pytest.approx(0.01, rel=2e-3)  # the digits printed
 
 
+@pytest.mark.medium
 def test_a_bypass_that_would_wrap_in_time_is_refused():
     # Free space beside 1 mm of BK7 arrives 1.907 ps before the glass's output when the
     # plate is tilted, 0.366 ps in the example admitted; the window is 1 ps.
@@ -686,6 +760,7 @@ def test_plane_members_on_other_planes_are_refused():
         _launched(_signal(), _signal(_at(0.0, 0.0, 1e-6)))
 
 
+@pytest.mark.medium
 def test_the_axial_mismatch_is_reported():
     near = CrystalLaunch.plane(_signal(_at(0.0, 0.0, -1e-10)))
     base = CrystalLaunch.plane(_signal())
@@ -767,6 +842,7 @@ REMEDIES = {
 }
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("name", REMEDIES)
 def test_every_remedy_works(name):
     refused, says, remedy = REMEDIES[name]
