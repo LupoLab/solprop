@@ -16,6 +16,7 @@ from solprop.coupling import (
     CouplingModel,
     FieldPlane,
     FreeSpace,
+    LinearPlate,
     Mirror,
     PlanarInterface,
     PlaneBasis,
@@ -409,6 +410,36 @@ def test_transport_refuses_what_it_cannot_carry():
     assert lensed.exterior == "unknown"
     with pytest.raises(CouplingError, match="neither an element"):
         transport(plane, [object()])
+
+
+@pytest.mark.parametrize(
+    "space", [RadialGrid(1.5e-3, 64), LineGrid(1.5e-3, 64)], ids=["radial", "line"]
+)
+def test_a_gap_and_a_plate_of_its_medium_need_the_field_outside(grid, space):
+    # A plate of the medium around it, with faces that reflect nothing, is a gap of its
+    # thickness: both propagate the field, which light from outside the samples enters.
+    air, distance = SpatialMedium(), 1e-3
+    gap = FreeSpace(distance, air)
+    plate = LinearPlate(air, distance, outside=air, face="reflectionless")
+    known = _plane(grid, space, air)
+    after = [transport(known, [element])[0] for element in (gap, plate)]
+    omega = np.asarray(grid.omega)
+    through_gap, through_plate = (
+        plane.samples * plane.reference.factor(omega) for plane in after
+    )
+    np.testing.assert_allclose(
+        through_plate,
+        through_gap,
+        rtol=0,
+        # Rounding of a carrier phase of 1e4 rad, with a margin of a hundred.
+        atol=1e-10 * np.max(np.abs(through_gap)),
+    )
+    unknown = dataclasses.replace(known, exterior="unknown")
+    lens = ThinLens(1.0, model_error=1e-2)
+    for element in (gap, plate):
+        name = type(element).__name__
+        with pytest.raises(CouplingError, match=rf"^transport\[1\]: {name}: .*unknown"):
+            transport(unknown, [lens, element])
 
 
 class _Closed:

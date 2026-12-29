@@ -27,7 +27,7 @@ together with everything needed to use them:
 | `reference` | the affine reference of the stored spectrum (below) |
 | `geometry` | the plane's position, the side of a declared index jump, its oriented right-handed transverse frame, and the shift it holds (below) |
 | `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or for a spatial plane the exact axial Poynting flux from the medium's axial admittance and the transverse grid ([medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)) |
-| `exterior` | whether the record is zero outside its samples or unknown there |
+| `exterior` | whether the record is zero outside its samples or unknown there; `transport` takes an unknown one through no `FreeSpace` and no `LinearPlate`, which propagate the field |
 | `certificate` | the scoped path certificate of a run through a gas gradient: it bounds the linear background path, not the whole nonlinear run |
 | `provenance` | the source run's configuration hash, the plane, its lineage and what was done to it |
 

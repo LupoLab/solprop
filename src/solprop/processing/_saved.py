@@ -4,6 +4,7 @@
 
 """What the readers take from a saved run: its planes, its grid and its records."""
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import cast
 
@@ -50,11 +51,24 @@ def space_from_record(record: object) -> RadialGrid | FreeGrid:
     return kind(**fields)  # pyright: ignore[reportArgumentType] - the grid's own fields
 
 
+def _not_a_position(z: float) -> str | None:
+    """Return why a position names no plane; None for a finite one.
+
+    Every distance to a position that is not finite is NaN or infinite, and the least
+    of those is the first plane's.
+    """
+    if math.isfinite(z):
+        return None
+    return f"z = {z} is not finite and names no saved plane; give a position in m"
+
+
 def nearest_plane_index(output: Output, z: float) -> int:
     """Return the index of the saved plane nearest a position.
 
-    - ``z``: position along the propagation, m.
+    - ``z``: position along the propagation, m, finite.
     """
+    if refusal := _not_a_position(z):
+        raise OutputError(refusal)
     positions = output["z"]
     if positions.size == 0:
         msg = "the output holds no saved plane, so no position can be selected"
@@ -75,7 +89,8 @@ def selected_plane(
     """Return the index and stored position of the plane a selection names.
 
     - ``plane``: plane index, negative from the end; ``None``, the last.
-    - ``z``: position that must match a stored plane, m; refused beside a `plane`.
+    - ``z``: position that must match a stored plane, m, finite; refused beside a
+      `plane`.
     - ``tolerance``: largest miss, over the larger of 1 m and ``abs(z)``.
     - Returns: the index counted from the start, and its stored position in m.
     """
@@ -85,6 +100,8 @@ def selected_plane(
         msg = "the output holds no saved plane"
         raise ProcessingError(msg)
     if z is not None:
+        if refusal := _not_a_position(z):
+            raise ProcessingError(refusal)
         distance = np.abs(positions - z)
         index = int(np.argmin(distance))
         if distance[index] > tolerance * max(1.0, abs(z)):

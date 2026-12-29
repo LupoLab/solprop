@@ -438,8 +438,8 @@ a check, and refuses a gauge rule other than its own by name; and
 {py:func}`~solprop.processing.crystal.crystal_statistic` returns a stored statistic
 against `z`. As every reader does, they read the saved plane nearest the position asked
 for ({py:func}`~solprop.processing.fields.nearest_plane` names it), the first or the
-last for a position outside the saved planes; a NaN position is refused. Besides these,
-`grid_of`, `nearest_plane` and `layout` read a crystal file, and so do
+last for a position outside the saved planes; a position that is not finite is refused.
+Besides these, `grid_of`, `nearest_plane` and `layout` read a crystal file, and so do
 {py:func}`~solprop.processing.crystal_exit.crystal_exit` and
 {py:func}`~solprop.processing.planes.field_plane` with `exit=`, which give the field
 [outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal) and take only
