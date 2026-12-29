@@ -485,6 +485,9 @@ a model nonlinear tensor and optmat's BBO indices.
 The second example crosses two replicas of a chirped pulse in thin BBO, with measured
 nonlinear coefficients, and compares the second-harmonic FROG trace with the ideal one.
 
+The third example is a frequency tripler, 800 nm to 266 nm for 30 fs pulses: two BBO
+crystals with a delay plate and a waveplate between them, with BBO's measured tensor.
+
 
 .. raw:: html
 
@@ -528,6 +531,23 @@ nonlinear coefficients, and compares the second-harmonic FROG trace with the ide
 .. raw:: html
 
       <div class="sphx-glr-thumbnail-title">Crossed-beam second-harmonic FROG</div>
+    </div>
+
+
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="A 30 fs pulse at 800 nm is tripled to 266 nm in line, by a crystal, some plates and a second crystal. This is the plainest chain of stages (/guide/free-space/crystals, /guide/workflows/coupling):">
+
+.. only:: html
+
+  .. image:: /auto_examples/crystals/images/thumb/sphx_glr_plot_02_frequency_tripler_thumb.png
+    :alt:
+
+  :doc:`/auto_examples/crystals/plot_02_frequency_tripler`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">A frequency tripler: two crystals with plates between them</div>
     </div>
 
 
