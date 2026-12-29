@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import dataclasses
+import math
 
 import numpy as np
 import pytest
@@ -15,9 +16,13 @@ from solprop.grid import EnvelopeGrid, FieldGrid, TimeGrid
 from solprop.output import MemoryOutput
 from solprop.output.records import Convention, GridRecord
 from solprop.output.store import FieldRetention
-from solprop.processing import axes
+from solprop.processing import axes, fields
 from solprop.processing._examples import example_grid, example_output, gvd_phase
-from solprop.processing._saved import nearest_plane_index, stored_spectrum
+from solprop.processing._saved import (
+    nearest_plane_index,
+    selected_plane,
+    stored_spectrum,
+)
 
 
 @pytest.mark.parametrize("kind", ["envelope", "field"])
@@ -157,6 +162,30 @@ def test_layout_reports_the_shape_of_a_run(synthetic):
 def test_nearest_plane_needs_a_saved_plane():
     with pytest.raises(OutputError, match="no saved plane"):
         nearest_plane_index(MemoryOutput(), 0.0)
+
+
+@pytest.mark.parametrize("z", [math.nan, math.inf, -math.inf])
+def test_a_position_that_is_not_finite_names_no_plane(output, z):
+    # Every distance to it is NaN or infinite, and the least of those is the first.
+    with pytest.raises(ProcessingError, match="not finite"):
+        selected_plane(output, None, z, tolerance=1e-9)
+    for read in (
+        nearest_plane_index,
+        fields.nearest_plane,
+        lambda output, z: axes._plane_index(output, None, z),
+        lambda output, z: stored_spectrum(output, None, z, convention="fft"),
+        lambda output, z: fields.get_spectrum(output, z=z),
+    ):
+        with pytest.raises(OutputError, match="not finite"):
+            read(output, z)
+
+
+def test_the_first_and_the_last_position_name_their_planes(output):
+    positions = np.asarray(output["z"])
+    for index in (0, len(positions) - 1):
+        z = float(positions[index])
+        assert selected_plane(output, None, z, tolerance=1e-9) == (index, z)
+        assert nearest_plane_index(output, z) == index
 
 
 @pytest.mark.parametrize(

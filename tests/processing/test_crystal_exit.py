@@ -671,6 +671,21 @@ def test_the_round_trip_leaves_out_a_bin_beside_the_mask():
     assert np.all(np.isnan(_round_trip(holed, inside, LENGTH, GRID)))
 
 
+def test_an_exit_is_read_at_a_stored_position_alone():
+    output, face = _output("line"), Face(AIR, "fresnel")
+    for index, z in ((0, 0.0), (1, LENGTH)):
+        plane, _ = crystal_exit(output, face, z=z)
+        assert plane.geometry.z == z
+        np.testing.assert_array_equal(
+            plane.samples, crystal_exit(output, face, index)[0].samples
+        )
+    for z in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ProcessingError, match="not finite"):
+            crystal_exit(output, face, z=z)
+        with pytest.raises(ProcessingError, match="not finite"):
+            field_plane(output, z=z, exit=face)
+
+
 def test_a_plane_without_a_round_trip_is_still_read(monkeypatch):
     # The axial wave on every other bin alone: no group delay, and nothing else amiss.
     output = _output("line")
