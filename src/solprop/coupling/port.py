@@ -70,6 +70,7 @@ __all__ = [
     "CrystalEntrance",
     "InputPort",
     "check_same_medium",
+    "evaluated_on_band",
     "moved_carrier_refusal",
     "occupied_outside",
     "own_band_refusal",
@@ -124,12 +125,47 @@ def _band_rounding(grid: TimeGrid) -> float:
     return (grid.n_omega * float(np.finfo(float).eps)) ** 2
 
 
+def evaluated_on_band(plane: FieldPlane) -> bool:
+    """Return whether a plane holds quantities evaluated on its grid's active band only.
+
+    These are a medium, an admittance or a Gram, the E and H of a guide and the scalar
+    profiles of its modes. All are zero or missing outside the band, where the light
+    they describe is lost or measured wrongly. Bare mode powers need none of them.
+
+    Parameters
+    ----------
+    plane : FieldPlane
+        The plane.
+
+    Returns
+    -------
+    bool
+        False only for coefficients whose metric is the identity or unknown and that
+        carry no medium, nodal field or profiles.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling import FieldPlane, PlaneBasis, PlaneGeometry
+    >>> from solprop.coupling.port import evaluated_on_band
+    >>> from solprop.grid import FieldGrid
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15)
+    >>> powers = FieldPlane.from_samples(np.ones((1, 1, grid.n_omega), complex), grid,
+    ...     PlaneGeometry(0.0), exterior="zero", basis=PlaneBasis("modal", "0" * 64))
+    >>> evaluated_on_band(powers)
+    False
+    """
+    return plane.metric.kind not in ("identity", "unknown") or any(
+        part is not None for part in (plane.medium, plane.nodal, plane.profiles)
+    )
+
+
 def own_band_refusal(plane: FieldPlane) -> str | None:
     """Return why a plane holds light its own grid cannot measure, or None if not.
 
-    A temporal grid evaluates media and guides on its active band only. Light outside
-    it reads no energy and shows no medium, but another grid on the same time samples
-    may hold it in its band.
+    Media and guides are evaluated on a grid's active band only, but another grid on
+    the same time samples may hold the light outside it in its own band. Bare mode
+    powers are not refused (:func:`evaluated_on_band`).
 
     Parameters
     ----------
@@ -161,12 +197,14 @@ def own_band_refusal(plane: FieldPlane) -> str | None:
     >>> "crop_band=True" in own_band_refusal(everywhere)
     True
     """
+    if not evaluated_on_band(plane):
+        return None
     beyond = occupied_outside(plane.samples, plane.grid)
     if beyond <= _band_rounding(plane.grid):
         return None
     return (
         f"{beyond:.3e} of the field plane lies outside its own grid's active band, "
-        "where no medium is evaluated and its energy reads zero: build the plane on "
+        "where its medium or guide is not evaluated: build the plane on "
         "the receiving run's grid, or remove that light first and see how much it was, "
         "solprop.coupling.regrid(plane, grid, crop_band=True)"
     )

@@ -31,6 +31,7 @@ from solprop.coupling import (
     PlaneGeometry,
     ScalarModeBasis,
     couple,
+    regrid,
 )
 from solprop.coupling.coupler import _probe_bins
 from solprop.driver import Simulation
@@ -363,6 +364,67 @@ def test_a_general_plane_is_recovered_in_another_basis_at_common_nodes(grid, pai
     coarse = strand(grid, n_r=20)
     with pytest.raises(CouplingError, match="common quadrature"):
         couple(plane, simulation(coarse, grid).input_port(), model=SAME)
+
+
+def _cut_band(grid):
+    """Return the grid with its band cut 2 % above the carrier, and the bins lost."""
+    top = {"one_high": 1.01 * grid.omega0, "zero_high": 1.02 * grid.omega0}
+    collar = dataclasses.replace(grid.omega_collar, **top)
+    narrow = dataclasses.replace(grid, omega_collar=collar)
+    lost = grid.active_mask & ~narrow.active_mask
+    assert np.any(lost)
+    return narrow, lost
+
+
+def test_a_modal_source_is_not_read_off_its_own_band(grid, pair_port):
+    """Its effective index is missing there, so its field would come out too large.
+
+    The message's way out keeps the profiles, and launches the light of the band.
+    """
+    narrow, lost = _cut_band(grid)
+    whole = step_index_plane(grid, (1.0,))
+    lit = dataclasses.replace(
+        whole, grid=narrow, profiles=step_index_plane(narrow, (1.0,)).profiles
+    )
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        couple(lit, pair_port, model=VECTOR)
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(lit, grid)
+    cropped, report = regrid(lit, grid, crop_band=True)
+    assert report.band_loss > 0.1
+    dark = dataclasses.replace(whole, samples=np.where(lost, 0.0, whole.samples))
+    launched, expected = (
+        couple(one, pair_port, model=VECTOR).launch.samples for one in (cropped, dark)
+    )
+    # The same arithmetic on the same light.
+    np.testing.assert_allclose(
+        launched, expected, rtol=0.0, atol=1e-13 * np.max(np.abs(expected))
+    )
+
+
+@pytest.mark.medium
+def test_a_general_plane_is_not_recovered_off_its_own_band(grid, pair):
+    """Its E and H are zero there, and the recovery would leave the light out."""
+    narrow, lost = _cut_band(grid)
+    whole = field_plane(pair.run(progress="none"), source=pair)
+    nodal = whole.nodal
+    assert nodal is not None and nodal.magnetic is not None
+    assert whole.metric.kind == "identity"
+    fields = dataclasses.replace(
+        nodal,
+        electric=np.where(lost, 0.0, nodal.electric),
+        magnetic=np.where(lost, 0.0, nodal.magnetic),
+    )
+    lit = dataclasses.replace(whole, grid=narrow, nodal=fields)
+    even = simulation(strand(grid), grid).input_port()
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        couple(lit, even, model=SAME)
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(lit, grid)
+    cropped, _ = regrid(lit, grid, crop_band=True)
+    report = couple(cropped, even, model=SAME).report
+    assert report.incident_energy < 0.9 * whole.energy()
+    assert report.launched_energy == pytest.approx(report.incident_energy, rel=1e-10)
 
 
 def envelope_item(report):

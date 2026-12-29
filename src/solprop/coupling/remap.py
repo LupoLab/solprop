@@ -13,7 +13,7 @@ lattice's span (beyond it the sum returns aliases), with the identical lattice i
 unchanged reference copied inside the target's band and zeroed outside it, as the sum
 leaves it. Light outside the target's band or window is removed only on request
 (``crop_band``, ``truncate``) and its share reported in a :class:`RegridReport`, as is
-light outside the plane's own band, where a spatial or Gram metric reads no energy; a
+light outside the plane's own band, where its medium or guide is not evaluated; a
 record with light at its edges is not extended without ``truncate``; nothing is
 renormalised. :data:`DEFAULT_TOLERANCE` is the share of a record's norm below which a
 band or window counts as unoccupied.
@@ -38,6 +38,7 @@ from solprop.coupling.plane import (
     PlaneReference,
     lattice_identity,
 )
+from solprop.coupling.port import evaluated_on_band
 from solprop.exceptions import CouplingError
 from solprop.grid import LineGrid, TimeGrid
 from solprop.spatial import SpatialFlux
@@ -83,9 +84,9 @@ class RegridReport(Displayed):
     window_loss : float
         Share of the record norm outside the target window after the shift.
     band_loss : float
-        Share of the record norm outside the target's active band or, unless the
-        plane's metric is the identity or unknown, outside its own. `energy_in` counts
-        none of the latter, which has no medium.
+        Share of the record norm outside the target's active band or, unless the plane
+        holds bare mode powers, outside its own. An admittance or Gram metric counts
+        none of the latter in `energy_in`.
     edge_share : float
         Share of the record norm inside the source's temporal collar.
     truncated : bool
@@ -279,7 +280,8 @@ def regrid(
         cut, with its share reported. Default False refuses both.
     crop_band : bool, optional
         Allow light outside the target's active band to be removed, and light outside
-        the plane's own, where its metric reads no energy, with their share reported.
+        the plane's own, where its medium or guide is not evaluated, with their share
+        reported. Bare mode powers need neither and are kept.
         Default False refuses both.
     tolerance : float, optional
         Share of the record norm below which a band or a window counts as
@@ -347,12 +349,10 @@ def regrid(
     # Parseval on the source lattice: sum_j |a_j|^2 dt = (dt/N) sum_k |q s|^2.
     record_norm = total_bins * source_grid.dt / source_grid.n_t
     in_target = _within_band(grid, source_grid.omega)
-    # Powers (the identity) need no medium, and an unknown metric reads no energy
-    # anywhere; the others are zero off the source's band, and miss light there.
     measured = (
-        np.ones(source_grid.n_omega, dtype=bool)
-        if plane.metric.kind in ("identity", "unknown")
-        else _within_band(source_grid, source_grid.omega)
+        _within_band(source_grid, source_grid.omega)
+        if evaluated_on_band(plane)
+        else np.ones(source_grid.n_omega, dtype=bool)
     )
     band_loss, off_target, unmeasured = (
         0.0 if total_bins == 0.0 else float(np.sum(per_bin[~kept]) / total_bins)
@@ -362,7 +362,7 @@ def regrid(
         if off_target <= tolerance:
             msg = (
                 f"{unmeasured:.3e} of the record lies outside the plane's own active "
-                "band, where its metric is not evaluated and its energy reads zero: "
+                "band, where its medium or guide is not evaluated: "
                 "build the plane on a grid whose band holds that light, or remove it "
                 "with crop_band=True"
             )
@@ -428,6 +428,8 @@ def regrid(
         plane.certificate,
         nodal,
         plane.provenance.then(history),
+        # Tabulated per bin, and right wherever the plane holds light.
+        plane.profiles if same else None,
     )
     energy_in = None if plane.metric.kind == "unknown" else plane.energy()
     energy_out = None if moved.metric.kind == "unknown" else moved.energy()

@@ -22,6 +22,7 @@ from solprop.coupling import (
     ScalarModeBasis,
     basis_identity,
     couple,
+    regrid,
 )
 from solprop.exceptions import CouplingError
 from solprop.fourier import spectrum_to_internal, spectrum_to_optics
@@ -165,8 +166,18 @@ def test_couple_refuses_light_off_the_plane_s_own_band():
     port = port_of(wide, metric=metric)
     with pytest.raises(CouplingError, match="its own grid's active band"):
         same_basis(lit, port)
+    # The message's way out.
+    cropped, _ = regrid(lit, wide, crop_band=True)
+    assert np.array_equal(
+        same_basis(cropped, port).samples, np.where(band, lit.samples, 0.0)
+    )
     kept = dataclasses.replace(lit, samples=np.where(band, plane.samples, 0.0))
     assert np.array_equal(same_basis(kept, port).samples, kept.samples)
+    # Bare mode powers need no guide: they are measured alike in every bin.
+    bare = dataclasses.replace(lit, metric=PlaneMetric("identity"))
+    assert bare.energy() == pytest.approx(plane.energy(), rel=1e-12)
+    launch = same_basis(bare, port_of(wide))
+    assert np.array_equal(launch.samples, bare.samples)
 
 
 def test_admittance_metrics_must_be_the_same_medium():

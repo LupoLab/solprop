@@ -30,6 +30,7 @@ from solprop.coupling import (
     CouplingModel,
     FieldPlane,
     PlaneGeometry,
+    PlaneMetric,
     PlaneReference,
     couple,
     regrid,
@@ -910,6 +911,31 @@ def test_a_plane_of_a_narrower_band_launches_as_one_on_the_run_s_grid(top):
         _fresh(CrystalLaunch.plane(other))
     with pytest.raises(CouplingError, match=r"entrance=Face\(plane\.medium"):
         couple(other, port, model="crystal")
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["metric", "unknown"])
+def test_the_way_out_of_light_off_a_plane_s_own_band(known):
+    grid = _narrow(1.5e-6)
+    lost = GRID.active_mask & ~grid.active_mask
+    samples = np.where(GRID.active_mask, _plane().samples, 0.0)
+    samples[0, 0, np.flatnonzero(lost)[-1]] = np.max(np.abs(samples))
+    plane = dataclasses.replace(_plane(grid), samples=samples)
+    if not known:
+        # The face is judged by the plane's medium, not by its metric.
+        metric = PlaneMetric("unknown", reason="a test")
+        plane = dataclasses.replace(plane, metric=metric)
+    with pytest.raises(TranslationError, match=r"regrid\(plane, grid, crop_band=True"):
+        _fresh(CrystalLaunch.plane(plane))
+    cropped, report = regrid(plane, GRID, crop_band=True)
+    assert report.band_loss > 0.0
+    whole = dataclasses.replace(_plane(), samples=np.where(lost, 0.0, samples))
+    expected = _state(_fresh(CrystalLaunch.plane(whole)))
+    np.testing.assert_allclose(
+        _state(_fresh(CrystalLaunch.plane(cropped))),
+        expected,
+        rtol=0.0,
+        atol=SAME * np.max(np.abs(expected)),
+    )
 
 
 def test_couple_names_the_moved_grid_of_an_envelope_run():

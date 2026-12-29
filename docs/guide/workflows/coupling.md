@@ -180,8 +180,9 @@ What cannot be represented is refused, and what is removed is reported. Light ou
 the target's active band is removed only with `crop_band=True`, light outside its time
 window only with `truncate=True`, each with its share in the
 {py:class}`~solprop.coupling.remap.RegridReport`. Light outside the band of the plane's own
-grid, where a spatial plane has no medium and its energy reads zero, is treated as light
-outside the target's: `crop_band=True` removes and counts it, and `couple` refuses it. A record whose edges carry light, or whose
+grid, where its medium or guide is not evaluated, is treated as light outside the target's:
+`crop_band=True` removes and counts it, and `couple` refuses it. Only a modal plane of bare
+mode powers, without profiles or nodal fields, keeps it. A record whose edges carry light, or whose
 exterior is unknown, is not extended into a larger window unless `truncate=True`
 declares it zero outside. Nothing is ever renormalised: a conversion does not recover
 clipped, aliased or absorbed light. `delay=` and `phase=` change the reference: a later
