@@ -455,7 +455,17 @@ class FreeSpace:
         place, radius = _landing(state, samples, self.distance)
         at = "on the axis"
         remedy = "Widen the output grid until it holds the light"
-        reach = engineering(float(np.max(node_positions(output)[0])), "m", 3)
+        if isinstance(output, RadialGrid):
+            reach = engineering(output.outer_radius, "m", 3)
+        else:
+            # To the window's edge, half a cell beyond the last node, as the share is.
+            sides = (output.x, output.y)[: 1 if isinstance(output, LineGrid) else 2]
+            reach = " in x and ".join(
+                engineering(side.size * float(side[1] - side[0]) / 2, "m", 3)
+                for side in sides
+            )
+            if len(sides) == 2:
+                reach += " in y"
         if not isinstance(space, RadialGrid):
             axes = ("x",) if isinstance(space, LineGrid) else ("x", "y")
             at = "at " + " and ".join(
@@ -463,11 +473,6 @@ class FreeSpace:
                 for axis, value in zip(axes, place, strict=False)
             )
             remedy += ", or turn the beam onto it with the tilt of an Alignment"
-            if len(axes) == 2:
-                reach_y = engineering(
-                    float(np.max(np.abs(node_positions(output)[1]))), "m", 3
-                )
-                reach = f"{reach} in x and {reach_y} in y"
         msg = (
             f"{element}: {share:.3g} of the energy that arrives falls outside the "
             f"output plane and is counted as removed. The light is centred {at} with "

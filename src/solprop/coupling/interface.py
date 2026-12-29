@@ -53,6 +53,7 @@ from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.spatial import SpatialFlux
 
 __all__ = [
+    "EVANESCENT_REMEDY",
     "InterfaceCrossing",
     "InterfaceModel",
     "cross_interface",
@@ -63,6 +64,15 @@ __all__ = [
 
 type InterfaceModel = Literal["normal", "fresnel", "reflectionless"]
 """An interface's model: the normal-incidence coefficient, Fresnel's, or equal flux."""
+
+EVANESCENT_REMEDY = (
+    "FreeSpace(0.0, first, band_limit=1.57) (with edge_tolerance=1.0 if it refuses "
+    "light in the window's outer band: a gap of no length moves none there)"
+)
+"""How a message says to remove light that is evanescent in the first medium.
+
+What the cut leaves can ring into the window's outer band, or fill it as before.
+"""
 
 _EPS = float(np.finfo(float).eps)
 _TILE_SAMPLES = 2**13
@@ -560,7 +570,7 @@ def _refuse_evanescent(share: float, tolerance: float) -> None:
         f"the plane puts {share:.3e} of its reference measure into waves that are "
         "evanescent in the interface's first medium. They could tunnel into a denser "
         "second medium, which the oblique models do not describe: remove them first, "
-        "FreeSpace(0.0, first, band_limit=1.57), or widen the beam"
+        f"{EVANESCENT_REMEDY}, or widen the beam"
     )
     raise CouplingError(msg)
 

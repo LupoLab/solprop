@@ -247,7 +247,7 @@ def test_the_default_warns_where_s_and_p_cancel(grid: EnvelopeGrid):
     assert report.diagnostics["oblique_departure"] > 0.01
 
 
-STEEP = re.compile(r"^PlanarInterface: .* gives out (\(1 \+ )?([\d.e+-]+|inf)\)? times")
+STEEP = re.compile(r"^PlanarInterface: .* gives out (\(1 \+ )?([\d.e+-]+)\)? times")
 
 
 def _gain(caught: pytest.ExceptionInfo[CouplingError]) -> float:
@@ -358,6 +358,27 @@ def test_a_gain_with_some_evanescent_light_names_both_remedies(grid: EnvelopeGri
     _closed(PlanarInterface(VACUUM, GLASS, "fresnel").apply(cleared).report)
 
 
+def test_a_warning_with_some_evanescent_light_names_both_remedies(grid: EnvelopeGrid):
+    # p light at 64 degrees loses more than the weak evanescent wave is given.
+    space = _tilted(1.2, 8, 32)
+    interface = PlanarInterface(VACUUM, GLASS)
+    state = _waves(grid, space, {6: (1.0, 0.0), 8: (0.0, 1e-2)})
+    with pytest.warns(ObliqueInterfaceWarning) as caught:
+        interface.apply(state)
+    message = str(caught[0].message)
+    assert 'Use model="fresnel"' in message
+    assert "Both oblique models refuse light that is evanescent" in message
+    with pytest.raises(CouplingError, match="evanescent"):
+        PlanarInterface(VACUUM, GLASS, "fresnel").apply(state)
+    gap = FreeSpace(0.0, VACUUM, band_limit=1.57, edge_tolerance=1.0)
+    cleared = gap.apply(state).state
+    _closed(PlanarInterface(VACUUM, GLASS, "fresnel").apply(cleared).report)
+    # Without such light there is nothing to remove, and nothing is said of it.
+    with pytest.warns(ObliqueInterfaceWarning) as caught:
+        interface.apply(_waves(grid, space, {6: (1.0,)}))
+    assert "evanescent" not in str(caught[0].message)
+
+
 def test_a_radial_plane_keeps_the_normal_model_and_names_the_grid(
     grid: EnvelopeGrid,
 ):
@@ -416,8 +437,10 @@ def test_light_that_could_tunnel_is_refused(grid: EnvelopeGrid, centre: int, mod
     lit = _waves(grid, space, {0: (1.0,), 5: (1e-4,)})
     with pytest.raises(CouplingError, match="tunnel") as caught:
         interface.apply(lit)
-    # The remedy it names, on plane waves that fill the window.
-    assert "band_limit=1.57" in str(caught.value)
+    # The remedy it names. Plane waves fill the window, which it says how to admit.
+    assert "band_limit=1.57) (with edge_tolerance=1.0 if" in str(caught.value)
+    with pytest.raises(CouplingError, match="edge_tolerance"):
+        FreeSpace(0.0, VACUUM, band_limit=1.57).apply(lit)
     cleared = FreeSpace(0.0, VACUUM, band_limit=1.57, edge_tolerance=1.0).apply(lit)
     assert interface.apply(cleared.state).report.energy_out > 0
     # Rounding of a transform is admitted, removed and counted.
@@ -622,7 +645,8 @@ def test_evanescent_light_that_gains_energy_names_its_removal(
     # The oblique models would refuse the plane, so neither names one.
     assert "model=" not in message and "of the incident energy" not in message
     # The remedy leaves the light along the axis, for which the default is exact. One
-    # plane wave fills the window, as a beam would not.
+    # plane wave fills the window, as a beam would not, and the message says what then.
+    assert "with edge_tolerance=1.0 if it refuses" in message
     gap = FreeSpace(0.0, VACUUM, band_limit=1.57, edge_tolerance=1.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -642,7 +666,9 @@ def test_evanescent_light_alone_is_refused_by_the_default(
     state = _waves(grid, space, {column: (1.0,)})
     with pytest.raises(CouplingError, match="evanescent") as caught:
         interface.apply(state)
-    assert _gain(caught) == math.inf  # none came in
+    message = str(caught.value)
+    assert "gives out energy where none came in: light" in message
+    assert "inf" not in message
     # No model fits, so the message does not name one.
     assert "model=" not in str(caught.value) and "FreeGrid" not in str(caught.value)
     # The remedy it names: no light is left, and nothing is said.

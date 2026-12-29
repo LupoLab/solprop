@@ -1014,7 +1014,8 @@ The remedy is `model="fresnel"`, or `"reflectionless"` for a coated surface. A r
 neither, so build the plane on a `FreeGrid` for them. The default gives energy to light that is
 evanescent in the first medium too, and where most of the estimate comes from such light, the
 warning or the refusal says so and names how to remove it:
-`FreeSpace(0.0, first, band_limit=1.57)`.
+`FreeSpace(0.0, first, band_limit=1.57)`. If that gap refuses light in the window's outer
+band, give it `edge_tolerance=1.0`: a gap of no length moves no light there.
 
 The two oblique models need a Cartesian or line plane: a radial one cannot hold the
 difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
@@ -1134,6 +1135,10 @@ for:
 | {py:class}`~solprop.exceptions.OutputSpacingWarning` | An angular `output=` grid is too coarse for the angle of more than $10^{-4}$ of the light, the `output_folded_share`. The field at its nodes is right, but it is read at another angle there and by every later element. A Fresnel output reports the share and does not warn, since a coarse, distant screen is ordinary use: read its profile, and don't carry the field on from it. | Use an output at least as fine as the spacing in the message. |
 | {py:class}`~solprop.exceptions.OutputWindowWarning` | More than 1 % of the energy that arrives falls outside a Fresnel `output=` grid, the `output_missed_share`. The field on the grid is right, and the rest is counted as `removed`. A screen smaller than the beam on purpose warns too. | Widen the output until it holds the light, whose centre and rms radius the message gives, or turn the beam onto it with the tilt of an `Alignment`. |
 | {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. Or a soft slit is too narrow or too sharp for the grid, and passes more than 5 % more or less light than its profile. | Use a finer grid, a width of a whole number of spacings, or a soft edge about one spacing wide on a slit of at least two. |
+
+A screen that is smaller than the beam on purpose needs no warning each time: filter it with
+`warnings.filterwarnings("ignore", category=OutputWindowWarning)`, the class from
+`solprop.exceptions`; the report still has the `output_missed_share`.
 
 A beam at 0.05 rad over 0.1 m, with each remedy:
 

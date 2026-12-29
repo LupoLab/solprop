@@ -71,6 +71,7 @@ from solprop.coupling._measure import (
 from solprop.coupling.flux import equal_flux_frame, polarised_weights
 from solprop.coupling.free_space import FreeSpace
 from solprop.coupling.interface import (
+    EVANESCENT_REMEDY,
     InterfaceModel,
     cross_interface,
     interface_index,
@@ -1812,37 +1813,39 @@ def _judge_oblique(
     - ``departure``, ``evanescent``: the results of :func:`.interface.normal_departure`,
       the first above the level of the warning.
     """
-    clear = "FreeSpace(0.0, first, band_limit=1.57)"
-    radial = "a radial plane cannot hold the difference between s and p"
+    # Less than this the oblique models admit, or name the same remedy themselves.
+    also = (
+        ". Both oblique models refuse light that is evanescent in the first medium: "
+        f"remove that first, {EVANESCENT_REMEDY}"
+        if evanescent > 1e-12
+        else ""
+    )
+    if isinstance(space, RadialGrid):
+        also = (
+            ", with the plane built on a Cartesian grid (FreeGrid): a radial plane "
+            f"cannot hold the difference between s and p{also}"
+        )
     tunnels = (
         "light that is evanescent in the first medium carries no energy there, yet the "
         "normal-incidence coefficient gives it some in the second, and that is most of "
         "the error estimated here. No model here describes light that tunnels: remove "
-        f"it first, {clear}, or widen the beam"
+        f"it first, {EVANESCENT_REMEDY}, or widen the beam"
     )
     if report.energy_out > report.energy_in:
         given = report.energy_in
-        ratio = report.energy_out / given if given > 0 else math.inf
-        stated = f"{ratio:.4g}" if ratio > 1.001 else f"(1 + {ratio - 1:.2g})"
-        msg = (
-            "PlanarInterface: the normal-incidence coefficient gives out "
-            f"{stated} times the energy that came in: "
-        )
+        stated = "energy where none came in"
+        if given > 0:
+            ratio = report.energy_out / given
+            stated = f"{ratio:.4g}" if ratio > 1.001 else f"(1 + {ratio - 1:.2g})"
+            stated += " times the energy that came in"
+        msg = f"PlanarInterface: the normal-incidence coefficient gives out {stated}: "
         if evanescent > 0.5:
             raise CouplingError(msg + tunnels)
         msg += (
             'the light is too steep for it. Use model="fresnel", which gives each wave '
             'its own coefficient, or model="reflectionless" for a surface with an '
-            "antireflection coating"
+            f"antireflection coating{also}"
         )
-        if isinstance(space, RadialGrid):
-            msg += f", with the plane built on a Cartesian grid (FreeGrid): {radial}"
-        # Less than this the oblique models admit, or name the same remedy themselves.
-        if evanescent > 1e-12:
-            msg += (
-                ". Both refuse light that is evanescent in the first medium: remove "
-                f"that first, {clear}"
-            )
         raise CouplingError(msg)
     if evanescent > 0.5:
         msg = f"PlanarInterface: {tunnels}"
@@ -1851,10 +1854,8 @@ def _judge_oblique(
             "PlanarInterface: the error of the normal-incidence coefficient is "
             f"estimated at {departure:.3g} of the incident energy, added up over the s "
             "and p parts of every plane wave: the light is too steep for it. Use "
-            'model="fresnel", which gives each wave its own coefficient'
+            f'model="fresnel", which gives each wave its own coefficient{also}'
         )
-        if isinstance(space, RadialGrid):
-            msg += f", with the plane built on a Cartesian grid (FreeGrid): {radial}"
     warnings.warn(ObliqueInterfaceWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 
 

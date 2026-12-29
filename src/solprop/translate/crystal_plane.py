@@ -368,7 +368,8 @@ def realise_plane(
             "%.3e of the energy of a field plane is launched outside the product box, "
             "at angles so steep that the light it generates can fold back onto the "
             "grid. If the plane is the exit of a crystal run on the same grid, nothing "
-            "needs doing: that run held this light too. Optics that steepen the beam "
+            "needs doing, since that run held this light too: see its statistic "
+            "product_margin_share. Optics that steepen the beam "
             "(a lens, a telescope) can add more: then sample the transverse grid more "
             "finely, from the stage that made the plane on",
             outside_box,

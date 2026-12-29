@@ -1036,6 +1036,11 @@ def test_light_beyond_a_fresnel_output_is_removed_and_said_to_be(
     expected = radius / (2 if kind == "line" else math.sqrt(2))
     assert named is not None
     assert float(named[1]) * 1e-6 == pytest.approx(expected, rel=2e-3)
+    # The edge that the share counts to: the outermost node lies half a cell inside it.
+    reach = f"{1e6 * half:g} um"
+    if kind == "cartesian":
+        reach += f" in x and {1.5e6 * half:g} um in y"
+    assert f"the plane reaches {reach} from its centre" in message
     if kind != "radial":
         place = re.search(r"centred at x = (-?[\d.e-]+) ([a-z]*)m", message)
         assert place is not None
