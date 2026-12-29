@@ -1,0 +1,1 @@
+Added a worked example of the χ⁽²⁾ crystal route: the crossed-beam second-harmonic FROG trace of a chirped 800 nm pulse in thin BBO on a line grid, one run per delay from beams launched in air, compared with the ideal trace, with the crystal's bandwidth and the crossing angle's blur read on its marginals.
