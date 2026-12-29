@@ -378,6 +378,135 @@ def test_a_spatial_metric_follows_the_plane_to_its_new_lattice():
     assert unknown.metric.kind == "unknown"
 
 
+# --- One lattice, two bands -----------------------------------------------------------
+
+
+def _two_bands() -> tuple[FieldGrid, FieldGrid]:
+    """One lattice with a band from 0.4 um to twice 0.9 um, and to twice 1.6 um."""
+    narrow, wide = (field(4e-13, (450e-9, top)) for top in (0.9e-6, 1.6e-6))
+    assert np.array_equal(narrow.omega, wide.omega)
+    assert np.all(wide.active_mask[narrow.active_mask])
+    assert np.sum(wide.active_mask) > np.sum(narrow.active_mask)
+    return narrow, wide
+
+
+def _spatial(grid, lit=None):
+    """A radial beam in argon inside the narrow band, and light in the bin `lit`."""
+    narrow, _ = _two_bands()
+    beam = SpatialPulse(gaussian(energy=3e-9), 6e-5)
+    plane = FieldPlane.from_pulse(
+        beam,
+        grid,
+        PlaneGeometry(0.0),
+        space=RadialGrid(4e-4, 32),
+        medium=SpatialMedium("Ar", 1.0),
+    )
+    samples = np.where(narrow.active_mask, plane.samples, 0.0)
+    if lit is not None:
+        samples[0, 0, lit] = np.max(np.abs(samples))
+    return dataclasses.replace(plane, samples=samples)
+
+
+def _between() -> int:
+    """The bin next to the narrow band, which the wide one holds."""
+    narrow, wide = _two_bands()
+    return int(np.flatnonzero(wide.active_mask & ~narrow.active_mask)[-1])
+
+
+@pytest.mark.parametrize("method", ["auto", "direct"])
+@pytest.mark.parametrize("widen", [True, False], ids=["widened", "narrowed"])
+def test_a_spatial_metric_follows_the_plane_to_another_band(widen, method):
+    narrow, wide = _two_bands()
+    source, target = (narrow, wide) if widen else (wide, narrow)
+    plane = _spatial(source)
+    moved, report = regrid(plane, target, method=method)
+    assert report.band_loss == 0.0
+    # The same light in the same bins, to the rounding of two sums of 1e3 terms.
+    assert report.energy_out == pytest.approx(report.energy_in, rel=1e-11)
+    # The measure is that of a plane made there: the medium in every bin of the band.
+    made = _spatial(target).metric.admittance
+    assert moved.metric.admittance is not None and made is not None
+    assert np.array_equal(moved.metric.admittance, made)
+    assert moved.metric.flux is not None and moved.metric.flux.grid is target
+    unchanged, _ = regrid(plane, source, method=method)
+    assert unchanged.metric is plane.metric
+
+
+@pytest.mark.parametrize(
+    "target", [_two_bands()[1], field(8e-13, (450e-9, 1.6e-6))], ids=["same", "other"]
+)
+def test_light_off_the_plane_s_own_band_is_refused_or_counted(target):
+    narrow, _ = _two_bands()
+    lit = _between()
+    plane = _spatial(narrow, lit)
+    # The plane has no medium there, and does not see the light it holds.
+    assert plane.energy() == _spatial(narrow).energy()
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(plane, target)
+    moved, report = regrid(plane, target, crop_band=True)
+    clean, _ = regrid(_spatial(narrow), target)
+    # What stays is the plane without that light, to the sums' rounding.
+    assert_allclose(
+        moved.samples, clean.samples, rtol=0, atol=reference_budget(plane, target)
+    )
+    assert report.energy_out == pytest.approx(plane.energy(), rel=1e-10)
+    weights = plane.metric.weights
+    assert weights is not None
+    power = np.einsum("j,jpk->k", weights, np.abs(plane.samples) ** 2)
+    assert report.band_loss == pytest.approx(power[lit] / np.sum(power), rel=1e-12)
+
+
+def test_light_off_both_bands_is_counted_once():
+    narrow, wide = _two_bands()
+    lit = int(np.flatnonzero(~wide.active_mask)[1])
+    plane = _spatial(narrow, lit)
+    with pytest.raises(CouplingError, match="the target's active band"):
+        regrid(plane, wide)
+    _, report = regrid(plane, wide, crop_band=True)
+    assert 0.0 < report.band_loss < 1.0
+
+
+def test_a_measure_without_a_medium_is_kept_on_its_own_lattice():
+    narrow, wide = _two_bands()
+    plane = _spatial(narrow)
+    metric = dataclasses.replace(plane.metric, flux=None)
+    moved, report = regrid(dataclasses.replace(plane, metric=metric), wide)
+    # It is right where the plane holds light, and says nothing beyond.
+    assert moved.metric is metric
+    assert report.energy_out == pytest.approx(report.energy_in, rel=1e-13)
+    lit = dataclasses.replace(_spatial(narrow, _between()), metric=metric)
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(lit, wide)
+
+
+def test_a_guide_s_gram_measures_no_light_off_its_own_band():
+    narrow, wide = _two_bands()
+    plane = plane_of(gaussian(), narrow)
+    samples = np.where(narrow.active_mask, plane.samples, 0.0)
+    samples[0, 0, _between()] = np.max(np.abs(samples))
+    gram = np.where(narrow.active_mask, 1.0 + 0j, 0.0)[None, None, :]
+    dense = dataclasses.replace(
+        plane, samples=samples, metric=PlaneMetric("dense", matrix=gram)
+    )
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(dense, wide)
+
+
+@pytest.mark.parametrize("kind", ["identity", "unknown"])
+def test_a_metric_of_no_band_carries_all_the_light(kind):
+    # Powers need no medium, and an unknown measure reads none of the light as zero.
+    narrow, wide = _two_bands()
+    plane = plane_of(gaussian(), narrow)
+    samples = np.where(narrow.active_mask, plane.samples, 0.0)
+    samples[0, 0, _between()] = np.max(np.abs(samples))
+    metric = PlaneMetric(kind, reason="a test" if kind == "unknown" else "")
+    plane = dataclasses.replace(plane, samples=samples, metric=metric)
+    moved, report = regrid(plane, wide)
+    assert np.array_equal(moved.samples, samples)
+    assert moved.metric is metric and report.band_loss == 0.0
+    assert report.energy_in == report.energy_out
+
+
 def test_a_zero_plane_moves_to_zero_with_nothing_lost():
     source = envelope()
     basis = PlaneBasis("modal", basis_identity("modal", {"modes": ["test"]}))

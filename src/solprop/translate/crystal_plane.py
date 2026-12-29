@@ -141,8 +141,8 @@ def refuse_planes(
     ------
     TranslationError
         If the run is a plane wave; if a plane's time samples or transverse grid are
-        not the run's; or if it holds light outside the run's active band, where no
-        medium is evaluated and the light has no flux to report.
+        not the run's; or if it holds light outside the active band of the run or of
+        its own grid, where no medium is evaluated and the light has no flux to report.
 
     Examples
     --------

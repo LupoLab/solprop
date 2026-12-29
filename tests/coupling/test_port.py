@@ -146,6 +146,29 @@ def test_same_basis_refuses_light_the_receiving_band_would_remove():
         same_basis(plane, port_of(narrow))
 
 
+def test_couple_refuses_light_off_the_plane_s_own_band():
+    # The Gram is zero where the plane's grid evaluates no guide: light there has no
+    # energy, and the receiving band would hold it.
+    wide = grid_of(limits=(500e-9, 1.6e-6))
+    narrow = dataclasses.replace(
+        wide, omega_collar=grid_of(limits=(780e-9, 820e-9)).omega_collar
+    )
+    band = narrow.active_mask
+    metric = PlaneMetric("dense", matrix=np.where(band, 1.0 + 0j, 0.0)[None, None])
+    plane = plane_of(wide)
+    lit = dataclasses.replace(
+        plane,
+        grid=narrow,
+        metric=metric,
+        samples=np.where(wide.active_mask, plane.samples, 0.0),
+    )
+    port = port_of(wide, metric=metric)
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        same_basis(lit, port)
+    kept = dataclasses.replace(lit, samples=np.where(band, plane.samples, 0.0))
+    assert np.array_equal(same_basis(kept, port).samples, kept.samples)
+
+
 def test_admittance_metrics_must_be_the_same_medium():
     grid = grid_of()
     gas = np.full((2, grid.n_omega), 1.0003 + 0j)
