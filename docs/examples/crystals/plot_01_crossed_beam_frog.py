@@ -624,8 +624,8 @@ print(f"{elapsed:.0f} s for both scans; backend {backend}")
 # %%
 # Related reading
 # ---------------
-# :doc:`/guide/free-space/crystals` explains launching from outside, the exit face and
-# the thresholds, none of which has a default; :doc:`/guide/workflows/coupling` the slit
-# and the gaps. The :doc:`noncollinear amplifier
-# </auto_examples/crystals/plot_00_noncollinear_opa>` crosses two beams of different
-# colours.
+# :doc:`/guide/free-space/faces-and-plates` explains launching from outside and the exit
+# face; :doc:`/guide/free-space/crystals` the thresholds, none of which has a default;
+# :doc:`/guide/workflows/coupling` the slit and the gaps. The
+# :doc:`noncollinear amplifier </auto_examples/crystals/plot_00_noncollinear_opa>`
+# crosses two beams of different colours.
