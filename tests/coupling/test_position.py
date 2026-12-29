@@ -12,10 +12,12 @@ import pytest
 from solprop import _process
 from solprop.constants import C
 from solprop.coupling.position import (
+    WRAPPED_SHARE,
     centroid,
     crossing_shares,
     edge_nodes,
     flux_content,
+    judge_crossing,
     rms_widths,
     translation_factor,
 )
@@ -397,3 +399,44 @@ def test_the_rms_widths_are_the_moments_about_a_point(space: FreeGrid):
     # Rounding of sums of some hundred positive terms.
     assert rms_widths(content, space, about) == pytest.approx(expected, rel=1e-13)
     assert rms_widths(np.zeros(space.n_columns), space, about) == (0.0, 0.0)
+
+
+LEVEL = 1e-3
+BELOW, ABOVE = np.nextafter(LEVEL, 0.0), np.nextafter(LEVEL, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("shares", "admitted", "allowed"),
+    [
+        ((0.0, 0.0, 0.0), True, LEVEL),
+        # Beyond the inner window, with nothing there before.
+        ((BELOW, 0.0, 0.0), True, LEVEL),
+        ((LEVEL, 0.0, 0.0), True, LEVEL),
+        ((ABOVE, 0.0, 0.0), False, LEVEL),
+        # More than the level lay there before: that much may lie there after.
+        ((0.2, np.nextafter(0.2, 1.0), 0.0), True, np.nextafter(0.2, 1.0)),
+        ((0.2, 0.2, 0.0), True, 0.2),
+        ((np.nextafter(0.2, 1.0), 0.2, 0.0), False, 0.2),
+        # Past the edge, where what lay beyond the inner window before is no excuse.
+        ((0.0, 0.0, BELOW), True, LEVEL),
+        ((0.0, 0.0, LEVEL), True, LEVEL),
+        ((0.0, 0.0, ABOVE), False, LEVEL),
+        ((0.2, 0.2, ABOVE), False, 0.2),
+        # Not a number is not admitted, and before the move it allows nothing more.
+        ((LEVEL, math.nan, 0.0), True, LEVEL),
+        ((math.nan, 0.0, 0.0), False, LEVEL),
+        ((math.nan, 0.2, 0.0), False, 0.2),
+        ((0.0, 0.0, math.nan), False, LEVEL),
+        ((ABOVE, math.nan, 0.0), False, LEVEL),
+        ((math.nan, math.nan, math.nan), False, LEVEL),
+    ],
+)
+def test_a_crossing_is_judged_by_both_rules(shares, admitted, allowed):
+    assert judge_crossing(shares, LEVEL) == (admitted, allowed)
+
+
+def test_a_crossing_is_judged_at_the_shared_level_by_default():
+    above = np.nextafter(WRAPPED_SHARE, 1.0)
+    assert judge_crossing((WRAPPED_SHARE, 0.0, WRAPPED_SHARE)) == (True, WRAPPED_SHARE)
+    assert judge_crossing((above, 0.0, 0.0)) == (False, WRAPPED_SHARE)
+    assert judge_crossing((0.0, 0.0, above)) == (False, WRAPPED_SHARE)

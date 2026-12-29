@@ -44,6 +44,10 @@ from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling.flux import CUTOFF_COSINE
 from solprop.crystal.face import (
+    GRAZING_COSINE,
+    LARGEST_GRAZING,
+    LARGEST_LOSS,
+    LIT_BIN,
     Face,
     FaceMaps,
     branch_vectors,
@@ -57,7 +61,6 @@ from solprop.spatial import SpatialMedium
 from solprop.translate.crystal import TILE_SAMPLES, BranchTables, crystal_columns
 
 __all__ = [
-    "LIT_BIN",
     "ExitFluxes",
     "active_bins",
     "apply_exit",
@@ -73,20 +76,8 @@ __all__ = [
     "transverse_to_sp",
 ]
 
-_LARGEST_LOSS = 1e-4
-"""The largest loss of a face's outside medium, averaged over the light (SEP 62 4.4)."""
-
-LIT_BIN = 1e-6
-"""The share of the strongest bin above which a bin counts as holding light."""
-
 _LARGEST_UNMAPPED = 1e-12
 """The largest share of a state's energy off the crystal's mask, where no map exists."""
-
-_GRAZING_COSINE = 0.1
-"""The cosine of the outside angle below which light counts as grazing (SEP 62 4.3)."""
-
-_LARGEST_GRAZING = 1e-4
-"""The largest share of grazing light a reflectionless exit admits (SEP 62 4.3)."""
 
 
 def active_bins(grid: TimeGrid) -> Int[np.ndarray, " n_active"]:
@@ -372,7 +363,7 @@ def refuse_absorption(
     loss = np.abs(np.imag(index)) / np.real(index)
     shares = loss * oblique / energy
     average = float(np.sum(shares))
-    if average <= _LARGEST_LOSS:
+    if average <= LARGEST_LOSS:
         return
     worst = int(np.argmax(shares))
     crossing, light = {
@@ -382,7 +373,7 @@ def refuse_absorption(
     msg = (
         f"the medium outside the {face} face absorbs the light {crossing} through it: "
         f"|Im n| / (Re n cos^2(theta)), averaged over the energy {light}, is "
-        f"{average:.3e}, above {_LARGEST_LOSS:g}, most of it from the "
+        f"{average:.3e}, above {LARGEST_LOSS:g}, most of it from the "
         f"light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, where |Im n| / Re n "
         f"is {loss[worst]:.3e}. Keep the light clear of that wavelength, or state a "
         "medium with a real index if its absorption is to be neglected"
@@ -898,18 +889,18 @@ def _grazing_energy(
     size = np.hypot(*crystal_columns(space))
 
     def steep(tile: slice) -> Bool[np.ndarray, "n_tile n_omega"]:
-        return _squared_cosine(index, grid, size[tile]) < _GRAZING_COSINE**2
+        return _squared_cosine(index, grid, size[tile]) < GRAZING_COSINE**2
 
     return float(np.sum(_weighted_energy(amplitudes, grid, space, steep)))
 
 
 def _refuse_grazing(face: Face, share: float) -> None:
     """Refuse a reflectionless exit whose light leaves too close to grazing."""
-    if face.model == "reflectionless" and share > _LARGEST_GRAZING:
+    if face.model == "reflectionless" and share > LARGEST_GRAZING:
         msg = (
             f"a reflectionless exit would transmit {share:.3e} of the light that "
-            f"leaves within 5.7 degrees of grazing (cos(theta) < {_GRAZING_COSINE:g} "
-            f"outside), above {_LARGEST_GRAZING:g}: a real face reflects most of that "
+            f"leaves within 5.7 degrees of grazing (cos(theta) < {GRAZING_COSINE:g} "
+            f"outside), above {LARGEST_GRAZING:g}: a real face reflects most of that "
             'light, and this model none of it. Use the model "fresnel", which '
             "reflects it"
         )

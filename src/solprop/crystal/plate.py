@@ -57,12 +57,13 @@ from jaxtyping import Bool, Complex, Float, Int
 from solprop._validation import choice, positive
 from solprop.constants import EPS0, C
 from solprop.crystal.branches import (
-    _REAL_ROOT_TOLERANCE,
     BRANCH_EVANESCENT,
+    REAL_ROOT_TOLERANCE,
     berreman_matrices,
     masked_branches,
 )
 from solprop.crystal.face import (
+    FaceMaps,
     FaceModel,
     branch_vectors,
     face_maps,
@@ -114,10 +115,36 @@ bend apart: by twice the cone's angle at a conical point, 0.1 for indices 1.5, 1
 """
 
 _DEEPEST: Final = 300.0
-"""Largest exponent of a wave's decay: ``exp(-300)`` squared is no underflow."""
+"""Exponent of a wave's decay above which the plate is opaque and passes zero.
+
+``exp(-300)`` squared is no underflow, so what entered can still be read below it.
+"""
 
 _LEAST_SHARE: Final = 0.9
 """The least share of light polarised along x or y that names the mode carrying it."""
+
+
+def _through(
+    maps: FaceMaps, phase: Float[np.ndarray, "n 2"], depth: Float[np.ndarray, "n 2"]
+) -> tuple[
+    Float[np.ndarray, "n 2"],
+    Float[np.ndarray, "n 2"],
+    Complex[np.ndarray, "n 2 2"],
+]:
+    """Return a plate's `attenuation`, `entered` and `middle` (:class:`PlateTransfer`).
+
+    - ``depth``: each mode's decay exponent; both modes' alike in what absorbs.
+    """
+    attenuation = np.exp(-np.minimum(depth, _DEEPEST))
+    carried = (attenuation * np.exp(1j * phase))[..., None] * maps.entrance
+    middle = maps.exit @ carried
+    # The two faces' amplitudes make one face's transmittance.
+    entered = np.abs(np.diagonal(middle, axis1=-2, axis2=-1)) / attenuation
+    opaque = depth > _DEEPEST
+    if np.any(opaque):
+        attenuation = np.where(opaque, 0.0, attenuation)
+        middle = np.where(np.all(opaque, axis=-1)[:, None, None], 0.0, middle)
+    return attenuation, entered, middle
 
 
 def tilt_rotation(axis: tuple[float, float], angle: float) -> Float[np.ndarray, "3 3"]:
@@ -193,8 +220,13 @@ class PlateTransfer:
         slow mode first.
     attenuation : numpy.ndarray
         ``exp(-Im(K_zj) d)``, the factor on each mode's field, shape (..., 2); 1 for a
-        crystal and where `live` is False. Never below ``exp(-300)``, so that `middle`
-        still holds the faces' part of a wave that the bulk takes whole.
+        crystal and where `live` is False. Exactly 0 below ``exp(-300)``, where `middle`
+        and `jones` are too: an opaque plate passes nothing.
+    entered : numpy.ndarray
+        The share of an (s, p) wave's flux that a face of an isotropic plate lets in,
+        shape (..., 2), which :meth:`absorbed` weighs the bulk's loss with; 0 where
+        `live` is False. For a crystal, whose modes are not s and p, only the size of
+        `middle`'s diagonal.
     forward : numpy.ndarray
         ``P``, beam-frame ``(E_x, E_y)`` to the plate's (s, p) field amplitudes, shape
         (..., 2, 2), real.
@@ -256,6 +288,7 @@ class PlateTransfer:
     jones: Complex[np.ndarray, "... 2 2"]
     phase: Float[np.ndarray, "... 2"]
     attenuation: Float[np.ndarray, "... 2"]
+    entered: Float[np.ndarray, "... 2"]
     forward: Float[np.ndarray, "... 2 2"]
     middle: Complex[np.ndarray, "... 2 2"]
     transverse: Float[np.ndarray, "... 2 2"]
@@ -273,9 +306,9 @@ class PlateTransfer:
     ) -> Float[np.ndarray, "..."]:
         """Return the flux that the plate's bulk takes of each wave.
 
-        An isotropic plate's two modes decay alike, so `middle` is diagonal in (s, p):
-        the decay times a face's transmittance, which the wave has met once before the
-        bulk. A crystal's decay is 1, and it takes nothing.
+        An isotropic plate's two modes decay alike and its faces do not mix (s, p):
+        what a face lets in, `entered`, loses the decay squared. A crystal's decay is 1,
+        and it takes nothing.
 
         Parameters
         ----------
@@ -287,9 +320,8 @@ class PlateTransfer:
         numpy.ndarray
             The flux taken, in the units of ``abs(incident)**2``, shape (...).
         """
-        decay = self.attenuation
-        entered = np.abs(np.diagonal(self.middle, axis1=-2, axis2=-1)) / decay
-        return np.sum((1.0 - decay**2) * entered * np.abs(incident) ** 2, axis=-1)
+        taken = (1.0 - self.attenuation**2) * self.entered
+        return np.sum(taken * np.abs(incident) ** 2, axis=-1)
 
 
 @dataclass(frozen=True, eq=False)
@@ -742,9 +774,7 @@ class PlateSolver:
             maps = face_maps(outside, inside.vectors, live, "fresnel")
         roots = np.where(live[:, None], inside.roots, 0.0)
         phase = np.real(roots) * d
-        attenuation = np.exp(-np.minimum(np.imag(roots) * d, _DEEPEST))
-        carried = (attenuation * np.exp(1j * phase))[..., None] * maps.entrance
-        middle = maps.exit @ carried
+        attenuation, entered, middle = _through(maps, phase, np.imag(roots) * d)
 
         # P: beam (E_x, E_y) -> full E -> (s, p). The s and p vectors span the plane of
         # E, so P's inverse is the sum of the two, each times its amplitude.
@@ -779,6 +809,7 @@ class PlateSolver:
             jones=backward @ middle @ forward,
             phase=phase,
             attenuation=attenuation,
+            entered=entered,
             forward=forward,
             middle=middle,
             transverse=turn @ forward,
@@ -843,7 +874,7 @@ class PlateSolver:
                 eps[some], omega[some], q_x[some], q_y[some]
             )
             imaginary = np.abs(np.imag(np.linalg.eigvals(matrices)))
-            floor = _REAL_ROOT_TOLERANCE * omega[some, None] / C
+            floor = REAL_ROOT_TOLERANCE * omega[some, None] / C
             evanescent[some] = np.all(imaginary > floor, axis=-1)
         vectors = branch_vectors(electric, roots, omega, q_x, q_y)
         return _Inside(vectors, roots, admitted, evanescent, electric)

@@ -80,10 +80,10 @@ from solprop.translate.crystal_launch import (
     _energy_unit,  # pyright: ignore[reportPrivateUsage]
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
     _normal_wavenumber,  # pyright: ignore[reportPrivateUsage]
-    _removed_share,  # pyright: ignore[reportPrivateUsage]
     crystal_launch_state,
     launch_budget_refusal,
 )
+from solprop.translate.crystal_member import removed_share
 from solprop.translate.masks import build_masks
 
 LINE = LineGrid(300e-6, 64)
@@ -624,7 +624,7 @@ def test_removed_share_is_of_the_in_band_norm():
     field[:, 1, ~band] = 1e3
     keep = np.zeros((2, GRID.n_omega), bool)
     keep[0] = True
-    share = _removed_share(field, keep, band, GRID, np.array([1.0, 3.0]))
+    share = removed_share(field, keep, band, GRID, np.array([1.0, 3.0]))
     assert_within(share, 0.75, gamma(GRID.n_omega), what="share")
 
 
@@ -1835,6 +1835,6 @@ def test_removed_share_weighs_by_the_grid_kind(kind):
     keep = np.zeros((1, grid.n_omega), bool)
     keep[0, 1] = True
     band = np.ones(grid.n_omega, bool)
-    share = _removed_share(field, keep, band, grid, np.ones(1))
+    share = removed_share(field, keep, band, grid, np.ones(1))
     expected = 0.2 if kind == "field" else 0.5
     assert_within(share, expected, gamma(4), what=f"{kind} share")

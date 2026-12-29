@@ -668,7 +668,8 @@ def test_a_plate_that_lets_nothing_out_absorbs_it(face):
     # exp(-Im K_z d) would underflow to zero. The bulk takes what a face lets in, the
     # same share as in a thin plate, and the faces the rest.
     result = _one_ring(_glass(1.5 + 0.1j, 1e-2, face=face), 0.1)
-    assert np.max(np.abs(result.field)) < 1e-100
+    assert not np.any(result.field)
+    assert result.error == 0.0 and result.converged
     losses = result.losses
     assert losses.total == pytest.approx(1.0, abs=ROUNDING)
     thin = _one_ring(_glass(1.5 + 0.1j, 1e-4, face=face), 0.1).losses  # exp(-78)

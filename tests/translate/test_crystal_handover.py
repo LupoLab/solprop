@@ -793,6 +793,7 @@ def test_light_outside_the_box(share, warned, caplog):
     if warned:
         assert f"{share:.3e}" in caplog.text
         assert "exit of a crystal run on the same grid, nothing needs" in caplog.text
+        assert "too: see its statistic product_margin_share. Optics" in caplog.text
     # A beam from outside beside it is cut at the box, as it is without a plane.
     box = product_box(SPACE, CUT.product_margin)
     alone = _realise(beside, budget=0.1)

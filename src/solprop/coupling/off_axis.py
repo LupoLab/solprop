@@ -28,29 +28,28 @@ from jaxtyping import Complex, Float
 
 from solprop import fourier
 from solprop._validation import PACKAGE_FILES
+from solprop.coupling._measure import (
+    ReportExtras,
+    band_index,
+    close_report,
+    measure_energy,
+    node_content,
+    node_spacings,
+    plane_flux,
+    to_field,
+    translated,
+)
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
-    Element,
-    ElementReport,
-    ElementResult,
     Mirror,
-    SpatialState,
     ThinLens,
     TransmissionMask,
-    _Extras,
-    _flux,
-    _index,
-    _measure,
-    _node_content,
-    _report,
-    _spacings,
-    _to_field,
-    _translated,
 )
 from solprop.coupling.flux import polarised_weights
 from solprop.coupling.plane import FieldPlane
 from solprop.coupling.position import centroid, flux_content, rms_widths
+from solprop.coupling.state import Element, ElementReport, ElementResult, SpatialState
 from solprop.exceptions import CouplingError, OffAxisWarning
 from solprop.grid import FreeGrid, LineGrid, RadialGrid
 
@@ -71,7 +70,7 @@ def _window_centroid(state: SpatialState) -> tuple[float, float] | None:
 
     None for a plane that carries no energy. The plane is Cartesian or a line.
     """
-    space, grid, flux = state.space, state.grid, _flux(state)
+    space, grid, flux = state.space, state.grid, plane_flux(state)
     assert isinstance(space, FreeGrid)  # a radial beam has no centroid to read
     admittance = np.empty((space.n_columns, grid.n_omega), dtype=np.complex128)
     for columns in flux.chunks():
@@ -172,19 +171,19 @@ class Recentre:
                 raise CouplingError(msg)
         else:
             x, y = _window_centroid(state) or (0.0, 0.0)
-            spectrum, wrapped = _translated(state, (0.0 - x, 0.0 - y), "Recentre")
+            spectrum, wrapped = translated(state, (0.0 - x, 0.0 - y), "Recentre")
         moved = state.with_spectrum(spectrum, held=(0.0, 0.0))
         across = 0.0 if isinstance(space, LineGrid) else held[1]
         total = 0.0 - held[0] - x, 0.0 - across - y
-        floor = _PLACED * max(_spacings(space).values())
+        floor = _PLACED * max(node_spacings(space).values())
         shown = [one if abs(one) > floor else 0.0 for one in total]
         name = f"moved by ({shown[0]:.6g}, {shown[1]:.6g}) m" if any(shown) else "none"
-        flux = _flux(state)
-        report = _report(
+        flux = plane_flux(state)
+        report = close_report(
             f"Recentre({name})",
-            _measure(state, flux),
-            _measure(moved, flux),
-            extras=_Extras(
+            measure_energy(state, flux),
+            measure_energy(moved, flux),
+            extras=ReportExtras(
                 diagnostics={
                     "recentred_x": total[0],
                     "recentred_y": total[1],
@@ -231,9 +230,9 @@ def _locate(state: SpatialState) -> _Beam | None:
         return None
     space = state.space
     assert isinstance(space, FreeGrid)
-    index = np.real(_index(state.medium, state.grid))
-    samples = _to_field(space, state.spectrum)
-    content = _node_content(space, state.grid, index, samples)
+    index = np.real(band_index(state.medium, state.grid))
+    samples = to_field(space, state.spectrum)
+    content = node_content(space, state.grid, index, samples)
     held = state.held[0], 0.0 if isinstance(space, LineGrid) else state.held[1]
     return _Beam(np.add(at, held), np.array(rms_widths(content, space, at)))
 
@@ -272,7 +271,7 @@ def _plane_content(
     # The first column is the axial wave, whose admittance is the medium's index.
     index = np.real(admittance[0])
     spectrum = fourier.spectrum_to_internal(plane.samples, kind=plane.grid.kind)
-    return _node_content(space, plane.grid, index, _to_field(space, spectrum))
+    return node_content(space, plane.grid, index, to_field(space, spectrum))
 
 
 class OffAxisLedger:
@@ -402,7 +401,7 @@ class OffAxisLedger:
         elif isinstance(element, Alignment):
             self._deliberate = self._deliberate + element.displacement
         elif isinstance(element, Mirror):
-            image = element._image(self._frame)
+            image = element.image(self._frame)
             self._causes = [(name, image @ shift) for name, shift in self._causes]
             self._deliberate = image @ self._deliberate
             self._image = image @ self._image
@@ -509,7 +508,7 @@ def _name(element: ThinLens | Aperture | TransmissionMask) -> str:
     """Return the element's name as its report gives it."""
     if isinstance(element, TransmissionMask):
         return "TransmissionMask"
-    return element._label()
+    return element.label
 
 
 def _consequence(

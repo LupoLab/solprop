@@ -65,6 +65,10 @@ from solprop.exceptions import CrystalError
 from solprop.spatial import SpatialMedium
 
 __all__ = [
+    "GRAZING_COSINE",
+    "LARGEST_GRAZING",
+    "LARGEST_LOSS",
+    "LIT_BIN",
     "Face",
     "FaceMaps",
     "FaceModel",
@@ -81,6 +85,24 @@ type FaceModel = Literal["reflectionless", "fresnel"]
 """The model of a face: flux-preserving without reflection, or Fresnel's."""
 
 _MODELS: tuple[str, ...] = get_args(FaceModel.__value__)
+
+LARGEST_LOSS = 1e-4
+"""The largest loss of a medium beside a face or an interface, averaged over the light.
+
+SEP 62 section 4.4. A wave's is ``|Im n| / (Re n cos^2(theta))``.
+"""
+
+LIT_BIN = 1e-6
+"""The share of the strongest bin above which a bin counts as holding light."""
+
+GRAZING_COSINE = 0.1
+"""The cosine of the angle to the normal below which a wave grazes (SEP 62 4.3).
+
+There a reflectionless face passes light that a real one mostly reflects.
+"""
+
+LARGEST_GRAZING = 1e-4
+"""The largest share of grazing light the reflectionless model admits (SEP 62 4.3)."""
 
 
 @dataclass(frozen=True)

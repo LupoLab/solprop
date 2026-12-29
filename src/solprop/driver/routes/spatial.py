@@ -63,7 +63,7 @@ from solprop.translate.transverse import (
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
 
-__all__ = []
+__all__ = ["rechecked_design"]
 
 
 def _refuse_plane_wave(space: object, parameter: str) -> None:
@@ -194,7 +194,7 @@ def _rechecked(
     medium = simulation.medium
     assert isinstance(space, RadialGrid | FreeGrid | PlanarGrid)
     assert medium is not None
-    return _rechecked_design(
+    return rechecked_design(
         design,
         space,
         SpatialDispersion(medium, simulation.grid, Frame.comoving(simulation.grid)),
@@ -212,7 +212,7 @@ coarse Cartesian grid, and no collar's design turns on a hundredth of its band.
 """
 
 
-def _rechecked_design(
+def rechecked_design(
     design: SpatialAbsorberDesign,
     space: RadialGrid | FreeGrid | PlanarGrid,
     dispersion: SpatialDispersion,
@@ -223,14 +223,30 @@ def _rechecked_design(
 ) -> SpatialAbsorberDesign:
     """Return a run's design with what it says of its launch formed for a new one.
 
-    That is the shares in its notes and, with a collar, the check
-    (:func:`_rechecked`'s rule). The band is compared with the design's own, whatever
+    That is the shares in its notes and, with a collar, the check, unless the new launch
+    is a multiple of the old one. The band is compared with the design's own, whatever
     launches came between.
 
-    - ``launches``: the launch `design`'s notes and check belong to and the new one,
-      canonical layout.
-    - ``length``: the run's length, m.
-    - ``stacklevel``: the caller's frame, for the warning.
+    Parameters
+    ----------
+    design : solprop.spatial_absorber.SpatialAbsorberDesign
+        The run's design.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or solprop.modes.PlanarGrid
+        The run's transverse grid.
+    dispersion : SpatialDispersion
+        The run's dispersion, with its temporal grid.
+    launches : tuple of numpy.ndarray
+        The launch that the notes and the check of `design` belong to and the new one,
+        canonical layout.
+    length : float
+        The run's length, m.
+    stacklevel : int
+        The caller's frame, for the warning.
+
+    Returns
+    -------
+    solprop.spatial_absorber.SpatialAbsorberDesign
+        The design with its notes and check for the new launch.
     """
     old, new = (np.asarray(launch) for launch in launches)
     if design.has_collar and design.specification.band_source == "launch":

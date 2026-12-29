@@ -1050,6 +1050,25 @@ def test_real_silica_is_admitted_where_it_is_clear():
 
 
 @pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+@pytest.mark.parametrize("space", [LineGrid(10e-3, 64), RadialGrid(10e-3, 32)])
+def test_an_opaque_plate_passes_exactly_nothing(space, face):
+    # 1 m of the most absorbing glass that the faces admit: exp(-942) of the field.
+    plane = pulsed(space, waist=2e-3)
+    plate = dataclasses.replace(
+        PLATE, medium=glass(1.5 + 1.2e-4j), thickness=1.0, face=face
+    )
+    out, report = run(plane, plate)
+    assert not np.any(out.samples)
+    assert report.energy_out == 0.0
+    known = report.diagnostics
+    assert known["transmission_slow"] == known["transmission_fast"] == 0.0
+    # The bulk takes what the entrance lets in, (0.5 / 2.5)^2 = 0.04 less under Fresnel,
+    # to the second order in the beam's angles, 1e-4 rad.
+    entered = 1.0 if face == "reflectionless" else 0.96
+    assert known["absorbed"] == pytest.approx(entered * report.energy_in, rel=1e-8)
+
+
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
 @pytest.mark.parametrize("space", [FreeGrid(60e-6, 32, 60e-6, 32), LineGrid(60e-6, 64)])
 def test_the_ledger_closes_obliquely(space, face):
     plane = pulsed(space, waist=12e-6, jones=(1.0, 0.5j))

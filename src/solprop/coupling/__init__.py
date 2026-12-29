@@ -22,6 +22,9 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.state` and :mod:`~solprop.coupling.free_space`: the state that
+  an element acts on with the report it returns, and the element for a homogeneous gap;
+  :mod:`~solprop.coupling.elements` exports both beside the others.
 - :mod:`~solprop.coupling.interface`: the plane waves of a field at an interface between
   two isotropic media, for :class:`~solprop.coupling.elements.PlanarInterface`.
 - :mod:`~solprop.coupling.off_axis`: :class:`~solprop.coupling.off_axis.Recentre` puts a

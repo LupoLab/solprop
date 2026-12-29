@@ -42,7 +42,6 @@ from solprop._validation import PACKAGE_FILES
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import EPS0, C
 from solprop.coupling import _leaky
-from solprop.coupling.elements import _WRAPPED
 from solprop.coupling.envelopes import (
     CAPILLARY_ENVELOPE,
     STEP_INDEX_BEAM_ENVELOPE,
@@ -79,7 +78,12 @@ from solprop.coupling.port import (
     plane_grid_refusal,
     plane_medium_refusal,
 )
-from solprop.coupling.position import crossing_shares, translation_factor
+from solprop.coupling.position import (
+    WRAPPED_SHARE,
+    crossing_shares,
+    judge_crossing,
+    translation_factor,
+)
 from solprop.exceptions import CouplingError, OffAxisWarning
 from solprop.grid import FreeGrid, LineGrid, RadialGrid
 
@@ -634,15 +638,16 @@ def _on_port_axis(plane: FieldPlane) -> FieldPlane:
         )
         raise CouplingError(msg)
     content = _plane_content(plane, space, admittance)
-    beyond, before, past = crossing_shares(content[None], space, np.array([shift]))
-    allowed = max(_WRAPPED, before)
-    if not (beyond <= allowed and past <= _WRAPPED):
+    shares = crossing_shares(content[None], space, np.array([shift]))
+    admitted, allowed = judge_crossing(shares)
+    if not admitted:
+        beyond, _, past = shares
         msg = (
             f"{label}, moved into the plane's window to centre it on the port's axis, "
             f"carries {beyond:.3e} of the field into the window's outer band or beyond "
             f"(at most {allowed:.3g}) and {past:.3e} past its edge (at most "
-            f"{_WRAPPED:g}), where it would come back in at the other side. Widen the "
-            "window, or put the beam on the axis with Recentre() before the port"
+            f"{WRAPPED_SHARE:g}), where it would come back in at the other side. Widen "
+            "the window, or put the beam on the axis with Recentre() before the port"
         )
         raise CouplingError(msg)
     internal = fourier.spectrum_to_internal(plane.samples, kind=plane.grid.kind)

@@ -76,8 +76,8 @@ from solprop.crystal import (
 from solprop.crystal.face import Face
 from solprop.crystal.launch import CrystalLaunch, member_text
 from solprop.driver.crystal_record import (
-    _remember_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     crystal_record,
+    remember_crystal_record,
 )
 from solprop.driver.routes.crystal_cone import (
     ConeReport,
@@ -166,14 +166,15 @@ __all__ = [
     "cone_report",
     "coupling_record",
     "crystal_kind_name",
+    "crystal_medium_text",
     "crystal_report",
     "crystal_translation",
     "cutoff_fraction_for_angle",
     "describe",
+    "entrance_port",
     "from_crystal",
     "launch_identity",
     "launch_text",
-    "medium_text",
     "monitor_columns",
     "native_refusal",
     "orientation_text",
@@ -2702,7 +2703,7 @@ def crystal_translation(
         raise
     # The problem carries the tables, not the crystal its record states: remembered,
     # so that metadata_for without a record derives the one record() writes.
-    _remember_crystal_record(
+    remember_crystal_record(
         translation.problem,
         functools.partial(record, spec),
         functools.partial(coupling_record, spec),
@@ -2900,7 +2901,7 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
         ("space", repr(spec.space)),
         (
             "medium",
-            medium_text(
+            crystal_medium_text(
                 medium.optic_class,
                 [(model.name, model.source) for model in medium.permittivity],
                 medium.source,
@@ -2983,7 +2984,7 @@ def summary_rows(
         ("representation", representation(problem)),
         (
             "medium",
-            medium_text(
+            crystal_medium_text(
                 str(medium["optic_class"]),
                 list(zip(names, sources, strict=True)),
                 str(medium["source"]),
@@ -3063,7 +3064,7 @@ def representation(problem: PropagationProblem) -> str:
     )
 
 
-def medium_text(
+def crystal_medium_text(
     optic_class: str,
     models: list[tuple[str, str]],
     source: str,
@@ -3101,13 +3102,14 @@ def medium_text(
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.driver.routes.crystal import medium_text
-    >>> text = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
-    ...                    np.full((3, 6), 2e-12))
+    >>> from solprop.driver.routes.crystal import crystal_medium_text
+    >>> models = [("o", "a"), ("o", "a"), ("e", "b")]
+    >>> tensor = np.full((3, 6), 2e-12)
+    >>> text = crystal_medium_text("uniaxial", models, "model", tensor)
     >>> text.split("; ")[1:]
     ['principal indices o (a), o (a), e (b)', 'd tensor: model, largest |d_lab| 2 pm/V']
-    >>> kerr = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
-    ...                    np.full((3, 6), 2e-12), chi3=5e-22, chi3_source="a value")
+    >>> kerr = crystal_medium_text(
+    ...     "uniaxial", models, "model", tensor, chi3=5e-22, chi3_source="a value")
     >>> kerr.split("; ")[-1]
     'isotropic instantaneous Kerr term (an approximation): chi3 5e-22 m^2/V^2 (a value)'
     """
@@ -3325,7 +3327,7 @@ def _realise(
     return realised, tables
 
 
-def _entrance_port(
+def entrance_port(
     grid: TimeGrid,
     space: FreeGrid,
     face: Face | None,
@@ -3334,7 +3336,21 @@ def _entrance_port(
 ) -> InputPort:
     """Return the input port of a crystal run on a line or a Cartesian grid.
 
-    - ``requested``: the envelope grid as given, where the route moved its carrier.
+    Parameters
+    ----------
+    grid : solprop.grid.TimeGrid
+        The run's temporal grid.
+    space : solprop.grid.FreeGrid
+        The run's transverse grid.
+    face : solprop.crystal.face.Face or None
+        The entrance face; without one the port's metric is not known.
+    requested : solprop.grid.EnvelopeGrid or None, optional
+        The envelope grid as given, where the route moved its carrier.
+
+    Returns
+    -------
+    solprop.coupling.port.InputPort
+        The port, which admits the ``crystal`` model alone.
     """
     index = None
     metric = PlaneMetric("unknown", reason="the run has no entrance face")
@@ -3370,7 +3386,7 @@ def _refuse_another_port(
     # A plane wave has no port, and takes no field plane: the launch says so.
     if not bound or isinstance(space, PlaneWaveGrid):
         return
-    if bound != {_entrance_port(grid, space, face).identity}:
+    if bound != {entrance_port(grid, space, face).identity}:
         msg = (
             "this launch was computed for another input port: its field plane was "
             "coupled to a run on other grids or with another entrance face. Give this "

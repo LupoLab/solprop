@@ -32,12 +32,12 @@ from solprop.exceptions import ProcessingError
 from solprop.grid import TimeGrid
 from solprop.output.store import Output
 from solprop.processing import spectra
+from solprop.processing._saved import stored_spectrum
 from solprop.processing.axes import (
     ModeSelection,
     _apply_modes,
     _check_mode_index,
     _check_mode_selection,
-    _plane_field,
     _refuse_by_basis,
     _squeeze,
     grid_of,
@@ -860,7 +860,7 @@ def _planes(
       applied to every plane, or a ready-made window on the stored axis.
     """
     grid = grid_of(output)
-    values = _plane_field(output, plane, z, convention="fft")
+    values = stored_spectrum(output, plane, z, convention="fft")
     if bandpass is not None:
         values = values * spectra._as_window(grid, bandpass)
     if values.ndim == 4:

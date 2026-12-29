@@ -46,20 +46,16 @@ from solprop import fourier
 from solprop._process import parallel_rows
 from solprop._validation import PACKAGE_FILES, choice, finite_real, positive
 from solprop.constants import C
-from solprop.coupling.elements import (
-    ElementReport,
-    ElementResult,
-    SpatialState,
-    _edge_share,
-    _Extras,
-    _flux,
-    _measure,
-    _report,
-    _same_medium,
+from solprop.coupling._measure import (
+    ReportExtras,
+    close_report,
+    edge_share,
+    measure_energy,
+    plane_flux,
+    same_medium,
 )
 from solprop.coupling.flux import column_flux
 from solprop.coupling.plate_radial import (
-    GRAZING,
     SAMPLE_BYTES,
     radial_plate,
     rms_radius,
@@ -70,8 +66,18 @@ from solprop.coupling.plate_wrap import (
     mode_parts,
     shifted_shares,
 )
-from solprop.coupling.position import crossing_shares, translation_factor
-from solprop.crystal.face import FaceModel, inhomogeneity
+from solprop.coupling.position import (
+    crossing_shares,
+    judge_crossing,
+    translation_factor,
+)
+from solprop.coupling.state import ElementReport, ElementResult, SpatialState
+from solprop.crystal.face import (
+    GRAZING_COSINE,
+    LARGEST_LOSS,
+    FaceModel,
+    inhomogeneity,
+)
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.plate import (
     PlateCentre,
@@ -99,8 +105,6 @@ _UNMOVED = 1e-12
 """Displacement that counts as none, m: the solver leaves some 1e-20 of its rounding."""
 _UNMODELLED: Final = 1e-4
 """Energy share above which light that the plate cannot carry is refused."""
-_LARGEST_LOSS: Final = 1e-4
-"""Largest energy-averaged ``|Im n| / (Re n cos^2)`` that the real-index faces admit."""
 _WEAK: Final = 1e-4
 """Largest content floor that a message offers.
 
@@ -362,7 +366,7 @@ class LinearPlate:
             spectrum, held=(state.held[0] + held[0], state.held[1] + held[1])
         )
         del spectrum
-        edge = _edge_share(after)
+        edge = edge_share(after)
         self._check_edge(edge)
         known = {
             **self._mode_report(frame, omega0),
@@ -391,7 +395,7 @@ class LinearPlate:
     def _check_plane(self, state: SpatialState) -> None:
         """Refuse a plane that the plate cannot take."""
         varies = inhomogeneity(state.medium)
-        if varies or not _same_medium(state.medium, self.outside, state.grid):
+        if varies or not same_medium(state.medium, self.outside, state.grid):
             msg = (
                 "the plate's outside medium is not the plane's"
                 + (f", which is not homogeneous: {varies}" if varies else "")
@@ -490,13 +494,13 @@ class LinearPlate:
             )
             shares = loss * np.sum(oblique, axis=0) / light.total
             average = float(np.sum(shares))
-            if average <= _LARGEST_LOSS:
+            if average <= LARGEST_LOSS:
                 continue
             worst = int(np.argmax(shares))
             msg = (
                 f"the {name} medium absorbs the light at the plate's faces, which take "
                 "its real index: |Im n| / (Re n cos^2(theta)), averaged over the "
-                f"energy, is {average:.3e}, above {_LARGEST_LOSS:g}, most of it from "
+                f"energy, is {average:.3e}, above {LARGEST_LOSS:g}, most of it from "
                 f"the light at {_nanometres(light.omega[lit[worst]])} nm, where "
                 f"|Im n| / Re n is {loss[worst]:.3e}. Keep the light clear of that "
                 "wavelength, or state a medium with a real index if its absorption is "
@@ -560,7 +564,7 @@ class LinearPlate:
         level = strongest[worst] / peak if peak else math.inf
         where = _nanometres(light.omega[worst])
         msg = (
-            f"{self._label()}: {share:.3e} of the energy lies at colours that the "
+            f"{self.label}: {share:.3e} of the energy lies at colours that the "
             f"plate cannot carry, most strongly near {where} nm: {why}. The strongest "
             f"plane wave there holds {level:.3e} of the field's strongest, above "
             f"{max(_RANGE_FLOOR, self.content_floor):g}. Keep the light clear of these "
@@ -594,11 +598,9 @@ class LinearPlate:
 
         def crossing(removed: Sequence[float]) -> tuple[bool, float, float]:
             """Return whether the window holds the moves, and the shares it loses."""
-            after, before, past = crossing_shares(
-                contents, space, shift - np.asarray(removed)
-            )
-            level = self.edge_tolerance
-            return after <= max(level, before) and past <= level, after, past
+            shares = crossing_shares(contents, space, shift - np.asarray(removed))
+            admitted, _ = judge_crossing(shares, self.edge_tolerance)
+            return admitted, shares[0], shares[2]
 
         fits, after, past = crossing(frame.removed)
         if fits:
@@ -825,19 +827,20 @@ class LinearPlate:
             + counts.back_facing
             + counts.evanescent
         )
-        return _report(
-            self._label(),
-            _measure(state, _flux(state)),
-            _measure(after, _flux(after)),
+        return close_report(
+            self.label,
+            measure_energy(state, plane_flux(state)),
+            measure_energy(after, plane_flux(after)),
             specified_loss=numbers["face_loss"]
             + numbers["absorbed"]
             + numbers["totally_reflected"],
             removed=removed,
-            extras=_Extras(diagnostics=numbers),
+            extras=ReportExtras(diagnostics=numbers),
         )
 
-    def _label(self) -> str:
-        """Return the plate's name in a report and in a plane's history."""
+    @property
+    def label(self) -> str:  # numpydoc ignore=RT01
+        """The plate's name in a report and in a plane's history."""
         parts = [_material(self.medium)]
         if isinstance(self.medium, CrystalMedium):
             assert self.orientation is not None
@@ -1025,7 +1028,7 @@ class _Light:
         bins = order[lit[0] : lit[-1] + 1] if lit.size else order[:0]
         omega = np.asarray(grid.omega)[bins]
         index = np.real(state.medium.index(omega)) if bins.size else omega
-        flux = _flux(state)
+        flux = plane_flux(state)
         weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[bins]
         known = index > 0.0
         energy = np.zeros((space.n_columns, bins.size))
@@ -1225,7 +1228,9 @@ class _Waves:
         outside = _cosine_outside(
             self.solver.rotation, light.k_x[column], light.k_y[column], light.wave[at]
         )
-        grazes = (outside[:, None] < GRAZING) | (waves.cos_inside < GRAZING)
+        grazes = (outside[:, None] < GRAZING_COSINE) | (
+            waves.cos_inside < GRAZING_COSINE
+        )
         lost_as = (waves.totally_reflected, waves.masked, ~waves.facing)
         other = ~(waves.live | np.any(lost_as, axis=0))
         energies = [

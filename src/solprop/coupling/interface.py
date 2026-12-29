@@ -39,6 +39,10 @@ from solprop.coupling.flux import (
     transverse_squares,
 )
 from solprop.crystal.face import (
+    GRAZING_COSINE,
+    LARGEST_GRAZING,
+    LARGEST_LOSS,
+    LIT_BIN,
     FaceModel,
     entrance_reflection,
     face_maps,
@@ -49,6 +53,7 @@ from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.spatial import SpatialFlux
 
 __all__ = [
+    "EVANESCENT_REMEDY",
     "InterfaceCrossing",
     "InterfaceModel",
     "cross_interface",
@@ -60,27 +65,28 @@ __all__ = [
 type InterfaceModel = Literal["normal", "fresnel", "reflectionless"]
 """An interface's model: the normal-incidence coefficient, Fresnel's, or equal flux."""
 
+EVANESCENT_REMEDY = (
+    "FreeSpace(0.0, first, band_limit=1.57) (with edge_tolerance=1.0 if it refuses "
+    "light in the window's outer band: a gap of no length moves none there)"
+)
+"""How a message says to remove light that is evanescent in the first medium.
+
+What the cut leaves can ring into the window's outer band, or fill it as before.
+"""
+
 _EPS = float(np.finfo(float).eps)
 _TILE_SAMPLES = 2**13
 """Columns times band bins mapped at a time."""
 _SAMPLE_BYTES = 512
 """About what a sample's vectors and maps take while they are formed."""
-_LARGEST_LOSS = 1e-4
-"""The largest loss of a medium, averaged over the light (SEP 62 4.4)."""
 _CRITICAL_CHANGE = 8.0
 """How far a small loss x changes a reflected share at the critical angle, over sqrt(x).
 
 The larger of s and p between glass and air. It is 16 from 1.5 into 1.45 and 15 from 3.5
 into 1, and grows further only for nearly equal media, whose critical angle is grazing.
 """
-_GRAZING_COSINE = 0.1
-"""The cosine in the second medium below which light counts as grazing (SEP 62 4.3)."""
-_LARGEST_GRAZING = 1e-4
-"""The largest share of grazing light the reflectionless model admits (SEP 62 4.3)."""
 _TRACE = 1e-12
 """The share of the incident energy below which transmitted light is not judged."""
-_LIT_BIN = 1e-6
-"""The share of the strongest bin above which a bin counts as holding light."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -191,7 +197,7 @@ def interface_index(
     """
     unusable = np.real(index) <= 0
     band = _band(grid)
-    wrong = band[unusable[band] & (light[band] > _LIT_BIN * np.max(light))]
+    wrong = band[unusable[band] & (light[band] > LIT_BIN * np.max(light))]
     if wrong.size:
         msg = (
             f"the interface's {side} medium must have a positive real index wherever "
@@ -289,13 +295,13 @@ def refuse_absorption(
         return
     for side, index, light in zip(("first", "second"), indices, shares, strict=True):
         average = float(np.sum(light)) / energy
-        if average <= _LARGEST_LOSS:
+        if average <= LARGEST_LOSS:
             continue
         worst = int(np.argmax(light))
         msg = (
             f"the interface's {side} medium absorbs the light at it: |Im n| / "
             "(Re n |cos^2(theta)|), capped at the critical angle and averaged over the "
-            f"incident energy, is {average:.3e}, above {_LARGEST_LOSS:g}, most "
+            f"incident energy, is {average:.3e}, above {LARGEST_LOSS:g}, most "
             f"of it from the light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, "
             "where |Im n| / Re n is "
             f"{abs(index[worst].imag) / index[worst].real:.3e}. Keep the light clear "
@@ -530,7 +536,7 @@ def _cross_tile(
         reflected += float(np.sum(share * given))
     content = weight * first * _power(field)
     passed = weight * _power(crossed)
-    grazing = np.sum(passed[eta < _GRAZING_COSINE * second])
+    grazing = np.sum(passed[eta < GRAZING_COSINE * second])
     sums = [np.sum(content), np.sum(content[~arriving]), np.sum(given)]
     return transverse, np.array([*sums, reflected, beyond, np.sum(passed), grazing])
 
@@ -564,19 +570,19 @@ def _refuse_evanescent(share: float, tolerance: float) -> None:
         f"the plane puts {share:.3e} of its reference measure into waves that are "
         "evanescent in the interface's first medium. They could tunnel into a denser "
         "second medium, which the oblique models do not describe: remove them first, "
-        "FreeSpace(0.0, first, band_limit=1.57), or widen the beam"
+        f"{EVANESCENT_REMEDY}, or widen the beam"
     )
     raise CouplingError(msg)
 
 
 def _refuse_grazing(share: float) -> None:
     """Refuse a reflectionless crossing with light too close to grazing."""
-    if share <= _LARGEST_GRAZING:
+    if share <= LARGEST_GRAZING:
         return
     msg = (
         f"the reflectionless interface sends {share:.3e} of the transmitted light "
-        f"within 5.7 degrees of grazing (cos(theta) < {_GRAZING_COSINE:g} in the "
-        f"second medium), above {_LARGEST_GRAZING:g}: a real interface reflects most "
+        f"within 5.7 degrees of grazing (cos(theta) < {GRAZING_COSINE:g} in the "
+        f"second medium), above {LARGEST_GRAZING:g}: a real interface reflects most "
         'of that light, and this model none of it. Use model="fresnel", which '
         "reflects it"
     )

@@ -28,17 +28,17 @@ import numpy as np
 
 from solprop.coupling.port import InputPort
 from solprop.crystal.launch import CrystalLaunch
-from solprop.driver.crystal_record import _remember_crystal_record
-from solprop.driver.inputs import _check_input_identity
+from solprop.driver.crystal_record import remember_crystal_record
+from solprop.driver.inputs import check_input_identity
 from solprop.driver.routes.crystal import (
     CrystalSpec,
-    _entrance_port,
     check_crystal,
     coupling_record,
+    entrance_port,
     record,
     relaunched_spec,
 )
-from solprop.driver.routes.spatial import _rechecked_design
+from solprop.driver.routes.spatial import rechecked_design
 from solprop.exceptions import DriverError
 from solprop.grid import PlaneWaveGrid
 from solprop.translate.crystal_assembly import (
@@ -141,7 +141,7 @@ def crystal_port(simulation: "Simulation", z: float | None = None) -> InputPort:
             "with_input() a CrystalLaunch"
         )
         raise DriverError(msg)
-    return _entrance_port(grid, space, face, requested=spec.requested_grid)
+    return entrance_port(grid, space, face, requested=spec.requested_grid)
 
 
 def launch_input(
@@ -218,7 +218,7 @@ def launch_input(
             "crystal run starts at its entrance, z = 0"
         )
         raise DriverError(msg, parameter="initial_z")
-    _check_input_identity(identity, initial)
+    check_input_identity(identity, initial)
     return initial
 
 
@@ -333,12 +333,12 @@ def crystal_with_input(
     )
     problem = _collar_checked(spec, simulation, original, problem)
     # The problem is another object, whose record is the new launch's.
-    _remember_crystal_record(
+    remember_crystal_record(
         problem,
         functools.partial(record, spec),
         functools.partial(coupling_record, spec),
     )
-    derived._problem, derived._request = problem, request
+    derived._adopt_translation(problem, request)
     return derived
 
 
@@ -359,7 +359,7 @@ def _collar_checked(
         return problem
     # A plane wave has no transverse design.
     assert not isinstance(spec.space, PlaneWaveGrid)
-    design = _rechecked_design(
+    design = rechecked_design(
         route.transverse,
         spec.space,
         reference_dispersion(spec.medium, simulation.grid, spec.frame),

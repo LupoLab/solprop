@@ -47,7 +47,12 @@ from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
-__all__ = ["ENVELOPE_SYNTHESIS_RECIPE", "SYNTHESIS_RECIPE", "crystal_record"]
+__all__ = [
+    "ENVELOPE_SYNTHESIS_RECIPE",
+    "SYNTHESIS_RECIPE",
+    "crystal_record",
+    "remember_crystal_record",
+]
 
 type _CrystalRecorder = Callable[[PropagationProblem, TimeGrid], dict[str, object]]
 """What builds a crystal problem's record from the problem and its run's time grid."""
@@ -830,7 +835,7 @@ def crystal_record(
     }
 
 
-def _remember_crystal_record(
+def remember_crystal_record(
     problem: PropagationProblem,
     recorder: _CrystalRecorder,
     coupling: _CouplingRecorder,
@@ -841,9 +846,16 @@ def _remember_crystal_record(
     and provenance, its orientation, its transverse grid, its warning level), which
     the record states: the translation that made it remembers them here, so that
     ``metadata_for`` without a record derives the one the simulation writes.
-    `recorder(problem, grid)` must not hold `problem`, which is held weakly.
-    `coupling()` is the field plane the run was launched from, whose reference is the
-    run's time origin.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The problem, held weakly.
+    recorder : callable
+        ``recorder(problem, grid)`` returns the record; it must not hold `problem`.
+    coupling : callable
+        ``coupling()`` returns the record of the field plane the run was launched from,
+        whose reference is the run's time origin, or None without one.
     """
     _RECORDERS[problem] = recorder, coupling
 

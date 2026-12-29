@@ -53,9 +53,17 @@ from solprop.crystal.face import Face, FaceModel
 from solprop.exceptions import ProcessingError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.output.store import Output
-from solprop.processing.axes import _plane_field, grid_of
-from solprop.processing.crystal import _field_map, _record, _space
-from solprop.processing.planes import _lineage, _reference_record, _selected
+from solprop.processing._saved import (
+    checked_field_map,
+    crystal_record,
+    crystal_space,
+    plane_reference,
+    run_lineage,
+    selected_plane,
+    stored_spectrum,
+)
+from solprop.processing.axes import grid_of
+from solprop.processing.planes import PLANE_TOLERANCE
 from solprop.spatial import SpatialFlux
 from solprop.translate.crystal import BranchTables
 from solprop.translate.crystal_face import (
@@ -249,23 +257,23 @@ def crystal_exit(
     (0.9467, 0.9467)
     """
     _refuse_no_face(face, "face")
-    record = _record(output, "crystal_exit")
+    record = crystal_record(output, "crystal_exit")
     metadata = output.metadata
-    assert metadata is not None  # _record refuses a handler without one
-    space = _space(record)
+    assert metadata is not None  # crystal_record refuses a handler without one
+    space = crystal_space(record)
     if isinstance(space, PlaneWaveGrid):
         msg = (
             "crystal_exit returns a field plane, which needs a transverse grid, and "
             "this crystal run is a plane wave: run it on a LineGrid or a FreeGrid"
         )
         raise ProcessingError(msg)
-    reference_record = _reference_record(metadata)
+    reference_record = plane_reference(metadata)
     grid = grid_of(output)
-    index, position = _selected(output, plane, z)
+    index, position = selected_plane(output, plane, z, tolerance=PLANE_TOLERANCE)
     length = position - metadata.initial_z
-    state = _plane_field(output, index, None, convention="fft")
+    state = stored_spectrum(output, index, None, convention="fft")
     tables = BranchTables(
-        field_map=_field_map(output, "crystal_exit"),
+        field_map=checked_field_map(output, "crystal_exit"),
         admitted=np.asarray(record["admitted"], dtype=bool),
         k_z=np.asarray(record["k_z"], dtype=np.float64),
         anchor_bin=int(cast("int", record["anchor_bin"])),
@@ -291,7 +299,7 @@ def crystal_exit(
             metadata.configuration_hash(),
             index,
             position,
-            _lineage(metadata),
+            run_lineage(metadata),
             (_history(face, fluxes, unit),),
         ),
     )

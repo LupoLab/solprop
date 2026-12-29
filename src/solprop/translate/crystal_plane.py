@@ -62,8 +62,10 @@ from solprop.coupling.plane import (
 )
 from solprop.coupling.port import plane_grid_refusal, plane_medium_refusal
 from solprop.coupling.position import (
+    WRAPPED_SHARE,
     crossing_shares,
     flux_content,
+    judge_crossing,
     translation_factor,
 )
 from solprop.crystal.face import Face
@@ -76,12 +78,12 @@ from solprop.translate.crystal_face import (
     oblique_energy,
     transverse_to_sp,
 )
-from solprop.translate.crystal_launch import (
+from solprop.translate.crystal_member import (
+    LaunchRun,
     MemberAccount,
-    _component_energy,
-    _crossed,
-    _removed_share,
-    _Run,
+    component_energy,
+    cross_face,
+    removed_share,
 )
 
 __all__ = ["plane_axis", "realise_plane", "refuse_another_medium", "refuse_planes"]
@@ -98,9 +100,6 @@ of 3.3e-18 s."""
 _UNMOVED = 1e-12
 """The largest offset of a beam from the run's axis that counts as none, m: that of
 :func:`~solprop.coupling.coupler.couple`."""
-
-_WRAPPED = 1e-4
-"""The share of a member's energy that a move may take past the window's edge or end."""
 
 _BOX_SHARE = 1e-6
 """The least share outside the product box that is warned about: a split run's own exit
@@ -276,7 +275,7 @@ def plane_axis(launch: CrystalLaunch) -> tuple[PlaneGeometry | None, float]:
 
 def realise_plane(
     member: LaunchMember,
-    run: _Run,
+    run: LaunchRun,
     entrance: Face,
     index: Float[np.ndarray, " n_omega"],
     *,
@@ -296,7 +295,7 @@ def realise_plane(
     ----------
     member : LaunchMember
         A plane member on the run's grids and in the entrance's medium.
-    run : _Run
+    run : LaunchRun
         What the run's members are realised on
         (:func:`~solprop.translate.crystal_launch.crystal_launch_state`).
     entrance : Face
@@ -369,18 +368,19 @@ def realise_plane(
             "%.3e of the energy of a field plane is launched outside the product box, "
             "at angles so steep that the light it generates can fold back onto the "
             "grid. If the plane is the exit of a crystal run on the same grid, nothing "
-            "needs doing: that run held this light too. Optics that steepen the beam "
+            "needs doing, since that run held this light too: see its statistic "
+            "product_margin_share. Optics that steepen the beam "
             "(a lens, a telescope) can add more: then sample the transverse grid more "
             "finely, from the stage that made the plane on",
             outside_box,
         )
-    amplitudes, reflected = _crossed(formed, run, entrance, index)
+    amplitudes, reflected = cross_face(formed, run, entrance, index)
     account = MemberAccount(
         kind=member.kind,
         given=given,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=reflected,
-        component_energy=_component_energy(formed, index, grid, space),
+        component_energy=component_energy(formed, index, grid, space),
         directions=None,
         removed_share=removed,
         cut=cut,
@@ -475,18 +475,19 @@ def _refuse_crossing(
     edge: str,
     remedy: str,
 ) -> None:
-    """Refuse the shares of a move by the two rules of SEP 62 section 4.8.
+    """Refuse the shares of a move that :func:`judge_crossing` does not admit.
 
     - ``shares``: after the move beyond the inner window, there before it, and past the
       window's edge; NaN passes neither rule.
     """
-    after, before, past = shares
-    if not past <= _WRAPPED:
-        share, allowed, where = past, _WRAPPED, edge
-    elif not after <= max(_WRAPPED, before):
-        share, allowed, where = after, max(_WRAPPED, before), inner
-    else:
+    admitted, allowed = judge_crossing(shares)
+    if admitted:
         return
+    after, _, past = shares
+    if past <= WRAPPED_SHARE:
+        share, where = after, inner
+    else:
+        share, allowed, where = past, WRAPPED_SHARE, edge
     msg = (
         f"{cause}, which carries {share:.3e} of its energy {where}, above "
         f"{allowed:.3e}. The move is periodic, and light that leaves on one side would "
@@ -513,13 +514,13 @@ def _refuse_lost(
     field: Complex[np.ndarray, "n_modes 2 n_omega"],
     keep: np.ndarray,
     propagating: np.ndarray,
-    run: _Run,
+    run: LaunchRun,
 ) -> float:
     """Return the share of a member's in-band norm off `keep`, within the budget."""
-    share = _removed_share(field, keep, run.band, run.grid, run.column_weight)
+    share = removed_share(field, keep, run.band, run.grid, run.column_weight)
     if share <= run.budget:
         return share
-    evanescent = _removed_share(
+    evanescent = removed_share(
         field, propagating, run.band, run.grid, run.column_weight
     )
     msg = (

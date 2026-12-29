@@ -59,7 +59,6 @@ from solprop.driver.inputs import (
     _built,
     _built_state,
     _check_initial_position,
-    _check_input_identity,
     _check_planar_input,
     _check_rate_inputs,
     _frozen_configuration,
@@ -70,6 +69,7 @@ from solprop.driver.inputs import (
     _shot_noise,
     _spatial_draw,
     _with_noise,
+    check_input_identity,
 )
 from solprop.driver.material_output import material_manifest
 from solprop.driver.metadata import (
@@ -1217,7 +1217,7 @@ class Simulation(Displayed):
                 )
         if isinstance(noise, str) and noise != "keep":
             raise DriverError("noise must be keep, None, or a NoiseRealisation")
-        _check_input_identity(input_identity, initial)
+        check_input_identity(input_identity, initial)
         coupling = None
         if isinstance(initial, CouplingLaunch):
             launch = initial
@@ -1354,6 +1354,16 @@ class Simulation(Displayed):
             msg = f"this launch was computed for another input port: {refusal}"
             raise DriverError(msg)
         return launch.internal(), interior, None if isinstance(noise, str) else noise
+
+    def _adopt_translation(
+        self, problem: PropagationProblem, request: RunRequest
+    ) -> None:
+        """Take a problem and its request made elsewhere, in place of translating.
+
+        A relaunched crystal run's are its source's, with the new launch
+        (:func:`~solprop.driver.routes.crystal_session.crystal_with_input`).
+        """
+        self._problem, self._request = problem, request
 
     def _derived_configuration(
         self,

@@ -42,7 +42,8 @@ from solprop.coupling import (
 from solprop.coupling.plane import AnalyticRecord, light_in_another_medium
 from solprop.exceptions import OutputError, ProcessingError
 from solprop.output.records import GridRecord
-from solprop.processing.axes import _space_from_record, grid_from_record
+from solprop.processing._saved import space_from_record
+from solprop.processing.axes import grid_from_record
 from solprop.spatial import SpatialFlux, SpatialMedium
 
 __all__ = ["PLANE_FILE_SCHEMA", "load_field_plane", "save_field_plane"]
@@ -163,7 +164,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
         return dict(cast("Mapping[str, object]", record[name]))
 
     basis = part("basis")
-    space = None if basis["space"] is None else _space_from_record(basis["space"])
+    space = None if basis["space"] is None else space_from_record(basis["space"])
     geometry = part("geometry")
     provenance = part("provenance")
     metric = part("metric")

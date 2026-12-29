@@ -83,7 +83,7 @@ from solprop.translate.routes import GeneralRoute
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
 
-__all__ = ["ModalLaunch", "default_field_range"]
+__all__ = ["ModalLaunch", "check_input_identity", "default_field_range"]
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ def _replaced_launch(
     return hold(np.asarray(converted, dtype=np.complex128))
 
 
-def _check_input_identity(
+def check_input_identity(
     identity: str | None,
     initial: Pulse
     | SpatialPulse
@@ -192,7 +192,21 @@ def _check_input_identity(
     | CouplingLaunch
     | CrystalLaunch,
 ) -> None:
-    """Refuse a stated identity that is empty, or of anything but an array input."""
+    """Refuse a stated identity that is empty, or of anything but an array input.
+
+    Parameters
+    ----------
+    identity : str or None
+        What the caller says the input is; None says nothing and passes.
+    initial : Pulse, SpatialPulse, SpatialPulseSum, numpy.ndarray, CouplingLaunch or \
+CrystalLaunch
+        The input it is stated of.
+
+    Raises
+    ------
+    DriverError
+        If the identity is empty, or the input is not an array.
+    """
     if identity is None:
         return
     if not identity:
