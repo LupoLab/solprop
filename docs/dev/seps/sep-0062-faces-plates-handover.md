@@ -3604,7 +3604,8 @@ run of this code; what is inferred is said to be.*
   launch), 5a04129f4 and 7bf48c516 (`couple` about the path axis), 45f57c664, 22f49c7bb,
   8811667c4, b8b17bd95 and ee52c5efd (the session methods), 6cd69d321 (tolerances of Phase 3's tests),
   82d32964d and 51ecd3a17 (whole chains), 40a9ec634 (the manual), 64350900d (test tiers), the
-  merges between them and the commit of this report.
+  merges between them, the commit of this report, and d2cb322b9 after a review of the whole
+  phase.
 - **Delivered:**
   - A field plane as a member of a crystal launch, alone or beside others, at its true place,
     delay and carrier phase: `CrystalLaunch.plane`, `src/solprop/translate/crystal_plane.py`
@@ -3626,6 +3627,9 @@ run of this code; what is inferred is said to be.*
   - *`to_cartesian` refuses a radial plane that its own grid does not resolve* (§4.8 has no
     such test): more than $10^{-4}$ of the field above 0.9 of the radial grid's band. No option
     lifts it, and the report gives the share per frequency as well.
+  - *The construction report also gives the run's length and what several members launch
+    together* (§5.3 has neither). A plane's grid carries the length of the stage that made it,
+    and members of one colour on one branch interfere, so their own energies do not add.
   - *Light outside the product box is warned about above $10^{-6}$* of the energy, or above the
     launch budget if that is larger (§4.8). The default budget allows rounding alone, and a
     crystal's own exit holds a little light there, so every split run would warn.
@@ -3677,6 +3681,10 @@ run of this code; what is inferred is said to be.*
   |---|---|---|
   | V11 | Two runs of 50 µm against one of 100 µm, at a step tolerance of $10^{-8}$: $1.39\times10^{-10}$ with $\chi^{(2)}$, $1.30\times10^{-10}$ with $\chi^{(2)}$ and Kerr. The second half on native against `numpy_ref`, ten equal steps: $3\times10^{-16}$ of the peak, against a budget of $9.1\times10^{-12}$. Bare faces and no tensor: each bin within $3\times10^{-5}$ of $(4n_o/(1+n_o)^2)^2$ | H `test_a_split_run_equals_one_run_within_the_step_tolerance`, `test_a_handed_over_state_marches_alike_on_native`, `test_a_hand_over_cut_at_the_product_box_is_another_run` |
   | V13 | BBO, a lens of 11.14 mm and 4.87 mm of argon into HE₁₁ of a 75 µm capillary: the test's quadrature gives 0.907004, and the coupling is $8.8\times10^{-6}$ below it, relative. The ordinary wave along $y$ couples $1.1\times10^{-34}$, and the report shows it uncaptured | N `test_a_crystal_s_light_is_focused_into_a_capillary` |
+  | V14, planes | Exact. The same plane, built again or saved and loaded, gives one key; its samples scaled by $1+10^{-9}$, its path origin, held shift, delay, phase, history or medium changed each give another. `couple` and the constructor give the same key | H `test_a_plane_s_identity_is_what_it_holds`; S `test_couple_and_the_constructor_key_alike` |
+  | V15 | Exact. A plane in argon at 1 bar before a face in vacuum is refused; the face's medium stated as the plane's is admitted. Light is compared where there is any | H `test_a_plane_in_another_medium_is_refused`, `test_a_medium_is_judged_only_where_there_is_light`; S `test_couple_checks_the_plane_against_the_port` |
+  | V20, Phase 4 | Each refused with its cause named; the ways out of the refusals of place, time, axes and calibration are run. Light to $10^{-4}$ past an edge or an end is admitted and more is not | F `test_every_remedy_works`, `test_plane_members_on_other_axes_are_refused`, `test_plane_members_on_other_planes_are_refused`, `test_plane_members_of_unknown_references_are_not_combined`, `test_a_held_shift_beyond_the_window_is_refused`, `test_path_origins_a_whole_number_of_periods_apart_are_refused`, `test_a_lobe_moved_across_the_edge_is_refused`, `test_a_weak_satellite_across_the_edge_is_held_to_the_budget`, `test_light_moved_into_the_edge_band_is_refused`, `test_a_pulse_delayed_across_the_window_is_refused`, `test_light_moved_into_the_collar_is_refused`, `test_a_bypass_that_would_wrap_in_time_is_refused`; H `test_a_plane_on_other_grids_is_refused`, `test_a_plane_needs_an_entrance`, `test_light_in_an_absorbing_medium_is_refused`, `test_a_plane_on_a_grid_whose_carrier_moves_is_refused` |
+  | V29, launch | A plane through `Attenuator(0.3)` launches $\sqrt{0.3}$ of every amplitude, within $10^{-14}$ | F `test_an_attenuated_plane_launches_its_share` |
   | V25, short | Two crystals of 100 µm with different cuts, an MgF₂ plate face to face with both, 32 × 32 columns: every account closes to $1.6\times10^{-15}$ and hands its energy to the next. Four bare faces against the closed form: pump $-1.3\times10^{-9}$, signal $-2.5\times10^{-10}$, idler $+2.9\times10^{-9}$ (0.84033, 0.84012, 0.84436) | N `test_two_crystals_with_a_plate_between_them` |
   | V25, recorded | The worked example's crystals and beams (5.1 mJ at 1032 nm, 16 µJ at 1800 nm), 0.1 mm each, 6.8785 mm of MgF₂ between them, 48 × 48 columns, `numpy_ref`, at 51ecd3a17, 80 and 98 to 99 steps. Every account closes to $4\times10^{-16}$ and hands on what the next is given, under both faces. Plate delay, signal against pump, −269.98 fs. Four Fresnel faces against the closed form weighted with the run's own exit spectrum: pump 0.842207 ($-7\times10^{-11}$), signal 0.842709 ($-5\times10^{-9}$), idler 0.846681 ($-1.4\times10^{-6}$); reflectionless ones pass 1 less $5\times10^{-11}$, $5\times10^{-9}$ and $1.4\times10^{-6}$. These differences are what the plate's `content_floor=1e-12` leaves out of each colour: $5\times10^{-11}$, $5\times10^{-9}$ and $1.4\times10^{-6}$ of it. Nothing was cut or lay outside the product box | by hand |
   | V26, launch | With the plate itself, its displacement held or in the window: the same launched state within $10^{-13}$ beside an external pump and beside a second plane, $10^{-12}$ behind a lens; the offset against $d\sin(\alpha-\beta)/\cos\beta$ within $10^{-5}$. A second stage 40 µm off exits there, and light that went round it lands 40 µm from it | F `test_a_plate_s_storage_of_its_displacement_changes_no_launch`; H `test_a_stage_beside_the_laboratory_s_axis_meets_what_bypassed_it` |
@@ -3702,8 +3710,12 @@ run of this code; what is inferred is said to be.*
     many): 13 made a test of the chains or the hand-over fail. The last, a launch without the
     conjugation, is one that V30(d) cannot see; twelve tests of the launch fail with it.
   - Local tests, the whole default lane on macOS arm64 at 93189f4f2, `tests/backends` included:
-    28868 passed, 63 skipped, 5 expected failures, none failed. Only this report has changed
-    since.
+    28868 passed, 63 skipped, 5 expected failures, none failed. For d2cb322b9, which changes
+    messages, the construction report, the treatment of offsets below $10^{-12}$ m and the
+    manual, only the tests of the crystal and coupling modules were run again:
+    3300 passed and one failed, `test_the_node_rows_follow_the_settings_node_budget[10-native]`.
+    That test passed in the whole run. Run by itself it passes with one native thread and fails
+    with two or more, with the sources of 93189f4f2 as well, so the cause is not d2cb322b9.
 - **Faults between the parts**, found by joining them:
   - Phase 3's test of the plate before a capillary expected `couple` to refuse the held shift.
     It now warns, and both of the remedies it names are run.
@@ -3723,28 +3735,31 @@ run of this code; what is inferred is said to be.*
   - Light that a radial run made far beyond its band has folded to smaller angles, and no test
     of the plane can tell.
   - A plate given `content_floor=1e-12` (the default is 0) takes part of a much weaker colour,
-    since the floor is a share of the plane's strongest wave: $6.9\times10^{-4}$ of an idler
-    $4\times10^7$ times weaker than its pump. The report counts it in `removed`, for all
-    colours together.
+    since the floor is a share of the plane's strongest wave: $1.4\times10^{-6}$ of the idler
+    of the recorded V25, $6\times10^4$ times weaker than its pump. The report counts it
+    in `removed`, for all colours together.
   - `with_input` reads the axial wavenumbers back from the operator, 16 bytes per sample while
     it works, which the memory estimate does not count.
+  - A plane on an envelope grid whose carrier the crystal route moves is refused, with the
+    moved grid to build it on. Launches from a plane are tested on envelope grids; whole chains
+    of stages are not.
   - **Every crystal run's resume key has changed**: files written before are read but not
     resumed.
 - **Open questions:** Q8, Q16 and Q22 are closed, as above. No new question is raised.
-- **Cost:** net lines added from f2fa7f6e5 to 51ecd3a17 with those of e92139e96, counted as
+- **Cost:** net lines added from f2fa7f6e5 to d2cb322b9 with those of e92139e96, counted as
   `poe size` counts them:
 
   | | §6.9's estimate | Added |
   |---|---|---|
-  | Source | 450 | 1623 |
-  | Docstrings | 300 | 1555 |
-  | Tests, all lines | 700 | 4601 |
+  | Source | 450 | 1677 |
+  | Docstrings | 300 | 1589 |
+  | Tests, all lines | 700 | 4823 |
 
   §6.9's estimates predate `to_cartesian`, the laboratory positions and the off-axis warning,
   as it says.
 - **Handoff:**
   - Phase 5 takes V17 and V25's efficiency, on the native backend.
-  - `src/solprop/driver/simulation.py` has 3934 of the 4000 lines a module may have.
+  - `src/solprop/driver/simulation.py` has 3938 of the 4000 lines a module may have.
   - Phase 6 writes the page on faces and plates; until then the crystal and coupling pages hold
     what a user of a chain needs.
 

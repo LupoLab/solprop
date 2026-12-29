@@ -26,6 +26,7 @@ from plate_cases import BK7, GLASS, index_at
 from solprop import fourier
 from solprop.constants import C
 from solprop.coupling import (
+    Alignment,
     Attenuator,
     FieldPlane,
     FreeSpace,
@@ -448,6 +449,14 @@ def test_turned_axes_place_a_member_along_themselves():
 
 
 @pytest.mark.medium
+def test_a_shift_of_rounding_size_moves_nothing():
+    # 1e-12 m, the rounding of positions, counts as none, as it does at a fibre's port.
+    still = _launched(_signal())
+    np.testing.assert_array_equal(_launched(_signal(_held(9e-13))), still)
+    assert np.any(_launched(_signal(_held(1.1e-12))) != still)
+
+
+@pytest.mark.medium
 def test_a_line_ignores_y():
     aside = PlaneGeometry(0.0, origin=(0.0, 3e-3, 0.0), held=(0.0, 1.0))
     state = _launched(_signal(), _signal(aside))
@@ -690,8 +699,11 @@ def test_a_bypass_that_would_wrap_in_time_is_refused():
     # plate is tilted, 0.366 ps in the example admitted; the window is 1 ps.
     output = _signal(reference=PlaneReference(delay=2.0e-12))
     early = PlaneReference(delay=2.0e-12 - 1.907e-12)
-    with pytest.raises(TranslationError, match=r"1\.000e\+00 of its energy"):
+    with pytest.raises(TranslationError, match=r"1\.000e\+00 of its energy") as refused:
         _launched(output, _signal(reference=early))
+    assert "arrives 1.907e-12 s before the first" in str(refused.value)
+    with pytest.raises(TranslationError, match=r"arrives 1\.907e-12 s after the first"):
+        _launched(_signal(reference=early), output)
     near = PlaneReference(delay=2.0e-12 - 0.366e-12)
     second = _launched(output, _signal(reference=near)) - _launched(output)
     assert _arrival(second) == pytest.approx(-366 * FS, abs=1e-3 * FS)
@@ -791,6 +803,22 @@ def _wider(grid: TimeGrid, *planes: FieldPlane) -> list[FieldPlane]:
 
 LONG = FieldGrid.from_limits(1e-3, 800e-9, (650e-9, 1.0e-6), 6e-12)
 
+
+@functools.cache
+def _carried() -> FieldPlane:
+    """The signal behind 3 mm of air, 10 ps later."""
+    return transport(_signal(), [FreeSpace(3e-3, AIR)])[0]
+
+
+def _declared(plane: FieldPlane, first: FieldPlane, delay: float) -> FieldPlane:
+    """A beam built on its own, stated on another's plane and clock."""
+    return dataclasses.replace(
+        plane,
+        geometry=dataclasses.replace(first.geometry, held=(0.0, 0.0)),
+        reference=first.reference.plus(PlaneReference(delay=delay)),
+    )
+
+
 REMEDIES = {
     # Named by the refusal: what is launched, what the message says, what works.
     "position": (
@@ -806,6 +834,23 @@ REMEDIES = {
         lambda: _launched(
             *_wider(LONG, _signal(), _signal(reference=PlaneReference(delay=1.9e-12))),
             grid=LONG,
+        ),
+    ),
+    "a small angle": (
+        lambda: _launched(
+            _signal(),
+            _signal(
+                PlaneGeometry(
+                    0.0,
+                    normal=(math.sin(0.004), 0, math.cos(0.004)),
+                    x_axis=(math.cos(0.004), 0, -math.sin(0.004)),
+                )
+            ),
+        ),
+        r"Alignment\(tilt=",
+        lambda: _launched(
+            _signal(),
+            transport(_signal(), [Alignment(tilt=(0.004, 0.0), model_error=1e-3)])[0],
         ),
     ),
     "axes": (
@@ -828,6 +873,19 @@ REMEDIES = {
             transport(_signal(), [FreeSpace(1e-5, AIR)])[0], _signal(_at(0, 0, 1e-5))
         ),
     ),
+    "built on its own": (
+        lambda: _launched(_carried(), _signal()),
+        "built on its own",
+        lambda: _launched(_carried(), _declared(_signal(), _carried(), 0.0)),
+    ),
+    "built on its own, on the first's plane": (
+        lambda: _launched(
+            _carried(),
+            dataclasses.replace(_signal(), geometry=_carried().geometry),
+        ),
+        "built on its own",
+        lambda: _launched(_carried(), _declared(_signal(), _carried(), 0.0)),
+    ),
     "calibration": (
         lambda: _launched(_signal(), _signal(reference=PlaneReference(calibrated=()))),
         r"reference=PlaneReference\(phase, delay\)",
@@ -849,3 +907,21 @@ def test_every_remedy_works(name):
     with pytest.raises(TranslationError, match=says):
         refused()
     assert np.any(remedy())
+
+
+@pytest.mark.medium
+def test_a_beam_built_on_its_own_meets_a_carried_plane():
+    # A pump built at the origin beside a signal carried 3 mm, declared on the signal's
+    # plane and clock 40 fs behind it: on the axis, though the signal's beam is held
+    # aside, and that much later.
+    signal = _carried()
+    aside = dataclasses.replace(
+        signal, geometry=dataclasses.replace(signal.geometry, held=(SHIFT, 0.0))
+    )
+    pump = _declared(_signal(), aside, 40 * FS)
+    alone = _launched(aside)
+    second = _launched(aside, pump) - alone
+    # The pulse's tail at the window's end, and rounding.
+    assert _arrival(second) == pytest.approx(40 * FS, abs=1e-3 * FS)
+    assert _centroid(second)[0] == pytest.approx(0.0, abs=1e-12)
+    assert _centroid(alone)[0] == pytest.approx(SHIFT, rel=1e-9)

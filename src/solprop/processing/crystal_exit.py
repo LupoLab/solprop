@@ -48,16 +48,15 @@ from solprop.coupling import (
     PlaneProvenance,
     reference_at,
 )
+from solprop.coupling.plane import medium_text
 from solprop.crystal.face import Face, FaceModel
 from solprop.exceptions import ProcessingError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.output.store import Output
-from solprop.physdata import Gas, GlassIndex, Mixture
 from solprop.processing.axes import _plane_field, grid_of
 from solprop.processing.crystal import _field_map, _record, _space
 from solprop.processing.planes import _lineage, _reference_record, _selected
-from solprop.profiles import ZProfile
-from solprop.spatial import SpatialFlux, SpatialMedium
+from solprop.spatial import SpatialFlux
 from solprop.translate.crystal import BranchTables
 from solprop.translate.crystal_face import (
     ExitFluxes,
@@ -338,23 +337,8 @@ def _history(face: Face, fluxes: ExitFluxes, unit: str) -> str:
         f"exit: transmitted {np.sum(fluxes.transmitted):.6e} {unit}, reflected "
         f"{np.sum(fluxes.reflected):.6e} {unit}, totally reflected "
         f"{np.sum(fluxes.totally_reflected):.6e} {unit}; {face.model} face into "
-        f"{_medium_text(face.outside)}"
+        f"{medium_text(face.outside)}"
     )
-
-
-def _medium_text(medium: SpatialMedium) -> str:
-    """Return a homogeneous medium in a few words, without its models' tables."""
-    material = medium.material
-    if isinstance(material, Mixture):
-        return repr(material)  # its species, pressure and temperature
-    if isinstance(material, Gas):
-        path = medium.pressure
-        pressure = path(np.zeros(1))[0] if isinstance(path, ZProfile) else path
-        return f"{material.value} at {pressure:g} bar and {medium.temperature:g} K"
-    if isinstance(material, GlassIndex):
-        return f"{material.name} at {medium.temperature:g} K"
-    index = complex(material)
-    return f"a constant index of {index if index.imag else index.real:.8g}"
 
 
 def _text(energies: Float[np.ndarray, " n_omega"], unit: str) -> str:

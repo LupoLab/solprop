@@ -1084,6 +1084,10 @@ class CrystalLaunch(Displayed):
         the references. Every other member lies where it is requested relative to that
         axis and to the first plane's ``t = 0`` (SEP 62 section 4.8).
 
+        Build the run on ``dataclasses.replace(plane.grid, length=length)``: a crystal
+        is as long as its grid says, and the plane's own grid has the length of the
+        stage that made the plane.
+
         Parameters
         ----------
         plane : FieldPlane

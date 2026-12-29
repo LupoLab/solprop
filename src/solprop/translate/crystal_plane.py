@@ -95,12 +95,24 @@ _SAME_PLANE = 1e-9
 """The largest distance along the normal between two members' path origins, m: a delay
 of 3.3e-18 s."""
 
+_UNMOVED = 1e-12
+"""The largest offset of a beam from the run's axis that counts as none, m: that of
+:func:`~solprop.coupling.coupler.couple`."""
+
 _WRAPPED = 1e-4
 """The share of a member's energy that a move may take past the window's edge or end."""
 
 _BOX_SHARE = 1e-6
 """The least share outside the product box that is warned about: a split run's own exit
 has some 1e-9 there, above a launch budget that admits rounding only."""
+
+_DECLARED = (
+    "a beam built on its own, whose path was never carried here, is stated on the "
+    "first plane and its clock: dataclasses.replace(plane, "
+    "geometry=dataclasses.replace(first.geometry, held=(0.0, 0.0)), "
+    "reference=first.reference.plus(PlaneReference(0, delay)))"
+)
+"""The way out for a beam that shares no path with the first plane."""
 
 
 def _planes(launch: CrystalLaunch) -> list[FieldPlane]:
@@ -229,7 +241,11 @@ def plane_axis(launch: CrystalLaunch) -> tuple[PlaneGeometry | None, float]:
                 f"the field planes of one launch share their axes: one has normal "
                 f"{where.normal} and x axis {where.x_axis}, the first {axis.normal} "
                 f"and {axis.x_axis}. A turned plane is not a moved one: turn it with "
-                "the optics that turn the light (transport with a Mirror)"
+                "the optics that turn the light (transport with a Mirror). Beams that "
+                "cross at a small angle share one normal, and the angle is in the "
+                "field: build both on one plane and tilt one, transport with "
+                "Alignment(tilt=(x, y), model_error=...), or launch it from outside, "
+                "CrystalLaunch.external(beam, angle=...)"
             )
             raise TranslationError(msg)
         along = float(np.subtract(where.origin, axis.origin) @ np.array(axis.normal))
@@ -238,7 +254,7 @@ def plane_axis(launch: CrystalLaunch) -> tuple[PlaneGeometry | None, float]:
                 f"a field plane's path origin lies {along:.3e} m along the normal from "
                 f"the first's, more than {_SAME_PLANE:g} m: field planes are launched "
                 "from one plane, so carry the nearer one on to the other's "
-                "(transport with FreeSpace)"
+                f"(transport with FreeSpace); {_DECLARED}"
             )
             raise TranslationError(msg)
         mismatch = max(mismatch, abs(along))
@@ -350,9 +366,10 @@ def realise_plane(
         logger.warning(
             "%.3e of the energy of a field plane is launched outside the product box, "
             "at angles so steep that the light it generates can fold back onto the "
-            "grid. A crystal run's own exit plane holds a little there; optics that "
-            "steepen the beam (a lens, a telescope) can add more. Sample the "
-            "transverse grid more finely from the stage that made the plane on",
+            "grid. If the plane is the exit of a crystal run on the same grid, nothing "
+            "needs doing: that run held this light too. Optics that steepen the beam "
+            "(a lens, a telescope) can add more: then sample the transverse grid more "
+            "finely, from the stage that made the plane on",
             outside_box,
         )
     amplitudes, reflected = _crossed(formed, run, entrance, index)
@@ -375,13 +392,15 @@ def _place(
 ) -> tuple[float, float]:
     """Return where a plane's window centre lies on the run's axes, m.
 
-    The held shift plus the transverse offset of the path origin; a line, uniform in y,
-    has no y.
+    The held shift plus the transverse offset of the path origin, exactly zero within
+    1e-12 m; a line, uniform in y, has no y.
     """
     apart = np.subtract(where.origin, axis.origin)
     x = where.held[0] + float(apart @ np.array(axis.x_axis))
     y = where.held[1] + float(apart @ np.array(axis.y_axis))
-    return x, 0.0 if isinstance(space, LineGrid) else y
+    if isinstance(space, LineGrid):
+        y = 0.0
+    return (0.0, 0.0) if max(abs(x), abs(y)) <= _UNMOVED else (x, y)
 
 
 def _refuse_late(
@@ -403,13 +422,14 @@ def _refuse_late(
     window = f"[{collar.one_low:.3e}, {collar.one_high:.3e}] s"
     _refuse_crossing(
         (after, before, past),
-        cause=f"a field plane arrives {delay:.3e} s after the first plane's time "
-        "origin, by their references",
+        cause=f"a field plane arrives {abs(delay):.3e} s "
+        f"{'after' if delay > 0.0 else 'before'} the first plane's time origin, by "
+        "their references",
         inner=f"out of the time window less its collar, {window}",
         edge="past the window's end",
         remedy="put the planes on a wider time window, regrid(plane, grid, "
         "truncate=True), and run the crystal on it, or delay one of the beams on its "
-        "way",
+        f"way; {_DECLARED}",
     )
 
 

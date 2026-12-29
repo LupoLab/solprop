@@ -252,6 +252,16 @@ def test_a_held_shift_adds_to_the_one_already_there():
     assert out.geometry.held == (2 * one, 0.0)
 
 
+def test_a_waveplate_holds_no_shift():
+    # Cut along its axis it has no walk-off. The solver's rounding of that, some
+    # 1e-20 m, stays in the field: no shift is written down.
+    plate = crystal(MGF2, 1e-3, in_face(0.0), reference="fast")
+    out, report = transport(pulsed(LineGrid(400e-6, 64)), [plate])
+    assert abs(report.elements[0].diagnostics["displacement_fast_x"]) < 1e-18
+    assert out.geometry.held == (0.0, 0.0)
+    assert report.elements[0].diagnostics["held_shift_x"] == 0.0
+
+
 def test_the_delay_at_a_fixed_angle_is_the_field_s():
     # tau = d [n n_g - sin^2(alpha)] / (c n cos(beta)) in air, and the phase slope of
     # the central column.

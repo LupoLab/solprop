@@ -1386,7 +1386,7 @@ tilted and its faces are bare. Reflections between the faces are left out;
 takes about a minute on eight threads: a plate needs some five times the plane's samples beside
 them. With 185 frequencies it takes 14 s. A line of 2304 nodes with 742 frequencies takes 2 s. `content_floor=1e-12` saves time, not memory: it
 leaves out the plane waves below that share of the strongest one, whatever their colour. An idler
-$4\times10^7$ times weaker than its pump lost $7\times10^{-4}$ of itself that way, in `removed`.
+$6\times10^4$ times weaker than its pump lost $1.4\times10^{-6}$ of itself that way, in `removed`.
 
 ## Composing simulations
 
@@ -1406,7 +1406,7 @@ step control. The test suite runs every one of them as a short integrated case
 | an arbitrary Cartesian beam into a guide | a Cartesian plane, aligned with `Alignment` (displacement and tilt) or sampled directly; a radial plane refuses anything that would break its symmetry |
 | a capillary's output at a distant plane | `Outcouple` onto a spatial grid in the exit medium, then `FreeSpace(L, medium, output=..., output_method="fresnel")` to any observation plane, the far field included |
 | a crystal's output behind a lens or at a distant plane | `crystal_exit(run, Face(medium, ...))`, then `transport` ([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)) |
-| any field plane into a crystal, alone or beside other beams | `Simulation.from_crystal` with `CrystalLaunch.plane(plane)` and `entrance=Face(plane.medium, ...)`, on the plane's own grids; into a crystal run already built, `couple(plane, port, model="crystal")` and `with_input` ([launching from an earlier stage](../free-space/crystals.md#launching-from-an-earlier-stage)) |
+| any field plane into a crystal, alone or beside other beams | `Simulation.from_crystal` with `CrystalLaunch.plane(plane)` and `entrance=Face(plane.medium, ...)`, on the plane's own transverse grid and `replace(plane.grid, length=...)` with the crystal's length, since the plane's grid has that of the stage that made it; into a crystal run already built, `couple(plane, port, model="crystal")` and `with_input` ([launching from an earlier stage](../free-space/crystals.md#launching-from-an-earlier-stage)) |
 | a crystal's output into a free-space run on the same grids | the exit plane, `transport(plane, [], geometry=port.geometry)` to state it in the receiving run's coordinates, then `couple` with `same_basis`; the receiving run needs two polarisation components |
 | SPM, a compressor and another capillary | the first capillary's exit, `Outcouple`, `SpectralTransfer` of an optics element or `Chain`, lenses, apertures and free space, then `couple` into the second capillary |
 

@@ -140,7 +140,7 @@ from solprop.translate.crystal_envelope import (
     envelope_support_refusal,
     moved_grid,
 )
-from solprop.translate.crystal_face import complex_outside_index
+from solprop.translate.crystal_face import complex_outside_index, equal_flux_energy
 from solprop.translate.crystal_launch import (
     LaunchState,
     MemberAccount,
@@ -542,6 +542,9 @@ class CrystalReport(Displayed):
     kind : str
         The run's kind: ``'plane-wave crystal'``, ``'line crystal'`` or
         ``'Cartesian crystal'``.
+    length : float
+        The length the run propagates, m: its grid's. A field plane's own grid has
+        that of the run that made the plane.
     thresholds : solprop.crystal.CrystalThresholds
         The thresholds as the caller stated them.
     launch_budget : float
@@ -656,6 +659,10 @@ class CrystalReport(Displayed):
     axial_mismatch : float
         The largest distance along the axis between the first field plane's path origin
         and another's, m, which the launch takes as none.
+    launched_energy : float or None
+        The energy the run starts with, of all members together, in the unit of
+        `launch_members`. Members of one colour on one branch interfere, so it is not
+        the sum of their own; ``None`` for a launch of one member, which has it.
 
     Examples
     --------
@@ -675,6 +682,7 @@ class CrystalReport(Displayed):
     phase_matching: tuple[PhaseMatch, ...] | None
     phase_matching_phi: float | None
     kind: str
+    length: float
     thresholds: CrystalThresholds
     launch_budget: float
     memory: int
@@ -702,6 +710,7 @@ class CrystalReport(Displayed):
     entrance: Face | None = None
     axis: PlaneGeometry | None = None
     axial_mismatch: float = 0.0
+    launched_energy: float | None = None
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -797,6 +806,7 @@ class CrystalReport(Displayed):
                 (f"launch member {index}", _account_text(account, self.kind))
                 for index, account in enumerate(self.launch_members)
             ),
+            *self._together_rows(),
             (
                 "phase matching",
                 _matches_text(self.phase_matching, self.phase_matching_phi),
@@ -839,8 +849,23 @@ class CrystalReport(Displayed):
         return (
             f"removed share {self.launch_removed_share:.4g} {norm}, launch budget in "
             f"force {self.launch_budget:.4g}; {scaled}; 2 x 2 condition number "
-            f"{self.launch_condition:.4g}"
+            f"{self.launch_condition:.4g}\nrun length {engineering(self.length, 'm')}"
         )
+
+    def _together_rows(self) -> list[tuple[str, object]]:
+        """Return the row of what several members launch together, if any do."""
+        if self.launched_energy is None:
+            return []
+        unit = _ENERGY_UNITS[self.kind]
+        apart = sum(float(np.sum(one.launched)) for one in self.launch_members)
+        return [
+            (
+                "launched together",
+                f"{self.launched_energy:.4g} {unit}, where the members' own energies "
+                f"add to {apart:.4g} {unit}: members of one colour on one branch "
+                "interfere",
+            )
+        ]
 
     def _axis_rows(self) -> list[tuple[str, object]]:
         """Return the rows of the axis that field planes give the run, if any."""
@@ -1283,6 +1308,12 @@ def crystal_report(
         entrance=spec.entrance,
         axis=spec.launch_state.axis,
         axial_mismatch=spec.launch_state.axial_mismatch,
+        launched_energy=float(
+            np.sum(equal_flux_energy(spec.launch_state.state, grid, spec.space))
+        )
+        if len(spec.launch_state.members) > 1
+        else None,
+        length=float(grid.length),
         phase_matching=None
         if arguments is None
         else crystal_phase_matching(
