@@ -14,6 +14,10 @@ prepares a beam in a gas gap and couples its entrance field into a capillary.
 second-order tensor, on a plane wave, a line or a Cartesian grid.
 [Faces and plates](faces-and-plates.md) takes light through crystal faces, waveplates and tilted
 windows, and follows a pump from the air through two crystals.
+Three gallery pages use them: a
+[wedge interferometer](../../auto_tutorials/free_space/plot_16_wedge_interferometer.rst), a
+[crossed-beam FROG measurement](../../auto_examples/crystals/plot_01_crossed_beam_frog.rst) and a
+[frequency tripler](../../auto_examples/crystals/plot_02_frequency_tripler.rst).
 
 ```{toctree}
 :maxdepth: 1

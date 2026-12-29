@@ -843,6 +843,10 @@ harmonic: -2.009 mm, -0.1000 rad, 400.0 nm
 1.000000 of the tilted beam passes
 ```
 
+The worked example on a
+[crossed-beam FROG measurement](../../auto_examples/crystals/plot_01_crossed_beam_frog.rst) separates
+the harmonic made by both beams from each beam's own, by its angle and by a slit.
+
 ## Thresholds have no defaults
 
 SEP 8's Appendix E lists the tolerances, margins and bounds its rules use without giving
