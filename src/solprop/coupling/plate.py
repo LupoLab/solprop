@@ -46,16 +46,13 @@ from solprop import fourier
 from solprop._process import parallel_rows
 from solprop._validation import PACKAGE_FILES, choice, finite_real, positive
 from solprop.constants import C
-from solprop.coupling.elements import (
-    ElementReport,
-    ElementResult,
-    SpatialState,
-    _edge_share,
-    _Extras,
-    _flux,
-    _measure,
-    _report,
-    _same_medium,
+from solprop.coupling._measure import (
+    ReportExtras,
+    close_report,
+    edge_share,
+    measure_energy,
+    plane_flux,
+    same_medium,
 )
 from solprop.coupling.flux import column_flux
 from solprop.coupling.plate_radial import (
@@ -70,7 +67,12 @@ from solprop.coupling.plate_wrap import (
     mode_parts,
     shifted_shares,
 )
-from solprop.coupling.position import crossing_shares, translation_factor
+from solprop.coupling.position import (
+    crossing_shares,
+    judge_crossing,
+    translation_factor,
+)
+from solprop.coupling.state import ElementReport, ElementResult, SpatialState
 from solprop.crystal.face import FaceModel, inhomogeneity
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.plate import (
@@ -362,7 +364,7 @@ class LinearPlate:
             spectrum, held=(state.held[0] + held[0], state.held[1] + held[1])
         )
         del spectrum
-        edge = _edge_share(after)
+        edge = edge_share(after)
         self._check_edge(edge)
         known = {
             **self._mode_report(frame, omega0),
@@ -391,7 +393,7 @@ class LinearPlate:
     def _check_plane(self, state: SpatialState) -> None:
         """Refuse a plane that the plate cannot take."""
         varies = inhomogeneity(state.medium)
-        if varies or not _same_medium(state.medium, self.outside, state.grid):
+        if varies or not same_medium(state.medium, self.outside, state.grid):
             msg = (
                 "the plate's outside medium is not the plane's"
                 + (f", which is not homogeneous: {varies}" if varies else "")
@@ -594,11 +596,9 @@ class LinearPlate:
 
         def crossing(removed: Sequence[float]) -> tuple[bool, float, float]:
             """Return whether the window holds the moves, and the shares it loses."""
-            after, before, past = crossing_shares(
-                contents, space, shift - np.asarray(removed)
-            )
-            level = self.edge_tolerance
-            return after <= max(level, before) and past <= level, after, past
+            shares = crossing_shares(contents, space, shift - np.asarray(removed))
+            admitted, _ = judge_crossing(shares, self.edge_tolerance)
+            return admitted, shares[0], shares[2]
 
         fits, after, past = crossing(frame.removed)
         if fits:
@@ -825,15 +825,15 @@ class LinearPlate:
             + counts.back_facing
             + counts.evanescent
         )
-        return _report(
+        return close_report(
             self._label(),
-            _measure(state, _flux(state)),
-            _measure(after, _flux(after)),
+            measure_energy(state, plane_flux(state)),
+            measure_energy(after, plane_flux(after)),
             specified_loss=numbers["face_loss"]
             + numbers["absorbed"]
             + numbers["totally_reflected"],
             removed=removed,
-            extras=_Extras(diagnostics=numbers),
+            extras=ReportExtras(diagnostics=numbers),
         )
 
     def _label(self) -> str:
@@ -1025,7 +1025,7 @@ class _Light:
         bins = order[lit[0] : lit[-1] + 1] if lit.size else order[:0]
         omega = np.asarray(grid.omega)[bins]
         index = np.real(state.medium.index(omega)) if bins.size else omega
-        flux = _flux(state)
+        flux = plane_flux(state)
         weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[bins]
         known = index > 0.0
         energy = np.zeros((space.n_columns, bins.size))

@@ -25,7 +25,7 @@ from solprop.coupling import (
     reference_at,
     space_record,
 )
-from solprop.coupling.plane import _frozen
+from solprop.coupling.plane import finite_copy
 from solprop.exceptions import CouplingError
 from solprop.fourier import spectrum_to_optics
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
@@ -393,7 +393,7 @@ def test_a_nodal_field_owns_finite_copies_of_matching_shapes():
     # session's runtime annotation checks it never reaches it, so the helper is
     # asked directly.
     with pytest.raises(CouplingError, match="magnetic has shape"):
-        _frozen(electric[..., :-1], np.complex128, "magnetic", electric.shape)
+        finite_copy(electric[..., :-1], np.complex128, "magnetic", electric.shape)
 
 
 def test_a_metric_of_another_plane_s_shape_measures_nothing():

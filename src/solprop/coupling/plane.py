@@ -70,6 +70,7 @@ __all__ = [
     "PlaneProvenance",
     "PlaneReference",
     "basis_identity",
+    "finite_copy",
     "lattice_identity",
     "light_in_another_medium",
     "medium_text",
@@ -108,12 +109,37 @@ _SAME_ADMITTANCE = 1e-9
 above rounding, and far below the 3e-6 that 1 % more air at 1 bar makes."""
 
 
-def _frozen(
+def finite_copy(
     values: object, dtype: type, name: str, shape: tuple[int, ...] | None = None
 ) -> np.ndarray:
     """Return an owned, read-only, finite copy of an array.
 
-    - ``shape``: the required shape, when one is fixed.
+    Parameters
+    ----------
+    values : array_like
+        The values.
+    dtype : type
+        The copy's element type.
+    name : str
+        What the values are, for a refusal.
+    shape : tuple of int or None, optional
+        The required shape; None takes any.
+
+    Returns
+    -------
+    numpy.ndarray
+        The copy, which cannot be written to.
+
+    Raises
+    ------
+    CouplingError
+        If the shape is another, or a value is not finite.
+
+    Examples
+    --------
+    >>> from solprop.coupling.plane import finite_copy
+    >>> finite_copy((1, 2), float, "a shift", (2,)).flags.writeable
+    False
     """
     array = np.array(values, dtype=dtype, copy=True)
     if shape is not None and array.shape != shape:
@@ -385,7 +411,7 @@ class PlaneGeometry:
 
     def __post_init__(self) -> None:
         """Check the position, the side, the axes and the held shift."""
-        held = _frozen(self.held, float, "a plane's held shift", (2,))
+        held = finite_copy(self.held, float, "a plane's held shift", (2,))
         values = [self.z, *self.origin, *self.normal, *self.x_axis]
         if not all(math.isfinite(value) for value in values):
             msg = "a plane's position, origin and axes must be finite"
@@ -740,7 +766,7 @@ class PlaneMetric:
         ):
             value = getattr(self, name)
             if value is not None:
-                object.__setattr__(self, name, _frozen(value, dtype, name))
+                object.__setattr__(self, name, finite_copy(value, dtype, name))
 
     @classmethod
     def from_flux(cls, flux: SpatialFlux) -> "PlaneMetric":
@@ -1210,18 +1236,20 @@ class NodalField:
 
     def __post_init__(self) -> None:
         """Own read-only copies."""
-        object.__setattr__(self, "nodes", _frozen(self.nodes, np.float64, "nodes"))
+        object.__setattr__(self, "nodes", finite_copy(self.nodes, np.float64, "nodes"))
         object.__setattr__(
-            self, "weights", _frozen(self.weights, np.float64, "weights")
+            self, "weights", finite_copy(self.weights, np.float64, "weights")
         )
         object.__setattr__(
-            self, "electric", _frozen(self.electric, np.complex128, "electric")
+            self, "electric", finite_copy(self.electric, np.complex128, "electric")
         )
         if self.magnetic is not None:
             object.__setattr__(
                 self,
                 "magnetic",
-                _frozen(self.magnetic, np.complex128, "magnetic", self.electric.shape),
+                finite_copy(
+                    self.magnetic, np.complex128, "magnetic", self.electric.shape
+                ),
             )
 
 
@@ -1393,7 +1421,7 @@ class FieldPlane:
 
     def __post_init__(self) -> None:
         """Own read-only samples and check them against the grid and the basis."""
-        samples = _frozen(self.samples, np.complex128, "samples")
+        samples = finite_copy(self.samples, np.complex128, "samples")
         if samples.ndim != 3 or samples.shape[2] != self.grid.n_omega:
             msg = (
                 f"samples have shape {samples.shape}; a plane holds (n_modes, n_pol, "

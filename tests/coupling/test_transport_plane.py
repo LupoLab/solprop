@@ -29,7 +29,7 @@ from solprop.coupling import (
     transport,
 )
 from solprop.coupling.elements import ElementResult, SpatialState
-from solprop.coupling.transport import _state
+from solprop.coupling.state import plane_state
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import (
     CouplingError,
@@ -425,7 +425,7 @@ def test_a_refusal_in_a_sequence_names_the_element(grid):
     lens = ThinLens(1.0, model_error=1e-2)
     wrong = PlanarInterface(SpatialMedium(1.5), air)
     with pytest.raises(CouplingError) as alone:
-        wrong.apply(_state(plane))
+        wrong.apply(plane_state(plane))
     with pytest.raises(CouplingError) as caught:
         transport(plane, [lens, wrong])
     assert str(caught.value) == f"transport[1]: PlanarInterface: {alone.value}"

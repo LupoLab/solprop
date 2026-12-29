@@ -10,6 +10,7 @@ energy (SEP 62 section 4.2), :func:`centroid` the position it puts the beam at a
 :func:`translation_factor` moves a stored spectrum. The grid is periodic, so light moved
 past an edge comes back in at the other side, where no test of the result can see it:
 :func:`crossing_shares` counts it from unwrapped positions (SEP 62 section 4.8).
+:func:`judge_crossing` says whether they are small enough.
 :func:`edge_nodes` gives the window's outer band.
 
 These are functions of arrays on a Cartesian or a line grid, and :func:`edge_nodes` on a
@@ -28,13 +29,18 @@ from solprop.constants import C
 from solprop.grid import FreeGrid, RadialGrid
 
 __all__ = [
+    "WRAPPED_SHARE",
     "centroid",
     "crossing_shares",
     "edge_nodes",
     "flux_content",
+    "judge_crossing",
     "rms_widths",
     "translation_factor",
 ]
+
+WRAPPED_SHARE = 1e-4
+"""Energy share a move may carry past the window's edge or end, where it wraps."""
 
 _CELL_ROUNDING = 1e-6
 """Share of the node spacing by which a cell's edges give way to rounding."""
@@ -306,6 +312,42 @@ def crossing_shares(
         past += _outside(content, space, move, whole)
     before = _outside(np.sum(contents, axis=0), space, np.zeros(2), inner)
     return after / total, before / total, past / total
+
+
+def judge_crossing(
+    shares: tuple[float, float, float], level: float = WRAPPED_SHARE
+) -> tuple[bool, float]:
+    """Judge the shares of a move by the two rules of SEP 62 section 4.8.
+
+    At most `level` may pass the window's edge, and at most the larger of `level` and
+    what lay there before may lie beyond the inner window.
+
+    Parameters
+    ----------
+    shares : tuple of float
+        The share beyond the inner window after the move, the share there before it, and
+        the share past the edge, as :func:`crossing_shares` gives them across the beam
+        and :func:`~solprop.coupling.moves.delayed_shares` in time. A share that is not
+        a number passes neither rule.
+    level : float, optional
+        The share that may always leave. Default :data:`WRAPPED_SHARE`.
+
+    Returns
+    -------
+    admitted : bool
+        Whether both rules hold.
+    allowed : float
+        The largest share that the first rule admits.
+
+    Examples
+    --------
+    >>> from solprop.coupling.position import judge_crossing
+    >>> judge_crossing((2e-3, 3e-3, 0.0)), judge_crossing((2e-3, 0.0, 0.0))
+    ((True, 0.003), (False, 0.0001))
+    """
+    after, before, past = shares
+    allowed = max(level, before)
+    return bool(after <= allowed and past <= level), allowed
 
 
 def edge_nodes(space: RadialGrid | FreeGrid) -> Bool[np.ndarray, " n_nodes"]:

@@ -36,16 +36,10 @@ from scipy.special import j0
 from solprop import fourier
 from solprop._process import host_blas
 from solprop.constants import EPS0, C
-from solprop.coupling.elements import (
-    SpatialState,
-    _flux,
-    _index,
-    _reference_norm,
-    _to_field,
-)
+from solprop.coupling._measure import band_index, plane_flux, reference_norm, to_field
 from solprop.coupling.flux import column_flux, polarised_weights
 from solprop.coupling.plane import FieldPlane, PlaneBasis, PlaneMetric
-from solprop.coupling.transport import _state
+from solprop.coupling.state import SpatialState, plane_state
 from solprop.exceptions import CouplingError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.spatial import SpatialFlux
@@ -395,11 +389,11 @@ def to_cartesian(
     ('cartesian', True)
     """
     _check_input(plane, space, tolerance)
-    state = _state(plane)
+    state = plane_state(plane)
     source = state.space
     assert isinstance(source, RadialGrid)
     grid = state.grid
-    index = np.real(_index(state.medium, grid))
+    index = np.real(band_index(state.medium, grid))
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) * index
 
     source_edge, edge_spectrum = _source_edge(state, source, weights)
@@ -411,7 +405,7 @@ def to_cartesian(
         "not resolve it. Rerun the radial stage with more nodes",
     )
 
-    nodal = _to_field(source, state.spectrum)
+    nodal = to_field(source, state.spectrum)
     content = np.sum(np.abs(nodal) ** 2, axis=1) * weights
     content *= source.radial_weights[:, None]
     beyond = _outside_rectangle(source.r, space.radius_x, space.radius_y)
@@ -432,7 +426,7 @@ def to_cartesian(
         "image the beam down on the radial plane first",
     )
 
-    admittance = _flux(state).admittance()
+    admittance = plane_flux(state).admittance()
     before = _energies(state.spectrum, admittance, grid, source)
     steep = _outside_band(state, source, admittance, math.pi / step_x, math.pi / step_y)
     band_loss, band_spectrum = _shares(
@@ -465,8 +459,8 @@ def to_cartesian(
     _check_sums(
         (energy_in, energy_out),
         (
-            _reference_norm(source, grid, index, state.spectrum),
-            _reference_norm(space, grid, index, spectrum),
+            reference_norm(source, grid, index, state.spectrum),
+            reference_norm(space, grid, index, spectrum),
         ),
         # The norms of what was left out, at the corners and beyond the band, and of
         # what folded.

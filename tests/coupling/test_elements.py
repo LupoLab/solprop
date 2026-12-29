@@ -14,6 +14,7 @@ from tests.coupling.test_flux import poynting
 
 from solprop.constants import C
 from solprop.coupling import PlaneMetric
+from solprop.coupling._measure import measure_energy, plane_flux, reference_content
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
@@ -28,9 +29,6 @@ from solprop.coupling.elements import (
     ThinLens,
     TransmissionMask,
     _apply_screen,
-    _flux,
-    _measure,
-    _reference_content,
 )
 from solprop.coupling.flux import column_flux, per_component_flux
 from solprop.exceptions import CouplingError
@@ -898,7 +896,7 @@ def test_the_defect_adds_each_waves_departure_in_magnitude(
         reference = np.real(index) * np.sum(np.abs(part) ** 2, axis=1)
         # An evanescent wave carries no flux, and its defect is its whole content.
         expected += np.sum(np.abs(np.where(np.real(k_z) > 0, flux, 0.0) - reference))
-    content = _reference_content(state, _flux(state))
+    content = reference_content(state, plane_flux(state))
     joules = Attenuator(1.0).apply(state).report.energy_in
     scale = joules / np.sum(_column_energies(state))
     # The test's own E x H* cancels a few digits near grazing.
@@ -1194,9 +1192,9 @@ def test_light_at_cutoff_counts_as_evanescent(space, other, waist, grid: Envelop
     alone = lit.with_spectrum(only)
     # No flux in either measure of the plane, and no weight in the maps.
     assert np.all(_column_energies(lit)[cutoff] == 0.0)
-    metric = PlaneMetric.from_flux(_flux(lit))
+    metric = PlaneMetric.from_flux(plane_flux(lit))
     assert np.sum(metric.spectral_energy(np.conj(only), grid)) == 0.0
-    content = _reference_content(alone, _flux(lit))
+    content = reference_content(alone, plane_flux(lit))
     assert content.total == content.evanescent == content.defect > 0
     # It does not decay along z, on whichever side of cutoff rounding puts it.
     assert content.beyond_cutoff == 0.0
@@ -1214,13 +1212,18 @@ def test_light_at_cutoff_counts_as_evanescent(space, other, waist, grid: Envelop
         gap = FreeSpace(0.0, lit.medium, band_limit=angle, edge_tolerance=1.0)
         limited = gap.apply(lit)
         assert np.count_nonzero(limited.state.spectrum[cutoff]) == left
-        lost = _measure(lit.with_spectrum(field - limited.state.spectrum), _flux(lit))
+        lost = measure_energy(
+            lit.with_spectrum(field - limited.state.spectrum), plane_flux(lit)
+        )
         assert limited.report.removed == pytest.approx(
             lost.energy, abs=1e-13 * limited.report.energy_in
         )
     # Removing it alone removes no energy.
     clean = lit.with_spectrum(field - only)
-    assert _measure(clean, _flux(lit)).energy == _measure(lit, _flux(lit)).energy
+    assert (
+        measure_energy(clean, plane_flux(lit)).energy
+        == measure_energy(lit, plane_flux(lit)).energy
+    )
 
 
 # Windows of a whole number of half wavelengths: rounding leaves k_z real at the cutoff
@@ -1302,7 +1305,7 @@ def test_a_gap_judges_a_slit_alike_with_and_without_a_column_at_cutoff(
     # The hard edge sends light beyond cutoff on either line; a run removes it.
     with pytest.raises(CouplingError, match="nonpropagating"):
         FreeSpace(1e-6, cut.medium).apply(cut)
-    live = np.real(_flux(cut).admittance()) > 0
+    live = np.real(plane_flux(cut).admittance()) > 0
     cut = cut.with_spectrum(live[:, None, :] * cut.spectrum)
     # 1.4e-6 of it lies at cutoff on the first line and leaves the window by its rays.
     for distance in (1e-6, -1e-6):

@@ -46,16 +46,8 @@ import numpy as np
 from solprop._display import Displayed, engineering, line
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import C
-from solprop.coupling.elements import (
-    Element,
-    ElementReport,
-    FreeSpace,
-    Mirror,
-    SpatialState,
-    SpectralTransfer,
-    _flux,
-    _measure,
-)
+from solprop.coupling._measure import measure_energy, plane_flux
+from solprop.coupling.elements import FreeSpace, Mirror, SpectralTransfer
 from solprop.coupling.off_axis import OffAxisLedger
 from solprop.coupling.plane import (
     Calibration,
@@ -65,8 +57,9 @@ from solprop.coupling.plane import (
     PlaneMetric,
     PlaneReference,
 )
+from solprop.coupling.state import Element, ElementReport, SpatialState, plane_state
 from solprop.exceptions import CouplingError, SolpropError
-from solprop.fourier import spectrum_to_internal, spectrum_to_optics
+from solprop.fourier import spectrum_to_optics
 from solprop.grid import LineGrid, TimeGrid
 from solprop.linear import Frame, frame_origin
 from solprop.optics import TransferFunction
@@ -241,38 +234,6 @@ def _frame_term(
     return (beta0 - origin * beta1) * distance, beta1 * distance, "the plane's frame"
 
 
-def _state(plane: FieldPlane) -> SpatialState:
-    """Return the internal spatial state of a radial, Cartesian or line plane.
-
-    - Returns: its internal-convention spectrum on its grids, medium and local frame.
-    """
-    if plane.kind in ("modal", "general_modal"):
-        msg = (
-            f"a {plane.kind} plane holds guide coefficients, not a field on a "
-            "transverse grid: synthesise the guide's exit field with Outcouple "
-            "before transporting it"
-        )
-        raise CouplingError(msg)
-    space = plane.basis.space
-    if plane.kind not in ("radial", "cartesian") or space is None:
-        msg = (
-            "transport takes a radial, Cartesian or line plane, got a "
-            f"{plane.kind} plane"
-        )
-        raise CouplingError(msg)
-    if plane.medium is None:
-        msg = (
-            "transport needs the plane's medium: read a run's plane with "
-            "field_plane(..., source=simulation) and a plane file with "
-            "load_field_plane(path, medium=...), or build the plane with its medium"
-        )
-        raise CouplingError(msg)
-    geometry = plane.geometry
-    frame = np.array([geometry.x_axis, geometry.y_axis, geometry.normal])
-    internal = spectrum_to_internal(plane.samples, kind=plane.grid.kind)
-    return SpatialState(plane.grid, space, internal, plane.medium, frame, geometry.held)
-
-
 def _sequence(
     state: SpatialState,
     elements: Sequence[object],
@@ -311,7 +272,7 @@ def _sequence(
         energy_in = reports[0].energy_in
         energy_out = reports[-1].energy_out
     else:
-        energy_in = energy_out = _measure(state, _flux(state)).energy
+        energy_in = energy_out = measure_energy(state, plane_flux(state)).energy
     report = TransportReport(
         elements=tuple(reports),
         energy_in=energy_in,
@@ -493,7 +454,7 @@ def transport(
     >>> f"{report.energy_out:.4e} J at z = {focus.geometry.z} m"
     '1.0000e-06 J at z = 0.5 m'
     """
-    state = _state(plane)
+    state = plane_state(plane)
     if plane.exterior == "unknown" and any(
         isinstance(item, FreeSpace) for item in elements
     ):
