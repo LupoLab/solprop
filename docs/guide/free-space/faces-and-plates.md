@@ -387,6 +387,10 @@ Noise at wavelengths too short for the spacing lies outside the product box, and
 refused for that: remove those colours from the data. A delay inside the shape of a {py:class}`~solprop.pulses.CustomPulse`, or inside
 a pulse class of your own, is not known to the run, and alone it is never refused.
 
+The worked example on a
+[crossed-beam FROG measurement](../../auto_examples/crystals/plot_01_crossed_beam_frog.rst) launches
+two tilted pulses from air at each of its delays.
+
 ### Close to grazing
 
 Light of a tightly focused, steep beam that travels along the face
@@ -483,6 +487,8 @@ difference, to earlier times if it is the faster. `reference=` says which mode s
   from the plane's, and is refused otherwise. Use it to keep one pulse in place through
   several plates: light along $x$ may be the slow mode of one plate and the fast mode of the
   next. The axes are the plane's, which a `Mirror` turns with the beam.
+  The delay plate of the [frequency tripler](../../auto_examples/crystals/plot_02_frequency_tripler.rst)
+  keeps the 800 nm light, polarised along $y$, in place with `"y"`.
 - A number is a group delay in seconds, removed with no phase. It suits a pulse that the
   plate splits evenly, or a comparison at one fixed time.
 
@@ -566,9 +572,10 @@ treat them alike, a second crystal included. The third is a physical realignment
 by the ray shift of the reference mode.
 
 The element `Recentre()` is another realignment: it moves the beam by the centroid of its energy,
-whatever displaced it. For a glass plate the two differ by the spread of the shift over the colours:
-0.6 nm in 186 µm for a 30 fs pulse through 1 mm of BK7 at 0.5 rad. For a birefringent plate they
-differ by more: after 1 mm of calcite cut at 45°, with half the light
+whatever displaced it. For a glass plate the two differ by the spread of the shift over the beam's
+angles and colours. For a 30 fs pulse at 800 nm with a waist of 100 µm, through 1 mm of BK7 at
+0.5 rad, that is 0.6 nm in 186 µm on a Cartesian grid, nearly all of it from the angles, and 0.5 nm
+on a line. For a birefringent plate they differ by more: after 1 mm of calcite cut at 45°, with half the light
 in each mode, `"recentre"` puts the reference mode on the axis and leaves the other 106 µm
 away, and `Recentre()` puts them 53 µm to either side. A lens after the first still
 warns, since the energy is off the axis. Two plates that displace the beam in turn add their
@@ -607,7 +614,7 @@ raises the limit on colours outside the index model. What it drops is counted in
 $6\times10^4$ times weaker than its pump lost $1.4\times10^{-6}$ of itself.
 
 **Time and memory.** The plate holds the whole output and solves in blocks. A Cartesian plane of
-256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at about 9 GB and
+256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at an estimated 9 GB and
 takes about a minute on eight threads: a plate needs some five times the plane's samples beside
 them. With 185 frequencies it takes 14 s. A line of 2304 nodes with 742 frequencies takes 2 s.
 
@@ -703,7 +710,9 @@ energy, reported, and not followed.
 - **Coatings**, beyond "reflects nothing".
 - **The air gap of a wedge pair.** Two wedges of one crystal with parallel outer faces act as a plate
   whose thickness their translation sets, and can be modelled as one. The thin tilted air layer
-  between them, and its reflections, are left out.
+  between them, and its reflections, are left out. The tutorial on a
+  [wedge interferometer](../../auto_tutorials/free_space/plot_16_wedge_interferometer.rst) scans a
+  delay with such pairs, each modelled as a plate.
 
 This puts numbers on the first two for 0.1 mm of BBO with bare faces, s light at normal
 incidence:
@@ -887,6 +896,10 @@ and at 0.35 rad it turns more than half of it back into pump. On the bench the p
 this, so scan the tilt there as here. The assertions at the end of the loop check that each account
 hands on what the next one is given. Twice the nodes, a time window of 800 fs or a tolerance of 1e-7
 changes none of the digits printed.
+
+The worked example of a
+[frequency tripler](../../auto_examples/crystals/plot_02_frequency_tripler.rst) is a chain at full
+size: 800 nm to 266 nm for 30 fs pulses, with a delay plate and a waveplate between two crystals.
 
 To go on into a fibre, or to bring in a second beam, see
 [launching from an earlier stage](crystals.md#launching-from-an-earlier-stage) and

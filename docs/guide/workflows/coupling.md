@@ -1302,7 +1302,9 @@ place, 20.000 mm.
 
 Where the plate stands, which mode's delay `reference` removes, where `displacement` puts the
 beam, what a radial plane drops, what is refused and what it costs in time and memory are in
-[faces and plates](../free-space/faces-and-plates.md#a-linear-plate).
+[faces and plates](../free-space/faces-and-plates.md#a-linear-plate). The tutorial on a
+[wedge interferometer](../../auto_tutorials/free_space/plot_16_wedge_interferometer.rst) scans the
+delay between two polarisations with three plates.
 
 ## Composing simulations
 

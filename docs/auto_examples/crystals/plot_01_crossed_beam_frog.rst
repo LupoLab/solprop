@@ -397,7 +397,7 @@ physical :math:`q` is minus ``k_x``.
 
  .. code-block:: none
 
-    101 s for 122 runs
+    100 s for 122 runs
     warnings logged by solprop: 0; raised: 0
     50 um: crossed harmonic at most 1.1e-03 of the input
     25 um: crossed harmonic at most 2.8e-04 of the input
@@ -487,7 +487,7 @@ passes what the chosen columns hold.
 
  .. code-block:: none
 
-    crossed harmonic: 1.2808e-07 J/m through the slit, 1.2808e-07 J/m in the columns; spectra differ by at most 1.5e-15 of the peak
+    crossed harmonic: 1.2808e-07 J/m through the slit, 1.2808e-07 J/m in the columns; spectra differ by at most 1.7e-15 of the peak
     fundamental through the slit: 2.0e-10 of the input
 
 
@@ -912,7 +912,7 @@ Runtime
 
  .. code-block:: none
 
-    101 s for both scans; backend native
+    100 s for both scans; backend native
 
 
 
@@ -921,16 +921,16 @@ Runtime
 
 Related reading
 ---------------
-:doc:`/guide/free-space/crystals` explains launching from outside, the exit face and
-the thresholds, none of which has a default; :doc:`/guide/workflows/coupling` the slit
-and the gaps. The :doc:`noncollinear amplifier
-</auto_examples/crystals/plot_00_noncollinear_opa>` crosses two beams of different
-colours.
+:doc:`/guide/free-space/faces-and-plates` explains launching from outside and the exit
+face; :doc:`/guide/free-space/crystals` the thresholds, none of which has a default;
+:doc:`/guide/workflows/coupling` the slit and the gaps. The
+:doc:`noncollinear amplifier </auto_examples/crystals/plot_00_noncollinear_opa>`
+crosses two beams of different colours.
 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (1 minutes 46.787 seconds)
+   **Total running time of the script:** (1 minutes 46.054 seconds)
 
 
 .. _sphx_glr_download_auto_examples_crystals_plot_01_crossed_beam_frog.py:

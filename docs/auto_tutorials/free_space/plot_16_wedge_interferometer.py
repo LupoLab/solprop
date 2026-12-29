@@ -331,8 +331,8 @@ figure.tight_layout()
 # %%
 # Related reading
 # ---------------
-# :doc:`/guide/workflows/coupling` describes the plate, its ``reference`` and its
-# limits.
+# :doc:`/guide/free-space/faces-and-plates` describes the plate, its ``reference`` and
+# its limits; :doc:`/guide/workflows/coupling` the other elements of ``transport``.
 #
 # .. [1] D. Brida, C. Manzoni and G. Cerullo, "Phase-locked pulses for two-dimensional
 #    spectroscopy by a birefringent delay line," *Optics Letters* **37**, 3027 (2012).

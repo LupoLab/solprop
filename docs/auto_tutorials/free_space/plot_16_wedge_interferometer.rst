@@ -472,8 +472,8 @@ sets the resolution. Its step sets the shortest wavelength that is not folded ba
 
 Related reading
 ---------------
-:doc:`/guide/workflows/coupling` describes the plate, its ``reference`` and its
-limits.
+:doc:`/guide/free-space/faces-and-plates` describes the plate, its ``reference`` and
+its limits; :doc:`/guide/workflows/coupling` the other elements of ``transport``.
 
 .. [1] D. Brida, C. Manzoni and G. Cerullo, "Phase-locked pulses for two-dimensional
    spectroscopy by a birefringent delay line," *Optics Letters* **37**, 3027 (2012).
@@ -482,7 +482,7 @@ limits.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 7.646 seconds)
+   **Total running time of the script:** (0 minutes 8.224 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_free_space_plot_16_wedge_interferometer.py:

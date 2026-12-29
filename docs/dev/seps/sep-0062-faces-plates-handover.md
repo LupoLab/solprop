@@ -15,7 +15,7 @@
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phases 1 to 4 built and reported (2026-12-28), Phase 5 (2026-12-29); Phase 6 not started |
+| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phases 1 to 4 built and reported (2026-12-28), Phases 5 and 6 (2026-12-29) |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -3505,7 +3505,7 @@ run of this code; what is inferred is said to be.*
   | V22 | Reported error: calcite, 3 mm, at 0 and 45° $2.477\times10^{-5}$ and $1.752\times10^{-5}$; MgF₂ $1.66\times10^{-6}$; quartz $1.32\times10^{-6}$; cut obliquely, 0.2 mm, quartz $1.154\times10^{-3}$ and calcite $2.126\times10^{-2}$, which both warn. The Cartesian error agrees within 10 % and $2\times10^{-7}$. All stop at 16 azimuths. A ring's energy and its Fresnel mean: $10^{-12}$ | R `test_the_error_is_the_cartesian_one`, `test_a_ring_keeps_its_energy`, `test_a_fresnel_ring_transmits_the_mean` |
   | V23 | Jones matrices $1.8\times10^{-12}$; tilted retardance $1.9\times10^{-12}$; Fresnel moduli $1\times10^{-15}$; 0.968593 against 0.965316 from the isotropic substitution | C `test_waveplates`, `test_tilted_waveplates`, `test_an_extraordinary_wave_does_not_take_the_isotropic_substitution`; L `test_a_waveplate_at_the_central_column` |
   | V24 | MgF₂, $\pm20.09$ fs, the central wave: delay within $2.1\times10^{-10}$ fs, phase slope within $3.3\times10^{-10}$ relative, the held replica's arrival constant to $1.4\times10^{-12}$ relative. On rings the whole beam's phase is within $7.4\times10^{-8}$ rad, the reported error being up to $1.2\times10^{-4}$ | S `test_the_translating_wedge_interferometer`, `test_a_polariser_behind_the_interferometer_shows_its_fringes`; C `test_a_translating_wedge_interferometer` |
-  | V26, transport | A plate, a mirror, a gap, a lens and an aperture with a Gaussian edge, the shift held against in the window: $7.3\times10^{-16}$ (Cartesian) and $8.2\times10^{-16}$ (line); with a super-Gaussian edge of order 4, $2\times10^{-10}$, the edge's sampling; with a hard one 3 to 5 %. `"recentre"` leaves $3.4\times10^{-6}$ of the displacement, and `Recentre()` then finds the energy within $6\times10^{-21}$ m of the axis. Two lobes that a move would wrap are refused at a share of 0.200 | S `test_the_storages_agree_through_a_sequence`, `test_recentring_leaves_the_lateral_colour`; E `test_a_move_that_wraps_is_refused` |
+  | V26, transport | A plate, a mirror, a gap, a lens and an aperture with a Gaussian edge, the shift held against in the window: $7.3\times10^{-16}$ (Cartesian) and $8.2\times10^{-16}$ (line); with a super-Gaussian edge of order 4, $2\times10^{-10}$, the edge's sampling; with a hard one 3 to 5 %. `"recentre"` leaves $3.4\times10^{-6}$ of the displacement, and `Recentre()` then finds the energy within $6\times10^{-21}$ m of the axis. Two lobes that a move would wrap are refused at a share of 0.200 | S `test_the_storages_agree_through_a_sequence`, `test_recentring_the_axial_ray_leaves_the_centroid_beside_it`; E `test_a_move_that_wraps_is_refused` |
   | V26, the warning | The plate named in either storage, +185.8 µm, 2.63 rms radii, a steer of −1.858 mrad; each remedy it names, followed, clears it. A crystal run's walk-off draws it too, as the plane's own | S `test_the_offset_warning_names_the_plate`, `test_the_offset_remedies_clear_the_warning`, `test_the_ledger_forgets_after_recentre`, `test_a_walk_off_in_a_crystal_run_warns_at_a_lens` |
   | V26, not measured before | `Recentre()` against `"recentre"` behind 1 mm of calcite cut at 45°, half the light in each mode: the second centres its mode and leaves the other 106.3 µm away, the first puts them at ∓53.2 µm | S `test_recentre_centres_the_energy_and_the_plate_its_reference` |
 
@@ -3920,6 +3920,132 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   docstrings and 300 of tests: source 2 net lines, docstrings 2, tests 761.
 - **Handoff:** Phase 6 writes the pages and the gallery.
 
+### Phase 6 report — Documentation and gallery
+
+*Written by Claude (Opus 5.6), an AI, on 2026-12-29, from the phase's commits and the records of
+its runs. "Measured" means a run of this code; what is inferred is said to be.*
+
+- **Scope:** phase 6 of §11, 2026-12-29: the pages and examples of §8. Implemented by Claude
+  Opus 5.6 (AI) for Chris Brahms on branches of `feature/sep-0062-faces-plates-handover`:
+  commits 1d2db4242 and 7566f2d93 (the manual), e4fae9cd3 and 034c90fa5 (the FROG example),
+  5de896bcb and cd7b50c6e (the tripler), cf31109b2 and 9096aa34f (the wedge interferometer),
+  6af36c197 (the plate's warning), a41d210db and 6ff8627e9 (links between the manual and the
+  gallery), 483e7e016 (a word in the manual), a280f19ad (the architecture page), 36792a236 (a
+  test's name), the merges between them and the commits of this report.
+- **Delivered:**
+  - A manual page, [Faces and plates](../../guide/free-space/faces-and-plates.md), with every point
+    that §8 lists for it. It ends with a chain that runs in seconds: a pump from air through two
+    BBO crystals with a tilted delay plate between them.
+  - The [crystals](../../guide/free-space/crystals.md) and
+    [coupling](../../guide/workflows/coupling.md) pages keep the calls, one runnable block for each
+    and links; the explanations moved to the new page. The coupling page now says how to check a
+    sharp edge for convergence (V26), and that a plane declared in a port's geometry is taken at its
+    word. The [flux](../../guide/free-space/flux.md) page gives the difference for p-polarised light.
+  - Three gallery pages, each with its committed output: the crossed-beam FROG trace of a chirped
+    30 fs pulse in BBO on a line grid, a frequency tripler, and the delay scan of a
+    translating-wedge interferometer (V24). The last one is a tutorial, since it runs in seconds.
+- **Deviations from the proposal:**
+  - *A frequency tripler takes the place of the two-stage amplifier of §8.* Decided by the author on
+    2026-12-29: it is a simpler example of a chain and well documented in the literature. It takes 30 fs
+    pulses from 800 to 266 nm through a doubling crystal, a delay plate, a waveplate of two MgF₂
+    plates and a tripling crystal, after Höppner *et al.*, *New J. Phys.* **17**, 053020 (2015),
+    doi:10.1088/1367-2630/17/5/053020. The two-stage amplifier stays recorded as V25, in Phase 5.
+  - *The FROG and tripler examples use BBO's measured nonlinear coefficients*, from Shoji *et al.*
+    (1999), doi:10.1364/JOSAB.16.000620. The sign of $d_{31}$ against $d_{22}$ is from Bache *et al.*
+    (2013), doi:10.1364/OME.3.000357. The route needs a symmetric tensor, so $d_{15}$ is set equal to
+    $d_{31}$ (0.03 and 0.04 pm/V measured). The sign of $d_{33}$ is a choice, which the FROG page states.
+- **A fault found and mended.** `WindowDelayWarning` could name the wrong colour behind a plate.
+  In the tripler's design, 266 nm light left the time window behind a BBO plate and the message named 400.8 nm: strong
+  light that moved but stayed was taken for the weak light that left. The share it gave was right.
+  Light that moves by more than half the window now decides the colour if it makes up more than
+  half of what leaves. Otherwise the energy of each colour decides, weighted by a steep power of its
+  move, which covers a pulse that was late already. The regression tests use light at 800, 400 and
+  266 nm in BK7, on line and radial grids. The tripler's case, run again (0.52 mm of BBO with its axis in the face, 1.45 nJ
+  at 266 nm beside 204 µJ at 400 nm and 648 µJ at 800 nm, a window of 683 fs), gives
+  $1.70\times10^{-6}$ of the energy, near 266.3 nm, moved by 585 fs. Two cases that still name the
+  wrong colour are under the limitations.
+- **Checks.** Numbers are from the committed pages unless marked *off the page*.
+
+  | Example | Check | Result |
+  |---|---|---|
+  | FROG | Error against the ideal trace, 50 and 25 µm crystals | 0.00282, 0.00235 |
+  | | The same with the crossing angle's blur and the crystal's filter in the ideal trace | 0.00021, 0.00012 |
+  | | Width of the delay marginal, rms, against the expected one | 38.82 and 38.82 fs; 38.77 and 38.77 fs |
+  | | Asymmetry in the delay, of the peak | $1.4\times10^{-3}$, $5.2\times10^{-4}$; a separate model with walk-off and $d_{\rm eff}$ by direction gives $1.45\times10^{-3}$, $5.3\times10^{-4}$ (*off the page*) |
+  | | 256 against 384 columns, of the peak | $3.4\times10^{-12}$ |
+  | Tripler | Energy at 400 and 266 nm, 75 µm crystal, coated faces | 204 and 41.2 µJ of 852 µJ |
+  | | The same from a separate code with three envelopes, no diffraction (*off the page*) | 203.6 and 41.3 µJ |
+  | | 266 nm energy with bare faces; with a 50 µm crystal | 17.0 µJ; 23.5 µJ |
+  | | The 400 nm light against the 800 nm light at the second crystal, without and with the plate | 108 fs later; 8 fs earlier |
+  | | 32 × 32 points for 24 × 24; a longer time window, finer time step and tighter tolerance | $-2.4\times10^{-8}$; $-1.2\times10^{-5}$ of the 266 nm energy |
+  | Wedges | Delay over ±60.28 fs, and phase at the carrier, against the closed forms | 0.018 as; $4.4\times10^{-5}$ rad |
+  | | The same for a beam ten times wider | $2.2\times10^{-4}$ as; $4.4\times10^{-7}$ rad (*off the page*) |
+  | | The pulse's spectrum recovered from the interferogram, of the peak | $6.8\times10^{-6}$ |
+
+  - The trace is symmetric in the delay and cannot show its sign. The sign is read from the two
+    fundamentals at the exit: at a delay of 40 fs they arrive at −19.95 and +20.08 fs.
+  - The measured tripler gave 200 µJ at 400 nm and 20 µJ at 266 nm. The beam's radius on the
+    crystals is not published and was chosen to give the 400 nm energy, so only the 266 nm energy
+    compares anything, and that to a factor of two.
+  - In the manual's chain, twice the nodes, a window of 800 fs or a tolerance of $10^{-7}$ change none
+    of the printed digits.
+  - No warning is left in the output of the three pages.
+- **Corrections to figures of the earlier reports**, which are left as they stand:
+  - *Phase 1: the 17.8 fs* between 515 and 800 nm over 0.5 m of air at 1 bar is 17.74 fs. The manual has 17.7.
+  - *Phase 3, V9: the $3.4\times10^{-6}$ between a glass plate's ray and the beam's centroid is not the
+    lateral colour.* It is 0.63 nm of 185.8 µm, for a 100 µm waist, 30 fs and 800 nm on a Cartesian
+    grid. From the closed form of the ray's shift, the spread of the beam's angles gives
+    0.65 nm and that of its colours −0.02 nm. On a line, which has angles in $x$ alone, it is 0.48 nm.
+    At 1030 nm the colours give more, −0.73 nm. The sum agrees with `transport` to 0.01 nm for waists of
+    100, 300 and 1000 µm at both wavelengths. The displacement and its test are right; the manual gives the cause.
+- **Limitations of the plate's window warning.** The share it gives is right in each case.
+  - It names the wrong colour where weak light was late already and leaves by a move of less than half the
+    window, beside strong light that stays. In BK7 with a window of 512 fs, 266 nm light with
+    $2\times10^{-6}$ of the energy, 0.25 windows late and moved by 0.45, leaves, and the message names
+    399 nm.
+  - It does so too where strong light was early, moves by more than half the window and stays
+    inside: 400 nm light, 0.35 windows early and moved by 0.6, is named in place of the 800 nm light that
+    leaves with $10^{-3}$ of the energy.
+  - No test covers the colour named for light that leaves the window in $x$ or $y$.
+- **Limitations of the pages:**
+  - The tripler leaves out the Kerr effect and two-photon absorption. The page estimates them: up to
+    about 0.3 rad of phase for the 800 nm light and up to four times as much for the 400 nm light, and
+    a loss of the order of 10 % of the 266 nm light. For the last, the coefficient for a 266 and a
+    400 nm photon was not found, and that for two of 264 nm stands in.
+  - The tripler has no air gaps. Air delays the 400 nm light by 78 fs per metre.
+  - The FROG example is on a line: nothing varies along $y$, and energies are per metre.
+  - The wedge pairs are modelled as plane-parallel plates. The tilted air layer between two wedges
+    is left out; at 100 µm and 7° it would add some 0.05 rad between the two polarisations [derived].
+  - The new page takes several of its numbers from the earlier reports, among them the time and
+    memory of a plate; the 9 GB for $256^2$ nodes is scaled from smaller planes, not measured.
+  - optmat has no nonlinear tensors, so the two examples hold the coefficients themselves
+    ([#1049](https://github.com/LupoLab/solprop/issues/1049)).
+- **Local tests** on macOS arm64: `tests/coupling` with the mended warning, 1157 passed; every
+  code block of the new page and of the crystals and coupling pages runs; the manual builds with
+  warnings as errors.
+  The whole suite with the current `main`: **[full run: to be filled in]**.
+- **Open questions:** all are closed but two, which the proposal leaves to later work.
+  - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
+    **[issue number: to be filled in]**
+  - Q17: launches at large tilts against the admitted cone. **[issue number: to be filled in]**
+- **Cost:** §6.9 expected about 900 lines of manual pages and three examples of about 200 lines.
+
+  | Part | Lines | Time to run |
+  |---|---|---|
+  | *Faces and plates* | 909 | 14 s |
+  | Crystals; coupling; flux; index of the section | −208; −84; +2; +7 | — |
+  | FROG example, 122 runs | 631 | 1 min 46 s |
+  | Tripler | 572 | 4 min 42 s |
+  | Wedge interferometer, 121 positions | 339 | 8.2 s |
+  | The plate's warning: source; docstrings; tests | 9; 8; 52 | — |
+
+  The examples took more than twice the lines expected, since each also holds what it is compared
+  with and what it leaves out. Source and docstrings are net lines as `poe size` counts them. The
+  examples ran on a laptop with 18 cores, on the native CPU build with default threads and with other
+  work on the machine; the page's time is with four threads.
+- **Handoff:** this was the last phase. What remains before `Final` is the review of the
+  implementation pull request and the issues named under *Open questions*.
+
 ## Part III — History
 
 - 2026-12-18: Drafted. Tracking issue [#1054](https://github.com/LupoLab/solprop/issues/1054).
@@ -4286,6 +4412,10 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   `PlanarInterface(model=)`, whose default keeps today's coefficient, and Q19 by
   `ThinLens(axis=)`. The report lists where the code departs from §4.2, §4.4, §4.6, §5.4,
   §5.5, §7 and §9; Part I is unchanged. Recorded by Claude (Opus 5.6), an AI.
+- 2026-12-29: Phase 6 built and reported in Part II, after Phases 3 to 5. The author replaced §8's
+  two-stage amplifier example by a frequency tripler. The report corrects one figure of the Phase 1
+  report and the cause of one in the Phase 3 report; Part I is unchanged. Recorded by Claude
+  (Opus 5.6), an AI.
 
 ### AI review — 2026-12-21
 

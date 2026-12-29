@@ -501,9 +501,9 @@ figure.tight_layout()
 # Bare faces
 # ----------
 # So far every face had an ideal coating (``"reflectionless"``). With bare faces
-# (``"fresnel"``) each one reflects :math:`(n-1)^2/(n+1)^2` of the light: 5 to 7 % at
-# the six BBO faces and about 2.5 % at the four of MgF₂. ``transport`` returns an
-# account of the plates; what it was given is what left the first crystal.
+# (``"fresnel"``) each one reflects :math:`(n-1)^2/(n+1)^2` of the light: 4.9
+# to 6.6 % at the six BBO faces and 2.5 to 2.7 % at the four of MgF₂. ``transport``
+# returns an account of the plates; what it was given is what left the first crystal.
 
 face = "fresnel"
 bare, _ = transport(double(face=face), [no_266])
@@ -563,3 +563,10 @@ for name, options, rtol in (
 # known to us. With the same one, doubled for unlike photons, the 400 nm light at its
 # peak of 30 GW/cm² would absorb about 10 % of the 266 nm light in half of the 75 µm
 # crystal. That is a size to expect, not a result.
+
+# %%
+# Related reading
+# ---------------
+# :doc:`/guide/free-space/faces-and-plates` explains the faces, the plates with their
+# ``reference`` and a shorter chain; :doc:`/guide/free-space/crystals` the crystal runs;
+# :doc:`/guide/workflows/coupling` what else ``transport`` can put between two stages.
