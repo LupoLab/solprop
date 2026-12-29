@@ -4028,6 +4028,16 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   one compares two runs bit for bit, the other missed its tolerance of $10^{-6}$ by 10 %. Neither came
   back, alone, with the same random seed or under load; the cause is not established
   ([#869](https://github.com/LupoLab/solprop/issues/869) may be related).
+- **Corrections to earlier phases, made after this one** (e5b6b198a, 7c29fbdad, e1797060a, 758d0e73b,
+  5eafd9dd5). The whole suite on 31de6888c, which holds them: 28999 passed, 59 skipped, 5 expected failures.
+  - A plane that holds light outside its own grid's active band is refused at a hand-over, by `couple` and
+    by `regrid`, which with `crop_band=True` removes and counts it. Its energy read zero there, so
+    the check of the medium passed, and a crystal run with a wider band launched the light. Bare mode
+    powers, which need no medium, are still admitted. `regrid` evaluates a plane's metric again when
+    only the band changes.
+  - A plane whose field outside its samples is unknown is refused before a `LinearPlate`, as it was before a
+    `FreeSpace`, and at a launch into a crystal, which §5.6 does not list.
+  - A position that is NaN or infinite is refused where a saved plane is chosen; it read the first plane.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     **[issue number: to be filled in]**
