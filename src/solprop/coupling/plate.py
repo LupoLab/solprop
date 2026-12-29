@@ -95,6 +95,8 @@ __all__ = ["LinearPlate"]
 
 _BLOCK = 16384
 """Plane waves solved in one call, whatever the thread count."""
+_UNMOVED = 1e-12
+"""Displacement that counts as none, m: the solver leaves some 1e-20 of its rounding."""
 _UNMODELLED: Final = 1e-4
 """Energy share above which light that the plate cannot carry is refused."""
 _LARGEST_LOSS: Final = 1e-4
@@ -450,7 +452,10 @@ class LinearPlate:
             delay=delay,
             phase=phase,
             moved=moved,
-            removed=(0.0, 0.0) if self.displacement == "window" else moved,
+            # A shift of rounding stays in the field, exactly, and is not written down.
+            removed=(0.0, 0.0)
+            if self.displacement == "window" or max(map(abs, moved)) <= _UNMOVED
+            else moved,
         )
 
     def _check_losses(self, light: "_Light", bins: np.ndarray) -> None:
@@ -789,7 +794,7 @@ class LinearPlate:
             "translation": normal[:2],
             "held_shift": held,
             "side_shift": nowhere if recentred else frame.moved,
-            "recentred": frame.moved if recentred else nowhere,
+            "recentred": frame.removed if recentred else nowhere,
         }
         return {"axial_advance": normal[2]} | {
             f"{name}_{axis}": pair[at]

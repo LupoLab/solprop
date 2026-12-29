@@ -56,8 +56,9 @@ object that is not a medium, an orientation or a table of branches) may raise
   :class:`~solprop.crystal.launch.CrystalLaunch`, the light launched into a crystal:
   beams on named branches or as laboratory ``x``/``y`` fields, each requesting an
   energy (section 5.2); beams from outside an entrance face
-  (:class:`~solprop.crystal.launch.ExternalBeam`) and sampled fields inside the
-  crystal (:class:`~solprop.crystal.launch.SampledLaunch`; SEP 62 sections 5.2 and
+  (:class:`~solprop.crystal.launch.ExternalBeam`), sampled fields inside the
+  crystal (:class:`~solprop.crystal.launch.SampledLaunch`) and field planes of an
+  earlier stage (:class:`~solprop.crystal.launch.PlaneLaunch`; SEP 62 sections 5.2 and
   5.3); its realisation on a run's grid is
   :func:`solprop.translate.crystal_launch.crystal_launch_state`.
 - **The face**: :mod:`~solprop.crystal.face`, a plane face between an isotropic medium
@@ -140,7 +141,12 @@ from solprop.crystal.gauge import (
     optic_axes,
 )
 from solprop.crystal.labels import BranchLabel, LabelRule, label_rule, root_of_label
-from solprop.crystal.launch import CrystalLaunch, ExternalBeam, SampledLaunch
+from solprop.crystal.launch import (
+    CrystalLaunch,
+    ExternalBeam,
+    PlaneLaunch,
+    SampledLaunch,
+)
 from solprop.crystal.limits import (
     branch_coupling,
     cascading_phase_rate,
@@ -206,6 +212,7 @@ __all__ = [
     "MaskedBranches",
     "MaskedKeywords",
     "PhaseMatch",
+    "PlaneLaunch",
     "SampledLaunch",
     "anchor_signs",
     "apply_gauge",

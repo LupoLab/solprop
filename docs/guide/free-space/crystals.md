@@ -183,8 +183,8 @@ model's range is refused by name.
 
 ### The launch
 
-A {py:class}`~solprop.crystal.launch.CrystalLaunch` member is one beam or one sampled
-field, launched one of four ways:
+A {py:class}`~solprop.crystal.launch.CrystalLaunch` member is one beam, one sampled
+field or one field plane, launched one of five ways:
 
 - **On a branch, by label**: `CrystalLaunch.ordinary(beam)`, `.extraordinary`, `.slow`,
   `.fast`, or `.branch(label, beam)` with `"in_plane"` and `"out_of_plane"` for a biaxial
@@ -206,6 +206,9 @@ field, launched one of four ways:
   of the crystal ([below](#launching-from-outside-the-crystal)).
 - **As a sampled field** inside the crystal: `CrystalLaunch.sampled(...)`, an array used
   as given and never rescaled ([below](#launching-a-sampled-field)).
+- **As a field plane** of an earlier stage, through the entrance face:
+  `CrystalLaunch.plane(plane)`, also as given, at its true place and time
+  ([below](#launching-from-an-earlier-stage)).
 
 Members of every kind combine with `+`, and a launch of several members, or of one that is
 not on a named branch, states its frame. The rest of this section is about the first two
@@ -407,9 +410,10 @@ exit face, on a line or Cartesian grid ([below](#the-field-outside-the-crystal))
   The face uses the real part of its index, so its loss must be small where the light is:
   the launch is refused when
   $|\mathrm{Im}\,n_a|/(\mathrm{Re}\,n_a\cos^2\theta)$, averaged over the energy of all the
-  beams from outside, exceeds 1e-4. Loss at wavelengths that hold no light does not count,
+  light from outside, exceeds 1e-4. Loss at wavelengths that hold no light does not count,
   so a real glass such as fused silica can be the outside medium. A run needs an `entrance`
-  only for members from outside, and only they cross it.
+  only for beams from outside and [field planes](#launching-from-an-earlier-stage), and only
+  they cross it.
 
 **Sizing the grid.** A beam at an angle needs more of the grid than one along $z$:
 
@@ -761,6 +765,178 @@ near, _ = transport(kept, [FreeSpace(1e-3, air)])  # 1 mm behind the crystal
 
 The result is the same, to the last bit, as from the plane that was not saved.
 
+### Launching from an earlier stage
+
+`CrystalLaunch.plane` launches a field plane: the exit of another crystal, or of a fibre
+brought into free space, or whatever `transport` returns. This sends the light that left the
+crystal above into a second one, 1 mm of air behind it. A crystal is as long as its grid says,
+and the plane's grid carries the length of the stage that made it, so state the new crystal's
+with `replace` even where, as here, the two are equal:
+
+```python
+arriving, _ = transport(exit_plane, [FreeSpace(1e-3, air)])
+next_stage = Simulation.from_crystal(
+    replace(arriving.grid, length=length),  # this crystal's length
+    LineGrid(200e-6, 270),  # the plane's own line
+    medium,
+    CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+    CrystalLaunch.plane(arriving),
+    entrance=Face(air, "fresnel"),
+    frame=CrystalFrame.branch("ordinary", wavelength=wavelength),
+    thresholds=replace(thresholds, cutoff_fraction=1.55),  # as before
+    settings=SimulationSettings(
+        controller=PIController(rtol=1e-4, atol=0.0),  # illustrative tolerance
+        save_planes=[0.0, length],
+    ),
+    mask_warning=None,
+)
+(account,) = next_stage.crystal_report().launch_members
+print(
+    f"{account.given * 1e6:.1f} uJ/m arrives, {account.reflected * 1e6:.1f} reflected"
+)
+closed = account.launched.sum() + account.reflected + account.cut
+assert abs(closed / account.given - 1) < 1e-12
+assert abs(account.given / leaving.transmitted.sum() - 1) < 1e-9
+```
+
+- **It is used as given.** The plane must be on the run's own time samples and transverse grid
+  ({py:func}`~solprop.coupling.remap.regrid` changes the first), and in the medium outside the
+  entrance face. It is never rescaled: to change its energy, put an
+  {py:class}`~solprop.coupling.elements.Attenuator` before the crystal. A radial plane goes onto a
+  Cartesian grid first.
+- **Its axes are the run's.** The crystal's orientation is stated against the plane's own $x$,
+  $y$ and normal. A {py:class}`~solprop.coupling.elements.Mirror` on the way turns them, and with them
+  the sign of $d_\mathrm{eff}$ that the light meets.
+- **Several beams.** Combine planes with `+`, with each other or with beams from outside:
+  `CrystalLaunch.plane(signal) + CrystalLaunch.plane(pump)`. The first plane sets the run's axis
+  and its time origin. Every later plane enters at its true place and time relative to the first:
+  moved by its path origin and its held shift, delayed by its `reference`, with its carrier
+  phase. Beams that are not planes lie where they are asked for, about the first plane's axis
+  and its $t=0$. The planes must share their axes, lie on one plane to 1 nm along the normal
+  (the report gives what was left as the **axial mismatch**), and be calibrated in phase and
+  delay. A beam that was [built on its own](#a-beam-built-on-its-own) is stated on the first
+  plane.
+- **The window must hold them.** Moves in place and time are periodic, so a plane that would
+  leave the window on one side and come back in on the other is refused. At most 1e-4 of its
+  energy may cross the window's edge or end, and at most 1e-4, or what was there already, may
+  end in the outer band or the time collar.
+- **What is cut.** Light off the crystal's sample mask is cut; `cut` in the account is its
+  energy, so `given` is the sum of `launched`, `reflected` and `cut`. `removed_share`, which
+  `launch_budget` judges, is a share of the field's norm instead, and counts evanescent light,
+  which carries no energy. Light outside the product box is *kept*, since the run that made the
+  plane held it too: a crystal split in two gives the result of the whole one, if every run has
+  the same absorber. The rate of the default one follows the run's own length, so give every
+  stage the whole run's, `absorber=whole.settings.absorber`. `outside_box` is
+  its share, and more than 1e-6 (or the launch budget, if larger) is warned about: it can fold
+  back onto the grid, and needs a finer line from the first stage on.
+- `crystal_exit` of such a run lies on the run's axis, further along it by the length run. Its
+  `reference` is the first plane's plus what the crystal adds, so it is timed from the same
+  origin as light that went round the crystal, and is calibrated if the first plane was.
+
+(a-beam-built-on-its-own)=
+
+**A beam built on its own.** The signal above has come some way, and its plane says so: its path
+origin lies behind the first crystal and its `reference` holds the time taken. A pump made with
+`PlaneGeometry(0.0)` has come no way at all, and is refused beside it, first for its place and then
+for its time. State it on the signal's plane and clock, with the delay you want between them:
+
+```python
+from solprop.coupling import FieldPlane, PlaneGeometry, PlaneReference
+
+pump = FieldPlane.from_pulse(
+    SpatialPulse(
+        GaussianPulse(wavelength=wavelength, fwhm=50e-15, energy=1e-4),  # 0.1 mJ/m
+        60e-6,
+        jones=(1.0, 0.0),
+    ),
+    arriving.grid,
+    PlaneGeometry(0.0),
+    space=LineGrid(200e-6, 270),
+    medium=air,
+)
+delay = 20e-15  # the pump arrives 20 fs after the signal
+pump = replace(
+    pump,
+    geometry=replace(arriving.geometry, held=(0.0, 0.0)),  # on the signal's axis
+    reference=arriving.reference.plus(PlaneReference(0, delay)),
+)
+both = next_stage.with_input(CrystalLaunch.plane(arriving) + CrystalLaunch.plane(pump))
+print(both.crystal_report())
+```
+
+The pump is then centred on the axis of the signal's path, not on a signal that is held aside, and
+its samples are read along the signal's own $x$ and $y$.
+
+**Another launch into the same crystal.** `couple(plane, port, model="crystal")` checks a plane
+against the run's {py:meth}`~solprop.driver.simulation.Simulation.input_port` and returns the
+same `CrystalLaunch`, bound to that port.
+{py:meth}`~solprop.driver.simulation.Simulation.with_input` launches it, or any other
+`CrystalLaunch`, without solving the crystal's branch tables again:
+
+```python
+from solprop.coupling import couple
+from solprop.coupling.elements import Attenuator
+
+weaker, _ = transport(arriving, [Attenuator(0.5)])
+launch = couple(weaker, next_stage.input_port(), model="crystal")
+half = next_stage.with_input(launch)
+(weaker_account,) = half.crystal_report().launch_members
+assert abs(weaker_account.given / account.given - 0.5) < 1e-12
+```
+
+- The frame, the face and the stated `launch_budget` are the first run's. The account, the record
+  and the resume key are the new launch's.
+- {py:meth}`~solprop.driver.simulation.Simulation.runner` takes the same launches one after
+  another on [one backend](../setup/running.md#many-inputs-one-backend-the-runner).
+- A split temporal collar limits the step to how fast the launched light walks off.
+  `with_input` finds that limit again for each launch. A runner keeps one step limit, and refuses
+  a launch that needs another: build its simulation with a `dz_max` below them all.
+- A collar at the transverse grid's edge stays the first launch's, through a chain of
+  `with_input` too. A launch that spreads beyond the band it was made for is warned about, and
+  one it cannot absorb is refused. The band is in the resume key (`collar_band`), so such a run
+  and one built afresh do not resume each other.
+- A plane-wave crystal run has no input port, but takes a `CrystalLaunch` of pulses in the same
+  way.
+
+**A chain of stages** is these calls one after another: `crystal_exit`, `transport` through
+plates, lenses and gaps, then the next crystal, or `couple` into a fibre. Two rules hold it
+together.
+
+- **State the geometry for a fibre, not for a crystal.** A guide or a free-space run has its
+  entrance at the place its port says, so tell `transport` that the path ends there, with
+  `geometry=port.geometry`. A crystal run takes its axis from the first plane it is given. Leave
+  the planes as `transport` returns them: put into the port's coordinates, two beams lose the
+  distance between their paths.
+- **Four accounts follow the energy**, each to rounding, and what one hands on the next is given:
+
+  | stage | what it is given | where it goes |
+  |---|---|---|
+  | exit face, `crystal_exit` | `inside` | `transmitted`, `reflected`, `totally_reflected` |
+  | plates, lenses and gaps, `transport` | `energy_in` | `energy_out`, `specified_loss`, `removed`, `approximation_error` |
+  | into a crystal, `crystal_report().launch_members` | `given` | `launched`, `reflected`, `cut` |
+  | into a fibre, `couple(...).report` | `incident_energy` | `captured_energy`, and what the modes do not take |
+
+  `regrid` with `truncate` or `crop_band` sits outside them: it reports what it drops itself. A
+  polarisation that a fibre run does not carry is not captured either: an ordinary wave along $y$
+  gives an efficiency of zero in a run of one polarisation along $x$, and no error.
+
+  The accounts of a crystal's launch members are each member's own. Members of one colour on one
+  branch interfere, so together they can launch anything from nothing to twice their sum: two
+  equal ones launch four, two or no times the energy of one at a carrier phase of 0, $\pi/2$ or
+  $\pi$ between them. The report gives the energy that the run starts with as **launched together**,
+  beside the members' sum.
+
+A crystal launch is exact at any angle. A coupling into a fibre under `scalar_paraxial` is not:
+light steeper than $\theta_*$, where $1-\cos\theta_*$ is an eighth of `model_error`, counts in full
+against the budget ([tilted beams](../workflows/coupling.md#the-admission-budget-and-the-report)). A
+beam within the budget can still couple almost nothing, and the report's efficiency is the only
+sign of it.
+
+A beam from a radial run goes through
+[`to_cartesian`](../workflows/coupling.md#a-radial-plane-on-a-cartesian-grid) before a crystal. Its
+spacing there must hold the light in the *crystal's* product box as well, which ends at
+`product_margin` $\times\,\pi/\Delta x$, not at $\pi/\Delta x$: watch `outside_box`.
+
 ### A beam that leaves at an angle
 
 A crystal's grid is narrow, and a tilted beam soon walks off it. The tilted run above leaves at
@@ -998,12 +1174,17 @@ print(report)
   share is of its norm in the active band, and the beam was then rescaled to its requested
   energy; for a beam from outside it includes the light that no column of the grid holds.
   A sampled field's share is of the whole array's norm, over every bin, and the field was
-  not rescaled. Also the largest 2 × 2 condition number of the projection of laboratory
-  fields, 1 when there are none.
+  not rescaled, nor is a field plane. Also the largest 2 × 2 condition number of the
+  projection of laboratory fields, 1 when there are none, and the run's length.
+- **Run axis**, for a launch from field planes: the first plane's path origin, normal and $x$
+  axis; and, with two planes or more, their **axial mismatch**.
 - **Launch member**, one row for each: its energy as given, what the entrance face
   reflected, the energy on each branch, its removed share and, for a beam from outside, the
-  wave normal inside per carrier and branch
+  wave normal inside per carrier and branch; for a field plane, the energy cut at the mask and
+  the share outside the product box
   ([the account](#launching-from-outside-the-crystal)).
+- **Launched together**, for several members: the energy the run starts with, beside the sum of
+  the members' own. Members of one colour on one branch interfere, and the two then differ.
 - **Kerr term**, when the medium has one: its `chi3` in m²/V² with its source, and the
   **Kerr index** the model applies to each forward branch, slow first, in m²/W
   ([below](#the-kerr-term)). This index is part of the model; the feedback index beside
@@ -1954,8 +2135,7 @@ names the build and the two remedies: a CPU or CUDA build of solprop-native, or
 `backend='numpy_ref'`.
 
 On every backend, the multistep integrator, the polarisation taper and
-`Simulation.runner()`, `input_port`, `with_input` and `with_mixture` are refused by name
-on this route, and so is every setting the route does not take, such as
+`Simulation.with_mixture` are refused by name on this route, and so is every setting the route does not take, such as
 `interpolate_planes`, `step_planes`, `stretch` and `interval_cap`, unless left at its
 default.
 
@@ -1992,6 +2172,14 @@ where their results are kept. What has been measured so far:
 - **The Kerr term's carrier groups on an envelope grid** (V-K2, V-K3): the energy
   exchange between a wave and its third harmonic, and the doubly conjugated group on
   the mask, against the field grid's pass and run.
+- **Light handed from stage to stage** (SEP 62 §7, V11, V13, V25, V30). A crystal split in two
+  gives the whole one's field to 1.4e-10, at a step tolerance of 1e-8, with and without the Kerr
+  term. Two crystals with a waveplate between them, all four faces bare, transmit the product of
+  the four normal-incidence transmittances to 3e-9 in each of three bands, and every account
+  closes to rounding. A crystal's exit focused into a capillary couples what a quadrature of the
+  paraxial beam gives, to 9e-6. These are runs on the reference backend. On the native backend one
+  split run has been compared, over ten fixed steps, and agrees to 3e-16 of the peak. Not
+  covered in a chain: biaxial crystals, and envelope grids.
 
 ## Reading the output
 

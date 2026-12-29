@@ -601,6 +601,12 @@ def test_a_handed_over_state_may_fill_columns_outside_the_box(kind):
         held_to_box.validate()
 
 
+@pytest.mark.parametrize("flag", [1, None, np.True_, "yes"])
+def test_a_handed_over_flag_that_is_not_a_bool_is_refused(flag):
+    with pytest.raises(TranslationError, match=r"handed_over must be a bool, got a"):
+        _assemble("line", handed_over=flag)
+
+
 @pytest.mark.parametrize("kind", _KINDS)
 def test_the_handed_over_flag_changes_no_array(kind):
     # The flag changes what is checked, not what runs: for a launch inside the box the
@@ -725,7 +731,7 @@ def test_transverse_design_reads_only_the_grid_and_the_index():
     # the reference dispersion's time grid and its medium's index alone, so the
     # reference medium standing in for the crystal sets nothing else.
     space = _COLLAR_LINE
-    reference = assembly._reference_dispersion(_MEDIUM, _GRID, _FRAME)
+    reference = assembly.reference_dispersion(_MEDIUM, _GRID, _FRAME)
     medium = _SpyMedium(material=reference.medium.material)
     spy = _SpyDispersion(medium, reference.grid, reference.frame)
     launch = _launch(space)
@@ -756,11 +762,11 @@ def test_transverse_design_reads_only_the_grid_and_the_index():
 def test_reference_dispersion_takes_the_least_index_at_the_frame():
     # The least principal index at the frame's frequency: 1.5 of (1.5, 1.6, 1.7), and
     # 1.55 of the uniaxial (1.66, 1.55) at a branch frame's wavelength.
-    reference = assembly._reference_dispersion(_MEDIUM, _GRID, _FRAME)
+    reference = assembly.reference_dispersion(_MEDIUM, _GRID, _FRAME)
     assert reference.medium.material is _MEDIUM.permittivity[0]
     uniaxial = uniaxial_medium(1.66, 1.55)
     frame = CrystalFrame.branch("slow", wavelength=1e-6)
-    reference = assembly._reference_dispersion(uniaxial, _GRID, frame)
+    reference = assembly.reference_dispersion(uniaxial, _GRID, frame)
     assert reference.medium.material is uniaxial.permittivity[2]
 
 
@@ -783,10 +789,10 @@ def test_reference_dispersion_reads_the_index_at_the_branch_frames_wavelength():
         n_o = math.sqrt(float(medium.principal_permittivity(omega)[0, 0]))
         assert (n_o < 1.55) is below, (wavelength, n_o)
     assert _GRID.reference_wavelength == 1e-6
-    at_grid = assembly._reference_dispersion(medium, _GRID, CrystalFrame.direct(_BETA1))
+    at_grid = assembly.reference_dispersion(medium, _GRID, CrystalFrame.direct(_BETA1))
     assert at_grid.medium.material is medium.permittivity[2]
     frame = CrystalFrame.branch("ordinary", wavelength=1.6e-6)
-    at_frame = assembly._reference_dispersion(medium, _GRID, frame)
+    at_frame = assembly.reference_dispersion(medium, _GRID, frame)
     assert at_frame.medium.material is medium.permittivity[0]
 
 

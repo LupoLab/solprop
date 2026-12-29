@@ -657,13 +657,16 @@ class OutputSpacingWarning(SolpropWarning):
 
 
 class OffAxisWarning(SolpropWarning):
-    """A lens, aperture or mask on the path axis meets a beam that lies off it.
+    """A lens, aperture, mask or guide on the path axis meets a beam that lies off it.
 
     Issued by :func:`solprop.coupling.transport`, at most once for each element, where
     the beam's centroid is more than a tenth of its rms radius from the axis and the
     element has no stated centre (SEP 62 section 5.5). The remedies are to bring the
     beam back onto the axis, or to state the element's centre. The message's figures are
     along the plane's own axes, which a mirror turns with the beam.
+    :func:`solprop.coupling.coupler.couple` issues it, by the same limit, where a
+    guide's port takes a plane that holds the beam's displacement
+    (:attr:`solprop.coupling.plane.PlaneGeometry.held`).
     """
 
 

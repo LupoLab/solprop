@@ -52,9 +52,9 @@ print(PlaneGeometry(0.0).held, PlaneGeometry(0.0, held=(1.858e-4, 0.0)).held)
 
 A free-space gap keeps the shift and a mirror images it with the pattern. A lens or an
 aperture [acts about the path axis](#elements-act-about-the-path-axis), so it meets the beam
-where it really is, and `Recentre()` puts the beam back on the axis. `couple` does not
-move the beam by it: a plane that holds a shift is refused by name, rather than launched on
-the entrance's axis, where the beam is not.
+where it really is, and `Recentre()` puts the beam back on the axis. `couple` moves the
+field by it into the receiving run's window
+([below](#a-beam-off-the-ports-axis)), so the beam enters where it is.
 
 **The reference.** A run's spectrum is stored in its moving frame: the linear operator
 removed $R(\omega,z) = \beta_0(z) + \beta_1(z)(\omega - \omega_o)$ (the
@@ -182,6 +182,76 @@ exterior is unknown, is not extended into a larger window unless `truncate=True`
 declares it zero outside. Nothing is ever renormalised: a conversion does not recover
 clipped, aliased or absorbed light. `delay=` and `phase=` change the reference: a later
 delay moves the record earlier in its window, with the absolute field unchanged.
+
+## A radial plane on a Cartesian grid
+
+A radial run is far cheaper than a Cartesian one, but some stages have no radial form: a
+crystal, a tilted element, a beam off the axis. White light made in a plate on a radial
+grid can still seed a crystal, because
+{py:func}`~solprop.coupling.cartesian.to_cartesian` puts a radial plane on a
+{py:class}`~solprop.grid.FreeGrid`. The two-dimensional transform of a round field depends
+on $|\kappa|$ alone and is its Hankel transform, so each Cartesian column takes
+
+$$
+\tilde E(\boldsymbol\kappa)=2\pi\int_0^R E(\rho)\,J_0(|\boldsymbol\kappa|\rho)\,\rho\,d\rho
+$$
+
+with the radial grid's own nodes and weights. Nothing is interpolated or renormalised. The
+temporal grid, the reference, the geometry and the medium stay, and a scalar plane stays
+scalar, polarised along its x axis.
+
+```python
+from solprop.coupling import FieldPlane, PlaneGeometry, to_cartesian
+from solprop.grid import EnvelopeGrid, FreeGrid, RadialGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+seed = FieldPlane.from_pulse(
+    SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 100e-6),
+    EnvelopeGrid.from_limits(1.0, 800e-9, (600e-9, 1.2e-6), 200e-15),
+    PlaneGeometry(0.0),
+    space=RadialGrid(600e-6, 96),
+    medium=SpatialMedium(),
+)
+square, report = to_cartesian(seed, FreeGrid(400e-6, 32, 400e-6, 32))
+print(square.kind, report.energy_out / report.energy_in)
+print(report.window_loss, report.band_loss, report.source_edge)
+```
+
+Size the Cartesian grid by the light at this plane, not by the grid its run needed: the
+half-width holds the beam, and the spacing is at most $\lambda/(2n\sin\theta)$ for the
+steepest wave to keep, at the angle $\theta$ in a medium of index $n$. Collimate or image
+the beam with `transport` on the radial plane first, and convert last. The
+{py:class}`~solprop.coupling.cartesian.CartesianReport` gives the energy on both sides and
+what the grid could not hold, in total and for each frequency: a weak wing of a broad
+spectrum can lose most of its light within a small total. The same holds for the radial
+grid itself. `report.edge_spectrum` is, for each frequency in `report.omega`, the share of
+its own content near the end of the radial grid's band, and a colour with a large share is
+not resolved even when the total, `source_edge`, passes. Look at the seed's own colours; a
+frequency that holds only noise has a large share by nature.
+
+A conversion is refused, with the cause named, for the first of these that fails:
+
+- **The radial grid does not resolve the field.** More than $10^{-4}$ of the field, weighted
+  by $n|E|^2$, lies above 0.9 of the radial grid's own band. No option lifts this, since no
+  Cartesian grid repairs it: rerun the radial stage with more nodes. Light that a run made
+  far beyond its band has already folded to smaller angles, where the test cannot tell it
+  from light that belongs there, and a wave at the very end of the band vanishes at every
+  node, so check a radial run by refining it.
+- **The window.** More than `tolerance`, $10^{-4}$ by default, lies outside the requested
+  half-widths. In a long, narrow window the light outside can fold onto a node from several
+  periods, and the share is counted once for each.
+- **The band.** More than `tolerance` of the energy is in waves steeper than the spacing
+  holds. A larger `tolerance` leaves them out, as a sharp angular filter does, and reports
+  them.
+- **Grazing waves.** The flux of p-polarised light per $n|E|^2$ grows as $1/\cos\theta$, and
+  the two grids' sums of it differ by more than `tolerance`. It takes a focus of about half a
+  wavelength. Remove the steep and the evanescent light on the radial plane, with
+  `FreeSpace(0.0, medium, band_limit=1.2)` (an angle in rad) in a window wide enough for the
+  cut beam, or raise `tolerance`.
+- **The norm.** $n|E|^2$, summed over each plane, changes by more than the losses allow, as
+  for a field that fills the radial window up to its wall. Use more radial nodes or a wider
+  radial window; if the norm falls, a finer Cartesian spacing can also be the remedy.
 
 ## Saving a plane to a file
 
@@ -430,6 +500,77 @@ approximate models omit, measured by the test suite against independent physics:
 A pair outside its envelope's range is refused, not extrapolated; bins of a covered pair
 whose $\delta$, V or contrast leave the range carry an unbounded discrepancy, so their share of
 the incident energy is added to the item in full.
+
+**Tilted beams.** The cone above is the only limit on light at an angle, and the budget is a
+share of the *incident* energy, so it says nothing of how much is coupled. A 48 µm beam into
+the fundamental mode of a 75 µm capillary, under `model_error=0.01` ($\theta_*$ = 50 mrad),
+is admitted at a tilt of 25 mrad with 0.29 of its budget used and couples
+$4.6\times10^{-7}$ of its energy: the report's launched share is the only sign. At 45 mrad
+the beam's own spread crosses the cone, and it is refused. Light all s or all p reaches the
+`source metric`'s limit at the same angle $\theta_*$. `same_basis` is exact at any angle
+and has no cone.
+
+### A beam off the port's axis
+
+A port acts about the plane's path axis, as [an element
+does](#elements-act-about-the-path-axis). A Cartesian or line plane that holds a shift
+(`plane.geometry.held`) is moved by it into the window before any model, once, so a
+displaced beam couples alike whether the plane holds its displacement or shows it: the
+amplitudes agree to rounding. A radial or modal plane that holds one is refused, since its
+field cannot leave the axis.
+
+The report prints the beam's offset from the port's axis, the centroid of its energy flux,
+beside its rms radius (`report.offset` and `report.radius`, in metres; `None` for a radial or
+modal plane). `couple` issues an {py:class}`~solprop.exceptions.OffAxisWarning` where the
+beam's centroid lies more than a tenth of its rms radius off a guide's axis and the plane
+holds a shift larger than that. It states the offset and the held shift, which may make the
+offset or undo part of a displacement in the window. A displacement in the window alone may
+be meant, and `same_basis` launches the beam where it is: neither warns. `Recentre()` before
+the port brings the beam onto the axis in every case; a plate's `displacement="recentre"`
+removes only the shift that the plate made.
+
+The move is periodic on the grid, so it is refused where more than $10^{-4}$ of the field would
+pass the window's edge and come back in at the other side, or would end in the window's outer
+band or beyond, unless as much lay in that band before.
+
+```python
+import warnings
+
+from solprop.coupling import CouplingModel, FieldPlane, PlaneGeometry, couple
+from solprop.exceptions import OffAxisWarning
+from solprop.grid import FreeGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+tube = Simulation.from_capillary(
+    75e-6,
+    1e-3,
+    "Ar",
+    1.0,
+    wavelength=800e-9,
+    wavelength_limits=(700e-9, 920e-9),
+    trange=200e-15,
+    fwhm=30e-15,
+    energy=1e-6,
+    modes=4,
+    n_save=2,
+    noise=None,
+)
+entrance = tube.input_port()
+displaced = FieldPlane.from_pulse(  # a tilted plate moved this beam by 17 um
+    SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 37.5e-6),
+    entrance.grid,
+    PlaneGeometry(0.0, held=(1.7e-5, 0.0)),
+    space=FreeGrid(150e-6, 48, 150e-6, 48),
+    medium=SpatialMedium("Ar", 1.0),
+)
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", OffAxisWarning)  # the offset is known here
+    off_axis = couple(
+        displaced, entrance, model=CouplingModel("scalar_paraxial", model_error=0.05)
+    )
+print(off_axis.report.offset, off_axis.report.efficiency)  # 0.82; on the axis 0.999
+```
 
 ### A Gaussian beam into a capillary
 
@@ -1197,7 +1338,7 @@ handled in one of three ways; the other mode, and other colours, keep their dist
 | `displacement` | the beam in space | in the window | use it for |
 |---|---|---|---|
 | `"origin"` (default) | displaced | centred; the shift is in `geometry.held` | any shift, also one wider than the window |
-| `"window"` | displaced | displaced | a receiver that takes no [held shift](#a-plane-and-what-it-means), where the displaced beam is what is wanted |
+| `"window"` | displaced | displaced | a displacement that is meant: `couple` does not warn of it, and the window must be wide enough |
 | `"recentre"` | on the axis | centred | optics realigned behind the plate |
 
 The first two describe the same light, and [the elements behind](#elements-act-about-the-path-axis)
@@ -1244,7 +1385,8 @@ tilted and its faces are bare. Reflections between the faces are left out;
 256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at about 9 GB and
 takes about a minute on eight threads: a plate needs some five times the plane's samples beside
 them. With 185 frequencies it takes 14 s. A line of 2304 nodes with 742 frequencies takes 2 s. `content_floor=1e-12` saves time, not memory: it
-leaves out the plane waves below that share of the strongest one.
+leaves out the plane waves below that share of the strongest one, whatever their colour. An idler
+$6\times10^4$ times weaker than its pump lost $1.4\times10^{-6}$ of itself that way, in `removed`.
 
 ## Composing simulations
 
@@ -1264,6 +1406,7 @@ step control. The test suite runs every one of them as a short integrated case
 | an arbitrary Cartesian beam into a guide | a Cartesian plane, aligned with `Alignment` (displacement and tilt) or sampled directly; a radial plane refuses anything that would break its symmetry |
 | a capillary's output at a distant plane | `Outcouple` onto a spatial grid in the exit medium, then `FreeSpace(L, medium, output=..., output_method="fresnel")` to any observation plane, the far field included |
 | a crystal's output behind a lens or at a distant plane | `crystal_exit(run, Face(medium, ...))`, then `transport` ([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)) |
+| any field plane into a crystal, alone or beside other beams | `Simulation.from_crystal` with `CrystalLaunch.plane(plane)` and `entrance=Face(plane.medium, ...)`, on the plane's own transverse grid and `replace(plane.grid, length=...)` with the crystal's length, since the plane's grid has that of the stage that made it; into a crystal run already built, `couple(plane, port, model="crystal")` and `with_input` ([launching from an earlier stage](../free-space/crystals.md#launching-from-an-earlier-stage)) |
 | a crystal's output into a free-space run on the same grids | the exit plane, `transport(plane, [], geometry=port.geometry)` to state it in the receiving run's coordinates, then `couple` with `same_basis`; the receiving run needs two polarisation components |
 | SPM, a compressor and another capillary | the first capillary's exit, `Outcouple`, `SpectralTransfer` of an optics element or `Chain`, lenses, apertures and free space, then `couple` into the second capillary |
 
@@ -1275,9 +1418,20 @@ Three things to keep in mind when chaining:
   holds it: the active band is checked, and light outside it is refused unless cropped
   explicitly.
 - **Planes in the receiver's coordinates.** A transported plane moves along its normal,
-  so its origin is where the optics put it. Pass `geometry=port.geometry` to `transport`
+  so its origin is where the optics put it, and `couple` refuses a plane on another path
+  than the port's, naming both origins. Pass `geometry=port.geometry` to `transport`
   to declare the last plane in the receiving run's own coordinates; its axes must be the
-  ones the field arrives with, or the coupling is refused as oriented differently.
+  ones the field arrives with. The declaration is trusted: nothing checks that the path
+  ends at the port. A shift the plane holds stays with it. A modal plane, which no
+  transport takes, is declared with `dataclasses.replace(plane, geometry=port.geometry)`.
+- **After a mirror.** One `Mirror` leaves the plane with another normal, so
+  `transport(..., geometry=port.geometry)` refuses it. A run has no place in the laboratory
+  but the one its port is given: mount it along the folded beam by restating the geometry,
+  `dataclasses.replace(plane, geometry=dataclasses.replace(port.geometry,
+  held=plane.geometry.held))`. Every plane's axes are right-handed with the light going
+  forward, and the mirror image is already in the samples, so this turns the laboratory and
+  leaves the light as it is. The run's x axis then lies along the folded plane's
+  (`plane.geometry.x_axis`).
 - **Budgets.** Every approximate step has its own budget: a coupling's `model_error`, a
   thin screen's `model_error`, a free-space gap's `sampling_tolerance` (or
   `beyond_window="remove"`, which books the removed angular band). They are reported

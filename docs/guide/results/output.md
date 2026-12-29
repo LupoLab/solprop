@@ -377,6 +377,7 @@ so that `h5py` alone reads it:
   synthesis/            omega, n_t, dt, t_first, t_origin, x, y, recipe
                         (and omega0, carrier_sign on an envelope grid)
   carrier/              an envelope grid's requested and used carrier (below)
+  handed_over           whether the launch has a field plane, exempt from product_box
   launch/               the energy account of each launch member (below)
 ```
 
@@ -457,13 +458,15 @@ the launch's order ([the account](../free-space/crystals.md#launching-from-outsi
 
 | dataset | shape | meaning |
 |---|---|---|
-| `kind` | `(n_members,)` | what the member is, as text: `branch` or `fields` for a beam launched inside, `external` for one from outside, `sampled branches` or `sampled fields` |
+| `kind` | `(n_members,)` | what the member is, as text: `branch` or `fields` for a beam launched inside, `external` for one from outside, `sampled branches` or `sampled fields`, `plane` for a field plane of an earlier stage |
 | `crossed` | `(n_members,)` | whether the member came from outside, through the entrance face |
 | `given` | `(n_members,)` | its energy as given: in front of the face for one that crossed it, in the crystal for the others |
 | `reflected` | `(n_members,)` | the energy the face reflected |
 | `launched` | `(n_members, 2, n_omega)` | its energy in the crystal per branch (slow, fast) and bin, the member alone |
 | `component_energy` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
 | `removed_share` | `(n_members,)` | the share of the member that the run does not hold |
+| `cut` | `(n_members,)` | the energy of a field plane that the sample mask cut; NaN for other members |
+| `outside_box` | `(n_members,)` | the share of a field plane launched outside `product_box`; NaN for other members |
 
 The energies are in the run's own unit, which `/crystal/kind` settles (J/m² on the plane
 wave, J/m on a line, J on a Cartesian grid): their `units` attribute lists the three. The

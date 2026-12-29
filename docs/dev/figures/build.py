@@ -636,6 +636,7 @@ MODULES = {
                 "plate",
                 "plate_wrap",
                 "plate_radial",
+                "cartesian",
             ),
         ),
         Module(
@@ -759,6 +760,7 @@ MODULES = {
                 "crystal_launch",
                 "crystal_face",
                 "crystal_external",
+                "crystal_plane",
                 "crystal_envelope",
                 "stage",
                 "linop",
@@ -887,6 +889,7 @@ MODULES = {
                 "crystal",
                 "crystal_cone",
                 "crystal_memory",
+                "crystal_session",
             ),
         ),
         Module(

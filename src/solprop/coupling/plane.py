@@ -50,6 +50,8 @@ from solprop.exceptions import CouplingError, PulseError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.modes.slab import PlanarGrid
+from solprop.physdata import Gas, GlassIndex, Mixture
+from solprop.profiles import ZProfile
 from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 
 __all__ = [
@@ -69,6 +71,8 @@ __all__ = [
     "PlaneReference",
     "basis_identity",
     "lattice_identity",
+    "light_in_another_medium",
+    "medium_text",
     "modal_basis_identity",
     "quantised_digest",
     "reference_at",
@@ -98,6 +102,10 @@ MetricKind = Literal["identity", "dense", "admittance", "unknown"]
 
 _UNIT_TOLERANCE = 1e-12
 """Allowed departure of a declared axis from unit length and orthogonality."""
+
+_SAME_ADMITTANCE = 1e-9
+"""The largest relative change of a sample's admittance that is the same medium's: far
+above rounding, and far below the 3e-6 that 1 % more air at 1 bar makes."""
 
 
 def _frozen(
@@ -895,6 +903,87 @@ class PlaneMetric:
         return samples * np.sqrt(
             np.divide(met, exact, out=np.ones_like(met), where=exact > 0)
         )
+
+
+def medium_text(medium: SpatialMedium, z: float = 0.0) -> str:
+    """Return a plane's medium in a few words, without its models' tables.
+
+    Parameters
+    ----------
+    medium : SpatialMedium
+        A medium uniform across the beam.
+    z : float, optional
+        Where a pressure that varies along z is read, m. Default 0.
+
+    Returns
+    -------
+    str
+        For example ``"Ar at 3 bar and 293.15 K"``.
+
+    Examples
+    --------
+    >>> from solprop.coupling.plane import medium_text
+    >>> from solprop.spatial import SpatialMedium
+    >>> medium_text(SpatialMedium("Ar", pressure=3.0))
+    'Ar at 3 bar and 293.15 K'
+    >>> medium_text(SpatialMedium())
+    'a constant index of 1'
+    """
+    material = medium.material
+    if isinstance(material, Mixture):
+        return repr(material)  # its species, pressure and temperature
+    if isinstance(material, Gas):
+        path = medium.pressure
+        pressure = path(np.array([z]))[0] if isinstance(path, ZProfile) else path
+        return f"{material.value} at {pressure:g} bar and {medium.temperature:g} K"
+    if isinstance(material, GlassIndex):
+        return f"{material.name} at {medium.temperature:g} K"
+    index = complex(material)
+    return f"a constant index of {index if index.imag else index.real:.8g}"
+
+
+def light_in_another_medium(
+    samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    one: Complex[np.ndarray, "n_modes n_omega"],
+    other: Complex[np.ndarray, "n_modes n_omega"],
+    weights: Float[np.ndarray, " n_modes"],
+) -> float:
+    """Return the share of a plane's light that two media would measure differently.
+
+    Media are compared where the light is, by the admittance ``c k_z / omega`` they give
+    each column and bin, and not by what they are made of: two spellings of one medium
+    are one, and a model's gaps in the dark do not matter.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        The plane's samples, shape ``(n_modes, n_pol, n_omega)``.
+    one, other : numpy.ndarray
+        The two media's admittances on the plane's grids
+        (:attr:`PlaneMetric.admittance`), shape ``(n_modes, n_omega)``.
+    weights : numpy.ndarray
+        The transverse weight of each column, shape ``(n_modes,)``.
+
+    Returns
+    -------
+    float
+        The share of the samples' weighted squares where the two admittances differ by
+        more than 1e-9 of the larger; zero for a dark plane.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.plane import light_in_another_medium
+    >>> samples = np.array([[[2.0, 1.0]]]) + 0j  # one column, two bins
+    >>> one, other = np.array([[1.0, 1.0 + 0j]]), np.array([[1.0, 1.5 + 0j]])
+    >>> light_in_another_medium(samples, one, other, np.ones(1))
+    0.2
+    """
+    larger = np.maximum(np.abs(one), np.abs(other))
+    differs = ~(np.abs(other - one) <= _SAME_ADMITTANCE * larger)
+    light = weights[:, None] * np.sum(np.abs(samples) ** 2, axis=1)
+    total = float(np.sum(light))
+    return 0.0 if total == 0.0 else float(np.sum(light, where=differs)) / total
 
 
 @dataclass(frozen=True, eq=False, init=False)

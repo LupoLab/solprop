@@ -1659,14 +1659,15 @@ def test_public_methods_of_a_crystal_simulation(tmp_path):
     assert simulation.output_bytes() > 0
     assert "plane-wave crystal" in repr(simulation)
     assert "plane-wave crystal" in str(simulation)
-    for name, call in (
-        ("input_port", simulation.input_port),
-        ("with_input", lambda: simulation.with_input(_beam("plane_wave"))),
-        ("with_mixture", lambda: simulation.with_mixture(MIXTURE)),
-        ("runner", simulation.runner),
-    ):
-        with pytest.raises(DriverError, match=rf"Simulation\.{name} is not offered"):
-            call()
+    with pytest.raises(DriverError, match=r"Simulation\.with_mixture is not offered"):
+        simulation.with_mixture(MIXTURE)
+    # What each does is tested in test_crystal_session.py.
+    with pytest.raises(DriverError, match="plane-wave crystal run has no input port"):
+        simulation.input_port()
+    replaced = simulation.with_input(CrystalLaunch.ordinary(_beam("plane_wave")))
+    assert "plane-wave crystal" in repr(replaced)
+    with simulation.runner() as runner:
+        assert runner.runs == 0
     with pytest.raises(AttributeError, match=r"Simulation\.crystal is fixed"):
         simulation.crystal = None  # pyright: ignore[reportAttributeAccessIssue]
     # Settings assigned after translation: the execution settings may change, and
@@ -2010,6 +2011,7 @@ def test_the_tables_are_released_after_the_first_translation():
     spec = simulation.crystal
     assert spec is not None
     fields = ("state", "removed_share", "condition", "budget", "members")
+    fields += ("handed_over", "origin", "axis", "axial_mismatch")
     assert spec.launch_state._fields == fields
     assert not any(isinstance(value, BranchTables) for value in spec.launch_state)
     held = spec.handover._tables  # pyright: ignore[reportPrivateUsage]

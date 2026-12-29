@@ -39,7 +39,7 @@ from solprop.coupling import (
     ScalarModeBasis,
     space_record,
 )
-from solprop.coupling.plane import AnalyticRecord
+from solprop.coupling.plane import AnalyticRecord, light_in_another_medium
 from solprop.exceptions import OutputError, ProcessingError
 from solprop.output.records import GridRecord
 from solprop.processing.axes import _space_from_record, grid_from_record
@@ -57,10 +57,6 @@ they refuse 2, where they would lose the shift.
 
 _SCHEMA_KEY = "field_plane_schema"
 _SCALARS_KEY = "scalars"
-
-_SAME_ADMITTANCE = 1e-9
-"""The largest relative change of a sample's admittance that is the same medium's: far
-above rounding, and far below the 3e-6 that 1 % more air at 1 bar makes."""
 
 _UNSEEN_ENERGY = 1e-6
 """The share of a plane's light that may lie where a medium given back differs."""
@@ -381,17 +377,15 @@ def _in_medium(plane: FieldPlane, medium: object) -> FieldPlane:
         plane.grid, space, medium, z=geometry.z, side=geometry.side
     )
     resolved = PlaneMetric.from_flux(flux)
-    stored, given = metric.admittance, cast("np.ndarray", resolved.admittance)
-    larger = np.maximum(np.abs(stored), np.abs(given))
-    differs = np.abs(given - stored) > _SAME_ADMITTANCE * larger
-    light = metric.weights[:, None] * np.sum(np.abs(plane.samples) ** 2, axis=1)
-    total = float(np.sum(light))
-    changed = float(np.sum(light, where=differs))
-    if changed > _UNSEEN_ENERGY * total:
+    given = cast("np.ndarray", resolved.admittance)
+    changed = light_in_another_medium(
+        plane.samples, metric.admittance, given, metric.weights
+    )
+    if changed > _UNSEEN_ENERGY:
         msg = (
             "medium= is not the medium this plane was saved in: its admittance "
             "c k_z / omega differs from the stored one where the plane holds "
-            f"{changed / total:.3e} of its light. Give the medium the plane had"
+            f"{changed:.3e} of its light. Give the medium the plane had"
         )
         raise ProcessingError(msg)
     return replace(plane, medium=medium, metric=resolved)

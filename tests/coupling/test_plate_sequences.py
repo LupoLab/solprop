@@ -58,7 +58,7 @@ from solprop.coupling import (
 from solprop.crystal import CrystalFrame, CrystalLaunch
 from solprop.crystal.face import Face, FaceModel
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError, OffAxisWarning
+from solprop.exceptions import OffAxisWarning
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.output import MemoryOutput
 from solprop.processing.crystal_exit import crystal_exit
@@ -557,7 +557,7 @@ def test_equal_crossed_beams_draw_no_warning():
 # --------------------------------------------------------------- into a fibre's port
 
 
-def test_couple_s_remedies_clear_its_refusal():
+def test_couple_s_remedies_clear_its_warning():
     # 0.5 mm of glass at 0.1 rad moves the beam by 17 um before a 75 um capillary.
     argon = SpatialMedium("Ar", 3.0)
     port = Simulation.from_capillary(
@@ -592,8 +592,9 @@ def test_couple_s_remedies_clear_its_refusal():
         )
         return transport(start, [plate, *after], geometry=port.geometry)[0]
 
-    with pytest.raises(CouplingError, match=r"held \(\+16\.94, \+0\) µm off") as said:
-        couple(behind("origin"), port, model=model)
+    with pytest.warns(OffAxisWarning, match=r"held shift of \+16\.94 µm in x") as said:
+        displaced = couple(behind("origin"), port, model=model)
+    message = str(said[0].message)
     efficiency = {}
     for remedy, plane in {
         "Recentre()": behind("origin", Recentre()),
@@ -601,7 +602,7 @@ def test_couple_s_remedies_clear_its_refusal():
         'displacement="window"': behind("window"),
         "none": start,
     }.items():
-        assert remedy in str(said.value) or remedy == "none"
+        assert remedy in message or remedy in ('displacement="window"', "none")
         efficiency[remedy] = couple(plane, port, model=model).report.efficiency
     # On the axis, but for 0.5 mm of diffraction; displaced as SEP 62 section 4.8 has
     # it, 0.822166 to its last digit.
@@ -609,3 +610,7 @@ def test_couple_s_remedies_clear_its_refusal():
     assert efficiency["Recentre()"] == pytest.approx(whole, abs=1e-4)
     assert efficiency['displacement="recentre"'] == pytest.approx(whole, abs=1e-4)
     assert efficiency['displacement="window"'] == pytest.approx(0.822166, abs=1e-5)
+    # Held or in the window it is one beam, to the overlap's rounding.
+    assert displaced.report.efficiency == pytest.approx(
+        efficiency['displacement="window"'], rel=1e-12
+    )
