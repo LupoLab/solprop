@@ -1,0 +1,1 @@
+Added a tutorial on `LinearPlate`: a translating-wedge interferometer made of three MgF₂ plates and a polariser, with the delay and phase between its two replicas checked against closed forms and the pulse's spectrum recovered from the interferogram.

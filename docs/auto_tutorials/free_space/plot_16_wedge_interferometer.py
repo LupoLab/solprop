@@ -30,11 +30,11 @@ the pulse's spectrum from the energy behind the polariser alone.
 :class:`~solprop.coupling.plate.LinearPlate` whose thickness is changed from one
 position to the next. Two wedges of one crystal, cut alike and with their outer faces
 parallel, are such a plate if they touch. What this leaves out is the thin tilted layer
-of air between two real wedges: its refraction, which differs for the two replicas and
-moves them slightly apart sideways, and its reflection losses. It also leaves out errors
-of the cut and the alignment. The plates here have ideal coatings
-(``face="reflectionless"``) and touch each other, and echoes between faces are never
-part of a plate.
+of air between two real wedges. Its refraction differs for the two replicas: it moves
+them slightly apart sideways and adds a small phase and delay between them, constant
+only if the gap is. Its faces also reflect some light. Also left out are errors of the
+cut and the alignment. The plates here have ideal coatings (``face="reflectionless"``)
+and touch each other, and echoes between faces are never part of a plate.
 """
 
 import math
@@ -154,6 +154,10 @@ passed = np.array(passed)
 # MgF₂ has ``n_e > n_o``: with B thinner than A the delay is positive, and y arrives
 # after x.
 #
+# The phase ``κD`` is the whole phase between the replicas. The phase difference in [1]_
+# is a part of it, the slip of the carrier against the envelope: at the carrier ``ω₀``
+# it is ``κ(ω₀) D - ω₀ τ``, up to the sign convention.
+#
 # **The sign convention matters here.** A plane's samples are in the optics convention,
 # fields as ``exp(-iωt)``: a pulse that is late by τ has its spectrum multiplied by
 # ``exp(+iωτ)``. NumPy's transforms use the opposite sign, and their spectrum is the
@@ -215,7 +219,8 @@ print(f"largest error of the phase {np.abs(error).max():.1e} rad")
 # In the laboratory, too, the y replica always arrives at the same time. It crosses B
 # and C as an ordinary wave, and together they are always 4 mm thick: that is what C is
 # for. The arrival is the delay in the plane's reference. The small errors printed above
-# are the beam's divergence, which the closed forms leave out.
+# are the beam's divergence, which the closed forms leave out. With a beam ten times
+# wider both are a hundred times smaller.
 arrivals = np.array([pair.reference.delay for pair in replicas])
 print(f"y takes {arrivals[0] * 1e12:.4f} ps from the first face to the last")
 print(f"and that changes over the scan by {np.ptp(arrivals) * 1e18:.1e} as")
@@ -301,8 +306,8 @@ print(
 # Neither spectrum depends on how long the pulse is at the detector: dispersion that
 # both replicas share cancels in the interference. The left panel shows the middle of
 # the scan, with the closed form of ``P(D)`` between the 25 µm steps. The scan's length
-# sets the resolution, and its step sets the shortest wavelength that is not folded
-# back.
+# sets the resolution. Its step sets the shortest wavelength that is not folded back:
+# 591 nm for 25 µm, outside this pulse's band.
 figure, (left, right) = plt.subplots(1, 2, figsize=(9, 3.6))
 fine = np.linspace(-0.6e-3, 0.6e-3, 1201)
 fringes = np.cos(np.outer(fine, kappa(omega))) @ launched * (omega[1] - omega[0])

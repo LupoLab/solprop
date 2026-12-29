@@ -45,11 +45,11 @@ the pulse's spectrum from the energy behind the polariser alone.
 :class:`~solprop.coupling.plate.LinearPlate` whose thickness is changed from one
 position to the next. Two wedges of one crystal, cut alike and with their outer faces
 parallel, are such a plate if they touch. What this leaves out is the thin tilted layer
-of air between two real wedges: its refraction, which differs for the two replicas and
-moves them slightly apart sideways, and its reflection losses. It also leaves out errors
-of the cut and the alignment. The plates here have ideal coatings
-(``face="reflectionless"``) and touch each other, and echoes between faces are never
-part of a plate.
+of air between two real wedges. Its refraction differs for the two replicas: it moves
+them slightly apart sideways and adds a small phase and delay between them, constant
+only if the gap is. Its faces also reflect some light. Also left out are errors of the
+cut and the alignment. The plates here have ideal coatings (``face="reflectionless"``)
+and touch each other, and echoes between faces are never part of a plate.
 
 .. GENERATED FROM PYTHON SOURCE LINES 39-60
 
@@ -189,7 +189,7 @@ step must be shorter than half a fringe: here it is 25 µm, over 1.5 mm either w
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 141-163
+.. GENERATED FROM PYTHON SOURCE LINES 141-167
 
 Which replica is late, and by how much
 --------------------------------------
@@ -207,6 +207,10 @@ group indices ``N``, the y replica has, relative to the x replica,
 MgF₂ has ``n_e > n_o``: with B thinner than A the delay is positive, and y arrives
 after x.
 
+The phase ``κD`` is the whole phase between the replicas. The phase difference in [1]_
+is a part of it, the slip of the carrier against the envelope: at the carrier ``ω₀``
+it is ``κ(ω₀) D - ω₀ τ``, up to the sign convention.
+
 **The sign convention matters here.** A plane's samples are in the optics convention,
 fields as ``exp(-iωt)``: a pulse that is late by τ has its spectrum multiplied by
 ``exp(+iωτ)``. NumPy's transforms use the opposite sign, and their spectrum is the
@@ -214,7 +218,7 @@ complex conjugate of the plane's. :func:`~solprop.fourier.spectrum_to_internal`
 converts a plane's samples before an inverse FFT. Without it time runs backwards, and
 the replica that is late appears early.
 
-.. GENERATED FROM PYTHON SOURCE LINES 163-208
+.. GENERATED FROM PYTHON SOURCE LINES 167-212
 
 .. code-block:: Python
 
@@ -279,7 +283,7 @@ the replica that is late appears early.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 209-219
+.. GENERATED FROM PYTHON SOURCE LINES 213-224
 
 The pulses themselves show the order. On the left are the two replicas in time with B
 1 mm thinner than A, then with B 1 mm thicker. The time axis follows the y replica
@@ -290,9 +294,10 @@ dispersion of 6 mm of MgF₂.
 In the laboratory, too, the y replica always arrives at the same time. It crosses B
 and C as an ordinary wave, and together they are always 4 mm thick: that is what C is
 for. The arrival is the delay in the plane's reference. The small errors printed above
-are the beam's divergence, which the closed forms leave out.
+are the beam's divergence, which the closed forms leave out. With a beam ten times
+wider both are a hundred times smaller.
 
-.. GENERATED FROM PYTHON SOURCE LINES 219-242
+.. GENERATED FROM PYTHON SOURCE LINES 224-247
 
 .. code-block:: Python
 
@@ -338,7 +343,7 @@ are the beam's divergence, which the closed forms leave out.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 243-266
+.. GENERATED FROM PYTHON SOURCE LINES 248-271
 
 The spectrum from the interferogram
 -----------------------------------
@@ -364,7 +369,7 @@ It is tempting to use the delay instead: label each position with
 follow the *phase*, and the delay follows the *group* index. The fringes against τ
 have the frequency ``ω (n_e - n_o) / (N_e - N_o)``, which is not ω.
 
-.. GENERATED FROM PYTHON SOURCE LINES 266-295
+.. GENERATED FROM PYTHON SOURCE LINES 271-300
 
 .. code-block:: Python
 
@@ -414,7 +419,7 @@ have the frequency ``ω (n_e - n_o) / (N_e - N_o)``, which is not ω.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 296-306
+.. GENERATED FROM PYTHON SOURCE LINES 301-311
 
 The mapped spectrum lies on the launched one (printed above). The plain transform puts
 the pulse in the wrong place, at 824 nm. A real device is calibrated for this reason,
@@ -424,10 +429,10 @@ it with a spectrometer behind the polariser [1]_.
 Neither spectrum depends on how long the pulse is at the detector: dispersion that
 both replicas share cancels in the interference. The left panel shows the middle of
 the scan, with the closed form of ``P(D)`` between the 25 µm steps. The scan's length
-sets the resolution, and its step sets the shortest wavelength that is not folded
-back.
+sets the resolution. Its step sets the shortest wavelength that is not folded back:
+591 nm for 25 µm, outside this pulse's band.
 
-.. GENERATED FROM PYTHON SOURCE LINES 306-326
+.. GENERATED FROM PYTHON SOURCE LINES 311-331
 
 .. code-block:: Python
 
@@ -463,7 +468,7 @@ back.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 327-335
+.. GENERATED FROM PYTHON SOURCE LINES 332-340
 
 Related reading
 ---------------
@@ -477,7 +482,7 @@ limits.
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 7.615 seconds)
+   **Total running time of the script:** (0 minutes 7.646 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_free_space_plot_16_wedge_interferometer.py:
