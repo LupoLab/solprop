@@ -469,6 +469,58 @@ def test_a_second_colour_delayed_by_a_window_warns(energy, kind):
     assert run(plane, thin)[1].diagnostics["delay_wrap_share"] < 1e-9
 
 
+WIDEBAND = (240e-9, 1100e-9)
+
+
+def named(plane: FieldPlane, plates: list[LinearPlate]) -> tuple[float, float]:
+    """The colour, nm, and the move, s, that the one warning of `plates` names."""
+    with pytest.warns(WindowDelayWarning) as caught:
+        transport(plane, plates)
+    (one,) = caught
+    found = re.search(r"near (\S+) nm, by (\S+) s", str(one.message))
+    assert found is not None
+    return float(found[1]), float(found[2])
+
+
+@pytest.mark.parametrize("space", [TIGHT, RadialGrid(200e-6, 32)])
+def test_the_warning_names_weak_light_that_leaves_not_strong_light_that_stays(space):
+    # In this glass 400 nm moves by 0.24 of the window and stays, and 266 nm, with 2e-6
+    # of the energy, moves by 0.8 of it and leaves.
+    colours = {800e-9: 1.0, 400e-9: 0.1, 266e-9: 2e-6}
+    parts = [
+        math.sqrt(energy) * pulsed(space, wavelength=colour, span=WIDEBAND).samples
+        for colour, energy in colours.items()
+    ]
+    plane = with_samples(pulsed(space, span=WIDEBAND), np.sum(parts, axis=0))
+    slowest = group_index(BK7, OMEGA * 800 / 266) - group_index(BK7)
+    move = 0.8 * period(plane)
+    plate = dataclasses.replace(PLATE, thickness=C * move / slowest, edge_tolerance=0.1)
+    colour, delay = named(plane, [plate])
+    # The strongest bin of a pulse whose band is 3 nm wide.
+    assert colour == pytest.approx(266, abs=2)
+    # The group index over that band.
+    assert delay == pytest.approx(move, rel=0.05)
+
+
+@pytest.mark.parametrize("space", [TIGHT, RadialGrid(200e-6, 32)])
+def test_the_warning_names_a_late_pulse_not_the_rounding_of_its_spectrum(space):
+    # Late by 0.4 of the window and moved by 0.3 of it, the pulse leaves, though no
+    # light of any weight moves by half the window. What a spectrum holds at 250 nm,
+    # 1e-37 of its peak, moves by more.
+    late = 0.3 * period(pulsed(space, span=WIDEBAND))
+    plane = delayed(pulsed(space, span=WIDEBAND), late * 4 / 3)
+    own = 3e-3 * group_index(BK7) / C
+    plate = dataclasses.replace(
+        PLATE, thickness=3e-3, reference=own - late, edge_tolerance=0.1
+    )
+    blue = 3e-3 * group_index(BK7, OMEGA * 800 / 250) / C
+    assert blue - (own - late) > 0.5 * period(plane)
+    colour, delay = named(plane, [plate])
+    # The weight leans to the blue side of the pulse, 31 nm wide.
+    assert colour == pytest.approx(800, abs=15)
+    assert delay == pytest.approx(late, rel=0.05)
+
+
 def test_a_late_pulse_brought_back_is_silent():
     # An x pulse 130 fs late, moved 230 fs ahead of the y one: more than half of the
     # window, and it ends inside at -100 fs.

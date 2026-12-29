@@ -722,7 +722,7 @@ class LinearPlate:
     ) -> None:
         """Warn of light that leaves the window in time or across the beam."""
         if late > _LATE:
-            where, move = counts.furthest(0, light.omega)
+            where, move = counts.furthest(0, light.omega, late * light.total)
             msg = (
                 f"the plate moves {late:.3e} of the energy out of the time window of "
                 f"{light.window[0]:.4g} s, most strongly near {where} nm, by "
@@ -736,7 +736,7 @@ class LinearPlate:
         for axis, share in enumerate(aside):
             if share <= _SHIFTED:
                 continue
-            where, move = counts.furthest(1 + axis, light.omega)
+            where, move = counts.furthest(1 + axis, light.omega, share * light.total)
             msg = (
                 f"the plate moves {share:.3e} of the energy out of the window in "
                 f"{'xy'[axis]}, most strongly near {where} nm, by {move:.3g} m. That "
@@ -1112,7 +1112,8 @@ class _Counts:
     grazing: float
     far: np.ndarray
     """Per move (time, x, y) and bin, the weight of the light by how far it moves, and
-    that weight times the move, (2, 3, n_bin)."""
+    that weight times the move: of all light, and of that which moves by more than half
+    a window, whose weight is its energy, J; (2, 2, 3, n_bin)."""
 
     def shares(self, total: float) -> dict[str, float]:
         """Return the shares of the light that the plate cannot, or barely, carry."""
@@ -1123,9 +1124,16 @@ class _Counts:
             "masked_share": self.masked / whole,
         }
 
-    def furthest(self, move: int, omega: np.ndarray) -> tuple[str, float]:
-        """Return the wavelength, nm, whose light moves furthest, and how far."""
-        weight, weighted = self.far[:, move]
+    def furthest(self, move: int, omega: np.ndarray, gone: float) -> tuple[str, float]:
+        """Return the wavelength, nm, of the light that leaves, and how far it moves.
+
+        Light that moves by more than half a window decides, however weak beside what
+        stays, if it makes up most of `gone`, the energy, J, that leaves. Otherwise what
+        leaves was near the window's end before, and the soft weight finds it: the light
+        past half a window may then be only the rounding of a spectrum.
+        """
+        every, beyond = self.far[:, :, move]
+        weight, weighted = beyond if np.sum(beyond[0]) > gone / 2 else every
         at = int(np.argmax(weight))
         return _nanometres(omega[at]), float(weighted[at] / weight[at])
 
@@ -1167,7 +1175,7 @@ class _Waves:
         n_columns, _, n_omega = light.spectrum.shape
         out = np.zeros((n_columns, self.n_out, n_omega), complex)
         n_bin = light.omega.size
-        sums, far = np.zeros(7), np.zeros((2, 3, n_bin))
+        sums, far = np.zeros(7), np.zeros((2, 2, 3, n_bin))
         if samples.size:
             solved = np.zeros(n_bin, dtype=bool)
             solved[samples % n_bin] = True
@@ -1246,23 +1254,33 @@ class _Waves:
     ) -> np.ndarray:
         """Return what :attr:`_Counts.far` holds, for one block.
 
-        The weight is the energy times the eighth power of the move over half a window,
-        at most 1: weak light that leaves then outweighs strong light that stays.
-
         - ``each``: the energy in each mode, (n, 2).
         """
         assert waves.delay is not None and waves.shift is not None
         shift = np.abs(waves.shift - self.removed)
         moved = [np.abs(waves.delay - self.delay), shift[..., 0], shift[..., 1]]
         n_bin = self.light.omega.size
-        far = np.zeros((2, 3, n_bin))
+        far = np.zeros((2, 2, 3, n_bin))
         for which, (move, window) in enumerate(
             zip(moved, self.light.window, strict=True)
         ):
-            weight = each * np.minimum(2.0 * move / window, 1.0) ** 8
-            for row, values in enumerate((weight, weight * move)):
-                far[row, which] = np.bincount(at, np.sum(values, axis=1), n_bin)
+            for kind, weight in enumerate(_far_weights(each, move, window)):
+                for row, values in enumerate((weight, weight * move)):
+                    summed = np.bincount(at, np.sum(values, axis=1), n_bin)
+                    far[kind, row, which] = summed
         return far
+
+
+def _far_weights(
+    energy: np.ndarray, move: np.ndarray, window: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the weights of :attr:`_Counts.far`, of all light and of what goes far.
+
+    The first is the energy times the eighth power of the move over half a window, at
+    most 1. It is soft because a pulse that is already late leaves by a smaller move.
+    """
+    part = 2.0 * move / window
+    return energy * np.minimum(part, 1.0) ** 8, energy * (part > 1.0)
 
 
 def _components(solver: PlateSolver, n_pol: int) -> int:
@@ -1273,18 +1291,19 @@ def _components(solver: PlateSolver, n_pol: int) -> int:
 
 def _far_in_time(
     moves: ModeMoves, light: _Light, removed: float
-) -> Float[np.ndarray, "2 3 n_bin"]:
+) -> Float[np.ndarray, "2 2 3 n_bin"]:
     """Return :attr:`_Counts.far` from the records of a radial plane's azimuths.
 
     Each mode's delay is the mean one and half the slope of the retardance either way.
     """
-    far = np.zeros((2, 3, light.omega.size))
+    far = np.zeros((2, 2, 3, light.omega.size))
     half = np.zeros(moves.delay.shape)
     if light.omega.size > 1:
         half = np.gradient(moves.retardance, light.omega, axis=1) / 2
     slow, fast = mode_parts(moves.direction, moves.field[:, 0], moves.field[:, 1])
     for sign, along in ((1, slow), (-1, fast)):
         move = np.abs(moves.delay + sign * half - removed)
-        weight = np.abs(along) ** 2 * np.minimum(2.0 * move / light.window[0], 1.0) ** 8
-        far[:, 0] += np.sum(weight, axis=0), np.sum(weight * move, axis=0)
+        weights = _far_weights(np.abs(along) ** 2, move, light.window[0])
+        for kind, weight in enumerate(weights):
+            far[kind, :, 0] += np.sum(weight, axis=0), np.sum(weight * move, axis=0)
     return far
