@@ -3955,12 +3955,14 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     $d_{31}$ (0.03 and 0.04 pm/V measured). The sign of $d_{33}$ is a choice, which the FROG page states.
 - **A fault found and mended.** `WindowDelayWarning` could name the wrong colour behind a plate.
   In the tripler's design, 266 nm light left the time window behind a BBO plate and the message named 400.8 nm: strong
-  light that moved but stayed outweighed weak light that left. The share it gave was right. Light
-  that moves by more than half the window now decides the colour if it makes up more than half
-  of what leaves; otherwise the earlier weight decides, which covers a pulse that was late
-  already. The regression tests use light at 800, 400 and 266 nm in BK7, on line and radial grids. The
-  tripler's own case was not run again after the fix, and no test covers the colour named for light that
-  leaves the window in $x$ or $y$.
+  light that moved but stayed was taken for the weak light that left. The share it gave was right.
+  Light that moves by more than half the window now decides the colour if it makes up more than
+  half of what leaves. Otherwise the energy of each colour decides, weighted by a steep power of its
+  move, which covers a pulse that was late already. The regression tests use light at 800, 400 and
+  266 nm in BK7, on line and radial grids. The tripler's case, run again (0.52 mm of BBO with its axis in the face, 1.45 nJ
+  at 266 nm beside 204 µJ at 400 nm and 648 µJ at 800 nm, a window of 683 fs), gives
+  $1.70\times10^{-6}$ of the energy, near 266.3 nm, moved by 585 fs. Two cases that still name the
+  wrong colour are under the limitations.
 - **Checks.** Numbers are from the committed pages unless marked *off the page*.
 
   | Example | Check | Result |
@@ -3976,7 +3978,7 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   | | The 400 nm light against the 800 nm light at the second crystal, without and with the plate | 108 fs later; 8 fs earlier |
   | | 32 × 32 points for 24 × 24; a longer time window, finer time step and tighter tolerance | $-2.4\times10^{-8}$; $-1.2\times10^{-5}$ of the 266 nm energy |
   | Wedges | Delay over ±60.28 fs, and phase at the carrier, against the closed forms | 0.018 as; $4.4\times10^{-5}$ rad |
-  | | The same for a beam ten times wider | $2.2\times10^{-4}$ as; $4.4\times10^{-7}$ rad |
+  | | The same for a beam ten times wider | $2.2\times10^{-4}$ as; $4.4\times10^{-7}$ rad (*off the page*) |
   | | The pulse's spectrum recovered from the interferogram, of the peak | $6.8\times10^{-6}$ |
 
   - The trace is symmetric in the delay and cannot show its sign. The sign is read from the two
@@ -3995,6 +3997,15 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     0.65 nm and that of its colours −0.02 nm. On a line, which has angles in $x$ alone, it is 0.48 nm.
     At 1030 nm the colours give more, −0.73 nm. The sum agrees with `transport` to 0.01 nm for waists of
     100, 300 and 1000 µm at both wavelengths. The displacement and its test are right; the manual gives the cause.
+- **Limitations of the plate's window warning.** The share it gives is right in each case.
+  - It names the wrong colour where weak light was late already and leaves by a move of less than half the
+    window, beside strong light that stays. In BK7 with a window of 512 fs, 266 nm light with
+    $2\times10^{-6}$ of the energy, 0.25 windows late and moved by 0.45, leaves, and the message names
+    399 nm.
+  - It does so too where strong light was early, moves by more than half the window and stays
+    inside: 400 nm light, 0.35 windows early and moved by 0.6, is named in place of the 800 nm light that
+    leaves with $10^{-3}$ of the energy.
+  - No test covers the colour named for light that leaves the window in $x$ or $y$.
 - **Limitations of the pages:**
   - The tripler leaves out the Kerr effect and two-photon absorption. The page estimates them: up to
     about 0.3 rad of phase for the 800 nm light and up to four times as much for the 400 nm light, and
@@ -4005,7 +4016,7 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - The wedge pairs are modelled as plane-parallel plates. The tilted air layer between two wedges
     is left out; at 100 µm and 7° it would add some 0.05 rad between the two polarisations [derived].
   - The new page takes several of its numbers from the earlier reports, among them the time and
-    memory of a plate; 9 GB for $256^2$ nodes is a scaled figure there.
+    memory of a plate; the 9 GB for $256^2$ nodes is scaled from smaller planes, not measured.
   - optmat has no nonlinear tensors, so the two examples hold the coefficients themselves
     ([#1049](https://github.com/LupoLab/solprop/issues/1049)).
 - **Local tests** on macOS arm64: `tests/coupling` with the mended warning, 1157 passed; every
