@@ -57,6 +57,7 @@ from solprop.coupling.plane import (
     PlaneMetric,
     PlaneReference,
 )
+from solprop.coupling.plate import LinearPlate
 from solprop.coupling.state import Element, ElementReport, SpatialState, plane_state
 from solprop.exceptions import CouplingError, SolpropError
 from solprop.fourier import spectrum_to_optics
@@ -69,6 +70,9 @@ __all__ = ["TransportReport", "transport"]
 
 _AXIS_TOLERANCE = 1e-12
 """Agreement of a declared output axis or held shift (m) with the transported one."""
+
+_PROPAGATING = (FreeSpace, LinearPlate)
+"""The elements that carry a field over a distance, along which it spreads sideways."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -185,6 +189,24 @@ def _as_element(item: object, position: int) -> Element:
         f"transfer function: {type(item).__name__}"
     )
     raise CouplingError(msg)
+
+
+def _refuse_unknown_exterior(plane: FieldPlane, elements: Sequence[object]) -> None:
+    """Refuse to propagate a plane whose field outside its samples is unknown.
+
+    Light from there would spread into the window. An element that acts where the plane
+    stands takes the record as it is.
+    """
+    if plane.exterior != "unknown":
+        return
+    for position, item in enumerate(elements):
+        if isinstance(item, _PROPAGATING):
+            msg = (
+                f"transport[{position}]: {type(item).__name__}: this plane's field "
+                "outside its samples is unknown, and propagation depends on the whole "
+                "field: declare the exterior zero or pad the record"
+            )
+            raise CouplingError(msg)
 
 
 def _name_element(error: SolpropError, element: Element, position: int) -> None:
@@ -423,11 +445,13 @@ def transport(
     Raises
     ------
     CouplingError
-        If the plane cannot be transported, its exterior is unknown and a gap
-        propagates it, an item is neither an element nor a transfer function, an
-        element refuses, or a declared geometry disagrees with the transported
-        axes. An element's refusal keeps its type, and its message begins with the
-        element's place and name, as ``transport[1]: PlanarInterface: ...``.
+        If the plane cannot be transported, its exterior is unknown and a
+        :class:`~solprop.coupling.elements.FreeSpace` or a
+        :class:`~solprop.coupling.plate.LinearPlate` would propagate it, an item is
+        neither an element nor a transfer function, an element refuses, or a declared
+        geometry disagrees with the transported axes. An element's refusal keeps its
+        type, and its message begins with the element's place and name, as
+        ``transport[1]: PlanarInterface: ...``.
 
     Warns
     -----
@@ -455,14 +479,7 @@ def transport(
     '1.0000e-06 J at z = 0.5 m'
     """
     state = plane_state(plane)
-    if plane.exterior == "unknown" and any(
-        isinstance(item, FreeSpace) for item in elements
-    ):
-        msg = (
-            "this plane's field outside its samples is unknown, and propagation "
-            "depends on the whole field: declare the exterior zero or pad the record"
-        )
-        raise CouplingError(msg)
+    _refuse_unknown_exterior(plane, elements)
     final, report = _sequence(state, elements, frame, track=True)
     reference = _reference(plane.reference, report.elements)
     output = _geometry(plane, final, elements, report.elements, geometry)
