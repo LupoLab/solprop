@@ -9,6 +9,9 @@ Full-length runs of the crystal route (:doc:`/guide/free-space/crystals`): a
 noncollinear optical parametric amplifier in BBO, compared with the collinear one, with
 a model nonlinear tensor and optmat's BBO indices.
 
+A frequency tripler, 800 nm to 266 nm for 30 fs pulses: two BBO crystals with a delay
+plate and a waveplate between them, with BBO's measured tensor.
+
 
 .. raw:: html
 
@@ -38,6 +41,23 @@ a model nonlinear tensor and optmat's BBO indices.
     </div>
 
 
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="A 30 fs pulse at 800 nm is tripled to 266 nm in line. This is the plainest chain of stages: a crystal, some plates and a second crystal (/guide/free-space/crystals, /guide/workflows/coupling).">
+
+.. only:: html
+
+  .. image:: /auto_examples/crystals/images/thumb/sphx_glr_plot_02_frequency_tripler_thumb.png
+    :alt:
+
+  :doc:`/auto_examples/crystals/plot_02_frequency_tripler`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">A frequency tripler: two crystals with plates between them</div>
+    </div>
+
+
 .. thumbnail-parent-div-close
 
 .. raw:: html
@@ -49,4 +69,5 @@ a model nonlinear tensor and optmat's BBO indices.
    :hidden:
 
    /auto_examples/crystals/plot_00_noncollinear_opa
+   /auto_examples/crystals/plot_02_frequency_tripler
 
