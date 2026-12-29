@@ -1371,15 +1371,6 @@
    "name": "default_model"
   }
  ],
- "delay_width": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  }
- ],
  "delays": [
   {
    "is_class": false,
@@ -1513,6 +1504,15 @@
    "module": "builtins",
    "module_short": "builtins",
    "name": "float"
+  }
+ ],
+ "expected_width": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
   }
  ],
  "explained": [
@@ -2250,22 +2250,6 @@
    "module": "math",
    "module_short": "math",
    "name": "degrees"
-  }
- ],
- "math.hypot": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "builtin_function_or_method"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "math",
-   "module_short": "math",
-   "name": "hypot"
   }
  ],
  "math.log": [

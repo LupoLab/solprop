@@ -17,7 +17,9 @@ recorded as the delay between the replicas is scanned. In the ideal case the tra
 
 This example makes such a trace of a chirped 800 nm pulse in BBO, with one crystal run
 (:doc:`/guide/free-space/crystals`) for each delay, and compares it with the ideal
-trace. Everything is on a line grid, so energies are per metre of :math:`y`, in J/m.
+trace. Everything is on a line grid, which holds :math:`x` and is uniform along
+:math:`y`: no focusing, no diffraction and no finite height in :math:`y`. Energies are
+per metre of :math:`y`, in J/m, and are not pulse energies.
 
 **What to look for.** Two things separate the trace from the ideal one, and each shows
 on its own marginal (the trace summed over the other axis):
@@ -222,8 +224,10 @@ def build(length, n_columns=256):
 # Electron. 35, 459 (1999), `doi:10.1109/3.753651 <https://doi.org/10.1109/3.753651>`_,
 # section X).
 #
-# A sign to mind: the stored spectra are the complex conjugate of the optics convention
-# in :math:`x`, so the physical :math:`q` is minus the stored ``k_x``.
+# A sign to mind: the plane's spectra are in the optics convention, but its columns keep
+# the labels of the internal transform, whose sign is the opposite one. A wave
+# travelling towards :math:`+x` is therefore stored at negative ``k_x``, and the
+# physical :math:`q` is minus ``k_x``.
 half_way = omega_0 * math.sin(half_angle) / C  # rad/m
 
 
@@ -344,7 +348,10 @@ passed = behind.spectral_energy()[fundamental].sum()
 print(f"fundamental through the slit: {passed / (2 * energy):.1e} of the input")
 
 # %%
-# And the check of the grid: the same delay with half as many columns again.
+# And a check of the column spacing: the same delay with half as many columns again. In
+# separate runs at this delay, a line twice as wide, a time window half as long again
+# and a first step fifty times shorter each left the harmonic's energy the same to
+# 1e-11.
 finer = leave(build(lengths[0], 384).with_input(beams(shown)).run(progress="none"))
 refined = column_energy(finer, np.abs(physical_q(finer)) < half_way)[bins]
 print(
@@ -362,7 +369,8 @@ print(
 # :math:`\omega_1 > \omega_2` and the harmonic leans towards beam 1. For a Gaussian
 # pulse of chirp rate :math:`b`, :math:`\omega_1 - \omega_2 = b\tau` (dashed; the factor
 # just below one in the script is the blur explained further on). Unlike the trace, this
-# direction changes sign with the chirp.
+# direction changes sign with the chirp. Baltuška *et al.* describe the effect in their
+# section X (Fig. 12) and note its use to measure chirp.
 blur = waist * math.sin(half_angle) / (math.sqrt(2) * C)  # s, rms
 half_width_squared = fwhm**2 / (4 * math.log(2))  # s^2, 1/e half-width of |E|^2
 chirp_rate = gdd / (gdd**2 + half_width_squared**2)  # rad/s^2
@@ -425,7 +433,10 @@ figure.tight_layout()
 #
 # *The filter.* The crystal weights each harmonic frequency by
 # :math:`\Omega^2\,\mathrm{sinc}^2(\Delta k L/2)`, with :math:`\Delta k` that of two
-# equal photons :math:`\Omega/2`.
+# equal photons :math:`\Omega/2`. The filter of Baltuška *et al.*, their Eq. (33), has
+# :math:`\Omega^3` and the dispersion of :math:`\chi^{(2)}`: their beams' waist changes
+# with colour, which gives the extra :math:`\Omega`, while here all colours have one
+# waist and the tensor is constant.
 envelope_t = np.linspace(-400e-15, 400e-15, 1601)
 
 
@@ -520,16 +531,18 @@ print(f"grid of points: {len(delays)} delays, {len(omega)} frequencies")
 
 # %%
 # The symmetry in the delay is a check of the runs, not built into them. It is not
-# exact: the optic axis leans to one side, so the phase matching and the coupling of the
-# crossed harmonic change a little with its direction, which moves with the delay.
+# exact: the two sides differ by 1.4e-3 of the peak with the thicker crystal and 5e-4
+# with the thinner. The optic axis leans to one side, so the phase matching and the
+# coupling of the crossed harmonic change a little with its direction, which moves with
+# the delay.
 #
 # The marginals
 # -------------
 # Each cause on its own axis, as rms widths. On the delay marginal the blur adds to the
-# ideal width in quadrature. The dispersion of BBO, over half the crystal on average,
-# adds a last tenth of a femtosecond or less through the chirp. On the frequency
-# marginal the crystal's filter gives the width, and the thinner crystal comes closer to
-# the ideal.
+# ideal width in quadrature, before the scan's finite range cuts the wings. The
+# dispersion of BBO, over half the crystal on average, adds a last tenth of a
+# femtosecond or less through the chirp. On the frequency marginal the crystal's filter
+# gives the width, and the thinner crystal comes closer to the ideal.
 
 
 def rms_width(axis, marginal):
@@ -538,9 +551,10 @@ def rms_width(axis, marginal):
     return math.sqrt(np.sum((axis - mean) ** 2 * marginal) / np.sum(marginal))
 
 
-def delay_width(chirp):
-    """Return the rms width of the ideal delay marginal for a chirp in s^2, s."""
-    return math.sqrt((chirp**2 + half_width_squared**2) / half_width_squared)
+def expected_width(chirp):
+    """Return the blurred delay marginal's rms width over the scan, s; chirp in s^2."""
+    variance = (chirp**2 + half_width_squared**2) / half_width_squared + blur**2
+    return rms_width(delays, np.exp(-(delays**2) / (2 * variance)))
 
 
 step = 1e-3 * omega_0
@@ -550,11 +564,11 @@ ideal_delay = rms_width(delays, ideal.sum(axis=1))
 ideal_frequency = rms_width(omega, ideal.sum(axis=0))
 print(
     f"delay marginal: ideal {ideal_delay * 1e15:.2f} fs, blur {blur * 1e15:.2f} fs, "
-    f"together {math.hypot(ideal_delay, blur) * 1e15:.2f} fs"
+    f"together {expected_width(gdd) * 1e15:.2f} fs"
 )
 for length, trace in traces.items():
     width = rms_width(delays, trace.sum(axis=1))
-    expected = math.hypot(delay_width(gdd + dispersion * length / 2), blur)
+    expected = expected_width(gdd + dispersion * length / 2)
     print(
         f"  {length * 1e6:.0f} um crystal: {width * 1e15:.2f} fs, "
         f"expected with its dispersion {expected * 1e15:.2f} fs"
