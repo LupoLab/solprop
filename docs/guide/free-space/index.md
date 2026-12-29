@@ -12,6 +12,8 @@ extend them to focusing, diffraction and analysis. The
 prepares a beam in a gas gap and couples its entrance field into a capillary.
 [χ⁽²⁾ crystals](crystals.md) propagates light through a birefringent crystal with a
 second-order tensor, on a plane wave, a line or a Cartesian grid.
+[Faces and plates](faces-and-plates.md) takes light through crystal faces, waveplates and tilted
+windows, and follows a pump from the air through two crystals.
 
 ```{toctree}
 :maxdepth: 1
@@ -23,4 +25,5 @@ flux
 hankel
 cartesian
 crystals
+faces-and-plates
 ```

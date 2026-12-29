@@ -454,7 +454,7 @@ detached with a warning while the run continues. Setting up and reading a crysta
 on [its own page](../free-space/crystals.md).
 
 `/crystal/launch` holds what became of each launch member's energy, one row per member in
-the launch's order ([the account](../free-space/crystals.md#launching-from-outside-the-crystal)):
+the launch's order ([the account](../free-space/faces-and-plates.md#which-energy-each-account-reports)):
 
 | dataset | shape | meaning |
 |---|---|---|
