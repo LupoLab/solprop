@@ -4023,7 +4023,11 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
 - **Local tests** on macOS arm64: `tests/coupling` with the mended warning, 1157 passed; every
   code block of the new page and of the crystals and coupling pages runs; the manual builds with
   warnings as errors.
-  The whole suite with the current `main`: **[full run: to be filled in]**.
+  The whole suite on 59dbd9514, with the current `main`: 28951 passed, 59 skipped, 5 expected
+  failures. A run on 31c762879, whose source is the same, had two failures in tests of native runs:
+  one compares two runs bit for bit, the other missed its tolerance of $10^{-6}$ by 10 %. Neither came
+  back, alone, with the same random seed or under load; the cause is not established
+  ([#869](https://github.com/LupoLab/solprop/issues/869) may be related).
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     **[issue number: to be filled in]**
