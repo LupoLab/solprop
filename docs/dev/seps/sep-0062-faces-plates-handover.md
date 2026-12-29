@@ -3701,6 +3701,9 @@ run of this code; what is inferred is said to be.*
     lens 1 % off, a gap 5 % off, a plate turned by 90°, a second cut 1° off, one plate too
     many): 13 made a test of the chains or the hand-over fail. The last, a launch without the
     conjugation, is one that V30(d) cannot see; twelve tests of the launch fail with it.
+  - Local tests, the whole default lane on macOS arm64 at 93189f4f2, `tests/backends` included:
+    28868 passed, 63 skipped, 5 expected failures, none failed. Only this report has changed
+    since.
 - **Faults between the parts**, found by joining them:
   - Phase 3's test of the plate before a capillary expected `couple` to refuse the held shift.
     It now warns, and both of the remedies it names are run.
