@@ -614,7 +614,7 @@ raises the limit on colours outside the index model. What it drops is counted in
 $6\times10^4$ times weaker than its pump lost $1.4\times10^{-6}$ of itself.
 
 **Time and memory.** The plate holds the whole output and solves in blocks. A Cartesian plane of
-256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at about 9 GB and
+256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at an estimated 9 GB and
 takes about a minute on eight threads: a plate needs some five times the plane's samples beside
 them. With 185 frequencies it takes 14 s. A line of 2304 nodes with 742 frequencies takes 2 s.
 
