@@ -28,7 +28,7 @@ from driver.test_field_free_planes import cartesian, keeping, replay_bound
 from driver.test_plane_adoption import CASES, exported_fields
 from driver.test_runner import bound, capillary, inputs
 from runtime_types import unchecked
-from solprop import capabilities, sol
+from solprop import _ownership, capabilities, sol
 from solprop.backends.registry import available
 from solprop.backends.session import Start
 from solprop.driver import Simulation
@@ -469,6 +469,10 @@ def test_a_reducing_run_keeps_no_more_alive_as_it_goes(backend, monkeypatch):
     What is counted is what the run allocated, not what the whole process did
     meanwhile, and a failure names where the growth was allocated.
     """
+    # The registry of held arrays starts empty here. Filled by earlier tests, it can run
+    # out of entry slots between the two planes, and the whole new table, 294 928 B at
+    # 16 384 slots, then counts as growth. The entries of these runs alone take kB.
+    monkeypatch.setattr(_ownership, "_HELD", weakref.WeakValueDictionary())
     monkeypatch.setattr(serialisation, "INLINE_ARRAY_LIMIT", 0)
     volume = cartesian(backend)._field0.nbytes
     copies: list[np.ndarray] = []
