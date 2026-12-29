@@ -720,100 +720,7 @@
    "name": "TransportReport"
   }
  ],
- "absorbed": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "accounts": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  }
- ],
- "air": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.spatial",
-   "module_short": "solprop.spatial",
-   "name": "SpatialMedium"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "SpatialMedium"
-  }
- ],
- "arrival": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  }
- ],
- "arriving": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "dict"
-  }
- ],
- "at": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
-  }
- ],
- "band": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "str"
-  }
- ],
- "bare_arriving": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.coupling.plane",
-   "module_short": "solprop.coupling",
-   "name": "FieldPlane"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.coupling",
-   "module_short": "solprop.coupling",
-   "name": "FieldPlane"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "FieldPlane"
-  }
- ],
- "bare_carried": [
+ "account": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -836,7 +743,50 @@
    "name": "TransportReport"
   }
  ],
- "bare_doubled": [
+ "account.energy_in": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "account.energy_out": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
+ "after": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "float64"
+  }
+ ],
+ "air": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.spatial",
+   "module_short": "solprop.spatial",
+   "name": "SpatialMedium"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop",
+   "module_short": "solprop",
+   "name": "SpatialMedium"
+  }
+ ],
+ "arriving": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -859,22 +809,59 @@
    "name": "FieldPlane"
   }
  ],
- "bare_first": [
+ "band": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "builtins",
    "module_short": "builtins",
-   "name": "tuple"
+   "name": "str"
   }
  ],
- "bare_second": [
+ "bare": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "tuple"
+   "module": "solprop.coupling.plane",
+   "module_short": "solprop.coupling",
+   "name": "FieldPlane"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.coupling",
+   "module_short": "solprop.coupling",
+   "name": "FieldPlane"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop",
+   "module_short": "solprop",
+   "name": "FieldPlane"
+  }
+ ],
+ "bare.spectral_energy": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.coupling.plane",
+   "module_short": "solprop.coupling",
+   "name": "FieldPlane.spectral_energy"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.coupling",
+   "module_short": "solprop.coupling",
+   "name": "FieldPlane.spectral_energy"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop",
+   "module_short": "solprop",
+   "name": "FieldPlane.spectral_energy"
   }
  ],
  "bbo": [
@@ -932,6 +919,15 @@
    "name": "OptmatGlass"
   }
  ],
+ "before": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "float64"
+  }
+ ],
  "best": [
   {
    "is_class": false,
@@ -941,29 +937,31 @@
    "name": "float64"
   }
  ],
+ "bins": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "ndarray"
+  }
+ ],
  "birefringence": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "float64"
+  }
+ ],
+ "change": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "builtins",
    "module_short": "builtins",
    "name": "float"
-  }
- ],
- "branch_coupling": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal",
-   "module_short": "solprop.crystal",
-   "name": "branch_coupling"
   }
  ],
  "colour": [
@@ -1007,24 +1005,6 @@
    "name": "crystal_phase_matching"
   }
  ],
- "cut": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  }
- ],
- "cuts": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "dict"
-  }
- ],
  "default_model": [
   {
    "is_class": false,
@@ -1045,12 +1025,21 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "float64"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "list"
   }
  ],
  "delay_of_400": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  }
+ ],
+ "delay_plate": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1063,9 +1052,9 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "list"
   }
  ],
  "density": [
@@ -1141,30 +1130,39 @@
    "name": "CrystalMedium"
   }
  ],
- "doubling_in": [
+ "doubling": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "solprop.translate.crystal_member",
-   "module_short": "solprop.translate.crystal_member",
-   "name": "MemberAccount"
+   "module": "solprop.crystal.phase_matching",
+   "module_short": "solprop.crystal",
+   "name": "PhaseMatch"
   },
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "solprop.translate",
-   "module_short": "solprop.translate",
-   "name": "MemberAccount"
+   "module": "solprop.crystal",
+   "module_short": "solprop.crystal",
+   "name": "PhaseMatch"
   },
   {
    "is_class": false,
    "is_explicit": false,
    "module": "solprop",
    "module_short": "solprop",
-   "name": "MemberAccount"
+   "name": "PhaseMatch"
   }
  ],
- "doubling_length": [
+ "doubling.group_delay": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "tuple"
+  }
+ ],
+ "doubling.theta": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1173,30 +1171,7 @@
    "name": "float"
   }
  ],
- "doubling_out": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.processing.crystal_exit",
-   "module_short": "solprop.processing.crystal_exit",
-   "name": "ExitReport"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.processing",
-   "module_short": "solprop.processing",
-   "name": "ExitReport"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "ExitReport"
-  }
- ],
- "elapsed": [
+ "doubling_length": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1209,12 +1184,12 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "list"
   }
  ],
- "energies.max": [
+ "energies.append": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1257,6 +1232,15 @@
    "module": "builtins",
    "module_short": "builtins",
    "name": "function"
+  }
+ ],
+ "face": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
   }
  ],
  "femtoseconds": [
@@ -1344,29 +1328,13 @@
    "name": "FreeGrid"
   }
  ],
- "forward_branches": [
+ "given": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal",
-   "module_short": "solprop.crystal",
-   "name": "forward_branches"
-  }
- ],
- "fourier_limit": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "float64"
   }
  ],
  "grid": [
@@ -1430,6 +1398,15 @@
    "name": "float"
   }
  ],
+ "in_air": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
  "in_doubler": [
   {
    "is_class": false,
@@ -1458,24 +1435,6 @@
   }
  ],
  "in_waveplate": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "index": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "intensity_400": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1681,64 +1640,6 @@
    "name": "Artist.plot"
   }
  ],
- "left.secondary_xaxis": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.secondary_xaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "Axes.secondary_xaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Axes.secondary_xaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._base",
-   "module_short": "matplotlib.axes._base",
-   "name": "_AxesBase.secondary_xaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "_AxesBase.secondary_xaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "_AxesBase.secondary_xaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.secondary_xaxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.secondary_xaxis"
-  }
- ],
  "left.set": [
   {
    "is_class": false,
@@ -1847,70 +1748,6 @@
    "name": "magnesium_fluoride"
   }
  ],
- "magnesium_fluoride_plate": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal.medium",
-   "module_short": "solprop.crystal",
-   "name": "CrystalMedium"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal",
-   "module_short": "solprop.crystal",
-   "name": "CrystalMedium"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "CrystalMedium"
-  }
- ],
- "match": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal.phase_matching",
-   "module_short": "solprop.crystal",
-   "name": "PhaseMatch"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal",
-   "module_short": "solprop.crystal",
-   "name": "PhaseMatch"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "PhaseMatch"
-  }
- ],
- "match.group_delay": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "tuple"
-  }
- ],
- "match.theta": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
  "math.degrees": [
   {
    "is_class": false,
@@ -1959,23 +1796,7 @@
    "name": "pi"
   }
  ],
- "math.sqrt": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "builtin_function_or_method"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "math",
-   "module_short": "math",
-   "name": "sqrt"
-  }
- ],
- "medium": [
+ "mgf2": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -1996,52 +1817,6 @@
    "module": "solprop",
    "module_short": "solprop",
    "name": "CrystalMedium"
-  }
- ],
- "medium.d_lab": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal.medium",
-   "module_short": "solprop.crystal",
-   "name": "CrystalMedium.d_lab"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal",
-   "module_short": "solprop.crystal",
-   "name": "CrystalMedium.d_lab"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "CrystalMedium.d_lab"
-  }
- ],
- "medium.permittivity_lab": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal.medium",
-   "module_short": "solprop.crystal",
-   "name": "CrystalMedium.permittivity_lab"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.crystal",
-   "module_short": "solprop.crystal",
-   "name": "CrystalMedium.permittivity_lab"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "CrystalMedium.permittivity_lab"
   }
  ],
  "mgf2_e": [
@@ -2249,22 +2024,6 @@
    "name": "abs"
   }
  ],
- "np.arange": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "builtin_function_or_method"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "arange"
-  }
- ],
  "np.argmax": [
   {
    "is_class": false,
@@ -2297,6 +2056,38 @@
    "name": "array"
   }
  ],
+ "np.average": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "average"
+  }
+ ],
+ "np.diff": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "_ArrayFunctionDispatcher"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "diff"
+  }
+ ],
  "np.exp": [
   {
    "is_class": false,
@@ -2311,22 +2102,6 @@
    "module": "numpy",
    "module_short": "numpy",
    "name": "exp"
-  }
- ],
- "np.fft.fftshift": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy.fft",
-   "module_short": "numpy.fft",
-   "name": "fftshift"
   }
  ],
  "np.fft.ifft": [
@@ -2425,22 +2200,6 @@
    "name": "real"
   }
  ],
- "np.sqrt": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ufunc"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "sqrt"
-  }
- ],
  "np.sum": [
   {
    "is_class": false,
@@ -2489,29 +2248,13 @@
    "name": "zeros"
   }
  ],
- "np.zeros_like": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "_ArrayFunctionDispatcher"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "zeros_like"
-  }
- ],
  "omega": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
   }
  ],
  "omega_400": [
@@ -2541,58 +2284,22 @@
    "name": "dict"
   }
  ],
- "options.items": [
+ "passed": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "builtin_function_or_method"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "float64"
   }
  ],
- "pair": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "tuple"
-  }
- ],
- "peak_intensity": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "peak_on_axis": [
+ "phase_match": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "builtins",
    "module_short": "builtins",
    "name": "function"
-  }
- ],
- "peak_power": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "phase": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
   }
  ],
  "phi": [
@@ -2602,6 +2309,15 @@
    "module": "builtins",
    "module_short": "builtins",
    "name": "float"
+  }
+ ],
+ "place": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "str"
   }
  ],
  "plane": [
@@ -2641,15 +2357,6 @@
    "module": "solprop",
    "module_short": "solprop",
    "name": "FreeGrid"
-  }
- ],
- "plane.basis.space.spatial_weights": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
   }
  ],
  "plane.grid": [
@@ -2739,29 +2446,6 @@
    "name": "ndarray"
   }
  ],
- "plane.node_spectra": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.coupling.plane",
-   "module_short": "solprop.coupling",
-   "name": "FieldPlane.node_spectra"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.coupling",
-   "module_short": "solprop.coupling",
-   "name": "FieldPlane.node_spectra"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "FieldPlane.node_spectra"
-  }
- ],
  "plane.samples": [
   {
    "is_class": false,
@@ -2803,16 +2487,25 @@
    "name": "FieldPlane.spectral_energy"
   }
  ],
- "plate": [
+ "planes": [
   {
    "is_class": false,
    "is_explicit": false,
    "module": "builtins",
    "module_short": "builtins",
-   "name": "function"
+   "name": "dict"
   }
  ],
- "plates": [
+ "planes.values": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "builtin_function_or_method"
+  }
+ ],
+ "plate": [
   {
    "is_class": false,
    "is_explicit": false,
@@ -2844,24 +2537,6 @@
    "module": "builtins",
    "module_short": "builtins",
    "name": "function"
-  }
- ],
- "pulses": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "dict"
-  }
- ],
- "pulses.items": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "builtin_function_or_method"
   }
  ],
  "radius": [
@@ -3131,33 +2806,6 @@
    "name": "builtin_function_or_method"
   }
  ],
- "share_along_x": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "function"
-  }
- ],
- "slip_400": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
- "slip_800": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
  "space": [
   {
    "is_class": false,
@@ -3190,15 +2838,6 @@
    "name": "spectrum_to_internal"
   }
  ],
- "started": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
  "style": [
   {
    "is_class": false,
@@ -3206,15 +2845,6 @@
    "module": "builtins",
    "module_short": "builtins",
    "name": "str"
-  }
- ],
- "thick": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
   }
  ],
  "thickness": [
@@ -3233,15 +2863,6 @@
    "module": "numpy",
    "module_short": "numpy",
    "name": "ndarray"
-  }
- ],
- "thinner": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "float64"
   }
  ],
  "thresholds": [
@@ -3267,103 +2888,6 @@
    "name": "CrystalThresholds"
   }
  ],
- "time.perf_counter": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "builtin_function_or_method"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "time",
-   "module_short": "time",
-   "name": "perf_counter"
-  }
- ],
- "top": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._secondary_axes",
-   "module_short": "matplotlib.axes._secondary_axes",
-   "name": "SecondaryAxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "SecondaryAxis"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "SecondaryAxis"
-  }
- ],
- "top.set_xlabel": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._secondary_axes",
-   "module_short": "matplotlib.axes._secondary_axes",
-   "name": "SecondaryAxis.set_xlabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "SecondaryAxis.set_xlabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "SecondaryAxis.set_xlabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes._base",
-   "module_short": "matplotlib.axes._base",
-   "name": "_AxesBase.set_xlabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.axes",
-   "module_short": "matplotlib.axes",
-   "name": "_AxesBase.set_xlabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "_AxesBase.set_xlabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib.artist",
-   "module_short": "matplotlib.artist",
-   "name": "Artist.set_xlabel"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "matplotlib",
-   "module_short": "matplotlib",
-   "name": "Artist.set_xlabel"
-  }
- ],
  "transport": [
   {
    "is_class": false,
@@ -3380,15 +2904,6 @@
    "name": "transport"
   }
  ],
- "transported": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "dict"
-  }
- ],
  "triple": [
   {
    "is_class": false,
@@ -3402,9 +2917,23 @@
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "dict"
+   "module": "solprop.coupling.plane",
+   "module_short": "solprop.coupling",
+   "name": "FieldPlane"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.coupling",
+   "module_short": "solprop.coupling",
+   "name": "FieldPlane"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop",
+   "module_short": "solprop",
+   "name": "FieldPlane"
   }
  ],
  "tripler": [
@@ -3430,6 +2959,47 @@
    "name": "CrystalMedium"
   }
  ],
+ "tripling": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.crystal.phase_matching",
+   "module_short": "solprop.crystal",
+   "name": "PhaseMatch"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop.crystal",
+   "module_short": "solprop.crystal",
+   "name": "PhaseMatch"
+  },
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "solprop",
+   "module_short": "solprop",
+   "name": "PhaseMatch"
+  }
+ ],
+ "tripling.group_delay": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "tuple"
+  }
+ ],
+ "tripling.theta": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "float"
+  }
+ ],
  "tripling_length": [
   {
    "is_class": false,
@@ -3439,13 +3009,13 @@
    "name": "float"
   }
  ],
- "ultraviolet": [
+ "uniaxial": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "numpy",
-   "module_short": "numpy",
-   "name": "ndarray"
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
   }
  ],
  "unturned": [
@@ -3471,6 +3041,24 @@
    "name": "FieldPlane"
   }
  ],
+ "values": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "generator"
+  }
+ ],
+ "waveplate": [
+  {
+   "is_class": false,
+   "is_explicit": false,
+   "module": "builtins",
+   "module_short": "builtins",
+   "name": "function"
+  }
+ ],
  "waveplate_step": [
   {
    "is_class": false,
@@ -3489,22 +3077,13 @@
    "name": "float"
   }
  ],
- "waveplate_total": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
-  }
- ],
  "waves": [
   {
    "is_class": false,
    "is_explicit": false,
-   "module": "builtins",
-   "module_short": "builtins",
-   "name": "float"
+   "module": "numpy",
+   "module_short": "numpy",
+   "name": "float64"
   }
  ],
  "width": [
@@ -3514,29 +3093,6 @@
    "module": "builtins",
    "module_short": "builtins",
    "name": "function"
-  }
- ],
- "without": [
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.coupling.plane",
-   "module_short": "solprop.coupling",
-   "name": "FieldPlane"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop.coupling",
-   "module_short": "solprop.coupling",
-   "name": "FieldPlane"
-  },
-  {
-   "is_class": false,
-   "is_explicit": false,
-   "module": "solprop",
-   "module_short": "solprop",
-   "name": "FieldPlane"
   }
  ]
 }

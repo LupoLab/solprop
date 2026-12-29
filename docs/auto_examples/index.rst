@@ -516,7 +516,7 @@ plate and a waveplate between them, with BBO's measured tensor.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="A 30 fs pulse at 800 nm is tripled to 266 nm in line. This is the plainest chain of stages: a crystal, some plates and a second crystal (/guide/free-space/crystals, /guide/workflows/coupling).">
+    <div class="sphx-glr-thumbcontainer" tooltip="A 30 fs pulse at 800 nm is tripled to 266 nm in line, by a crystal, some plates and a second crystal. This is the plainest chain of stages (/guide/free-space/crystals, /guide/workflows/coupling):">
 
 .. only:: html
 
