@@ -164,7 +164,11 @@ as the sum leaves them (checked against the direct sum by the tests). The band i
 part of the lattice, so two grids with the same `dt` and window but different
 wavelength limits share a lattice and still differ in what they can hold. A plane's medium
 is evaluated on its own grid's band only, so a spatial plane moved to another band has its
-energy metric evaluated again there, from its medium.
+energy metric evaluated again there, from its medium. Without the medium, as in a plane
+loaded from a file, the metric is a table, as a guide's Gram and a modal plane's profiles always
+are. On the same time samples a table is kept if it covers all the light of the result. A cut in
+time can spread light to colours it does not cover: the metric is then `unknown`, which refuses
+an energy and says why, or the profiles are left out.
 
 ```python
 from solprop.coupling import regrid
@@ -282,8 +286,8 @@ name; releases that know of no held shift read 1 and refuse 2, so none of them l
 shift.
 
 A plane's live medium has no file form, so the file leaves it out. `couple` does not need
-it, but `transport` does, and so does `regrid` to keep the metric on another temporal grid
-(without it the metric there is `unknown`). Give it back when you load the plane:
+it, but `transport` does, and so does `regrid` to keep the metric on other time samples, or for
+light that a cut spreads beyond the plane's old band (without it the metric there is `unknown`). Give it back when you load the plane:
 
 ```{code-block} python
 plane = load_field_plane("exit_plane.h5", medium=SpatialMedium("Air", pressure=1.0))

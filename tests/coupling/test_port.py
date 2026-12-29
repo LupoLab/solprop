@@ -148,8 +148,8 @@ def test_same_basis_refuses_light_the_receiving_band_would_remove():
 
 
 def test_couple_refuses_light_off_the_plane_s_own_band():
-    # The Gram is zero where the plane's grid evaluates no guide: light there has no
-    # energy, and the receiving band would hold it.
+    # The Gram says nothing of the guide where the plane's grid does not evaluate it,
+    # and the receiving band would hold the light there.
     wide = grid_of(limits=(500e-9, 1.6e-6))
     narrow = dataclasses.replace(
         wide, omega_collar=grid_of(limits=(780e-9, 820e-9)).omega_collar

@@ -34,7 +34,7 @@ from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling.coupler import _channels, target_columns
 from solprop.coupling.plane import FieldPlane, PlaneBasis, PlaneMetric
-from solprop.coupling.port import METRIC_TOLERANCE
+from solprop.coupling.port import METRIC_TOLERANCE, own_band_refusal
 from solprop.exceptions import CouplingError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid
 from solprop.spatial import SpatialFlux, SpatialMedium
@@ -148,8 +148,8 @@ class Outcouple:
         Raises
         ------
         CouplingError
-            If the plane is not modal or has no profiles, or the exit medium's index
-            is not the core's.
+            If the plane is not modal or has no profiles, holds light outside its own
+            grid's active band, or the exit medium's index is not the core's.
         """
         profiles = plane.profiles
         if plane.kind != "modal" or profiles is None:
@@ -158,6 +158,9 @@ class Outcouple:
                 "it with field_plane(run, source=simulation)"
             )
             raise CouplingError(msg)
+        refusal = own_band_refusal(plane)
+        if refusal is not None:
+            raise CouplingError(refusal)
         grid = plane.grid
         core = cast("np.ndarray", profiles.core_index)
         if self.medium is not None:

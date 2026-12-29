@@ -27,8 +27,10 @@ from solprop.coupling import (
     VECTOR_STEP_INDEX_ENVELOPE,
     CouplingModel,
     FieldPlane,
+    Outcouple,
     PlaneBasis,
     PlaneGeometry,
+    PlaneMetric,
     ScalarModeBasis,
     couple,
     regrid,
@@ -40,6 +42,7 @@ from solprop.grid import FreeGrid, RadialGrid
 from solprop.modes import StepIndexMode
 from solprop.processing import field_plane
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::solprop.exceptions.GeneralModalBasisWarning"),
@@ -366,6 +369,35 @@ def test_a_general_plane_is_recovered_in_another_basis_at_common_nodes(grid, pai
         couple(plane, simulation(coarse, grid).input_port(), model=SAME)
 
 
+def test_a_beam_of_unknown_measure_says_why_it_is_refused(grid, pair_port):
+    """Both paraxial models weigh the beam, and name the reason they cannot."""
+    plane = FieldPlane.from_pulse(
+        beam(6e-6),
+        grid,
+        PlaneGeometry(0.0),
+        space=RadialGrid(60e-6, 128),
+        medium=SpatialMedium(),
+    )
+    samples = np.where(grid.active_mask, plane.samples, 0.0)
+    metric = PlaneMetric("unknown", reason="the table ends")
+    unknown = dataclasses.replace(plane, samples=samples, metric=metric)
+    with pytest.raises(CouplingError, match="the table ends"):
+        couple(unknown, pair_port, model=VECTOR)
+    profiles = step_index_plane(grid, (1.0,)).profiles
+    modal = dataclasses.replace(
+        pair_port,
+        route="modal",
+        basis=PlaneBasis("modal", "0" * 64),
+        shape=(1, 1, grid.n_omega),
+        reference=None,
+        profiles=profiles,
+        models=("scalar_paraxial",),
+    )
+    scalar = CouplingModel("scalar_paraxial", model_error=BUDGET)
+    with pytest.raises(CouplingError, match="the table ends"):
+        couple(unknown, modal, model=scalar)
+
+
 def _cut_band(grid):
     """Return the grid with its band cut 2 % above the carrier, and the bins lost."""
     top = {"one_high": 1.01 * grid.omega0, "zero_high": 1.02 * grid.omega0}
@@ -390,6 +422,8 @@ def test_a_modal_source_is_not_read_off_its_own_band(grid, pair_port):
         couple(lit, pair_port, model=VECTOR)
     with pytest.raises(CouplingError, match="the plane's own active band"):
         regrid(lit, grid)
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        Outcouple(RadialGrid(60e-6, 128)).apply(lit)
     cropped, report = regrid(lit, grid, crop_band=True)
     assert report.band_loss > 0.1
     dark = dataclasses.replace(whole, samples=np.where(lost, 0.0, whole.samples))
