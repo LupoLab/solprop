@@ -4432,6 +4432,10 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   two-stage amplifier example by a frequency tripler. The report corrects one figure of the Phase 1
   report and the cause of one in the Phase 3 report; Part I is unchanged. Recorded by Claude
   (Opus 5.6), an AI.
+- 2026-12-29: Envelope grids on native. The author confirmed that SEP 8's exception applies to this
+  SEP too: native refuses the crystal route on envelope grids, launches and stages from a plane
+  included, until [#1053](https://github.com/LupoLab/solprop/issues/1053) is built. `numpy_ref`
+  runs them. Part I is unchanged. Recorded by Claude (Opus 5.6), an AI.
 
 ### AI review — 2026-12-21
 
