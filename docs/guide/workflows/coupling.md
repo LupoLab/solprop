@@ -27,7 +27,7 @@ together with everything needed to use them:
 | `reference` | the affine reference of the stored spectrum (below) |
 | `geometry` | the plane's position, the side of a declared index jump, its oriented right-handed transverse frame, and the shift it holds (below) |
 | `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or for a spatial plane the exact axial Poynting flux from the medium's axial admittance and the transverse grid ([medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)) |
-| `exterior` | whether the record is zero outside its samples or unknown there; `transport` takes an unknown one through no `FreeSpace` and no `LinearPlate`, which propagate the field |
+| `exterior` | whether the record is zero outside its samples or unknown there; `transport` takes an unknown one through no `FreeSpace` and no `LinearPlate`, and a crystal launch takes none, since all three propagate the field |
 | `certificate` | the scoped path certificate of a run through a gas gradient: it bounds the linear background path, not the whole nonlinear run |
 | `provenance` | the source run's configuration hash, the plane, its lineage and what was done to it |
 
@@ -162,7 +162,9 @@ acceleration is the identical lattice in an unchanged reference, where the map i
 identity: the samples inside the target's band are copied and those outside it zeroed,
 as the sum leaves them (checked against the direct sum by the tests). The band is not
 part of the lattice, so two grids with the same `dt` and window but different
-wavelength limits share a lattice and still differ in what they can hold.
+wavelength limits share a lattice and still differ in what they can hold. A plane's medium
+is evaluated on its own grid's band only, so a spatial plane moved to another band has its
+energy metric evaluated again there, from its medium.
 
 ```python
 from solprop.coupling import regrid
@@ -177,7 +179,10 @@ print(moved.energy() / plane.energy())  # no renormalisation, and none needed he
 What cannot be represented is refused, and what is removed is reported. Light outside
 the target's active band is removed only with `crop_band=True`, light outside its time
 window only with `truncate=True`, each with its share in the
-{py:class}`~solprop.coupling.remap.RegridReport`. A record whose edges carry light, or whose
+{py:class}`~solprop.coupling.remap.RegridReport`. Light outside the band of the plane's own
+grid, where its medium or guide is not evaluated, is treated as light outside the target's:
+`crop_band=True` removes and counts it, and `couple` refuses it. Only a modal plane of bare
+mode powers, without profiles or nodal fields, keeps it. A record whose edges carry light, or whose
 exterior is unknown, is not extended into a larger window unless `truncate=True`
 declares it zero outside. Nothing is ever renormalised: a conversion does not recover
 clipped, aliased or absorbed light. `delay=` and `phase=` change the reference: a later

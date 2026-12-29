@@ -70,8 +70,10 @@ __all__ = [
     "CrystalEntrance",
     "InputPort",
     "check_same_medium",
+    "evaluated_on_band",
     "moved_carrier_refusal",
     "occupied_outside",
+    "own_band_refusal",
     "plane_grid_refusal",
     "plane_medium_refusal",
 ]
@@ -118,10 +120,100 @@ def occupied_outside(
     return 0.0 if total == 0.0 else float(np.sum(power[~grid.active_mask]) / total)
 
 
+def _band_rounding(grid: TimeGrid) -> float:
+    """Return the share of light off a band that a transform's rounding explains."""
+    return (grid.n_omega * float(np.finfo(float).eps)) ** 2
+
+
+def evaluated_on_band(plane: FieldPlane) -> bool:
+    """Return whether a plane holds quantities evaluated on its grid's active band only.
+
+    These are a medium, an admittance or a Gram, the E and H of a guide and the scalar
+    profiles of its modes. All are zero or missing outside the band, where the light
+    they describe is lost or measured wrongly. Bare mode powers need none of them.
+
+    Parameters
+    ----------
+    plane : FieldPlane
+        The plane.
+
+    Returns
+    -------
+    bool
+        False only for coefficients whose metric is the identity or unknown and that
+        carry no medium, nodal field or profiles.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling import FieldPlane, PlaneBasis, PlaneGeometry
+    >>> from solprop.coupling.port import evaluated_on_band
+    >>> from solprop.grid import FieldGrid
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15)
+    >>> powers = FieldPlane.from_samples(np.ones((1, 1, grid.n_omega), complex), grid,
+    ...     PlaneGeometry(0.0), exterior="zero", basis=PlaneBasis("modal", "0" * 64))
+    >>> evaluated_on_band(powers)
+    False
+    """
+    return plane.metric.kind not in ("identity", "unknown") or any(
+        part is not None for part in (plane.medium, plane.nodal, plane.profiles)
+    )
+
+
+def own_band_refusal(plane: FieldPlane) -> str | None:
+    """Return why a plane holds light its own grid cannot measure, or None if not.
+
+    Media and guides are evaluated on a grid's active band only, but another grid on
+    the same time samples may hold the light outside it in its own band. Bare mode
+    powers are not refused (:func:`evaluated_on_band`).
+
+    Parameters
+    ----------
+    plane : FieldPlane
+        The plane.
+
+    Returns
+    -------
+    str or None
+        The share of the plane's squared samples outside its own grid's active band,
+        when it is above rounding, with the way out.
+
+    Examples
+    --------
+    >>> import dataclasses
+    >>> import numpy as np
+    >>> from solprop.coupling import FieldPlane, PlaneGeometry
+    >>> from solprop.coupling.port import own_band_refusal
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.spatial import SpatialMedium
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15)
+    >>> nodes = np.zeros((32, 1, grid.n_omega), complex)
+    >>> nodes[:, :, grid.active_mask] = 1.0
+    >>> plane = FieldPlane.from_samples(nodes, grid, PlaneGeometry(0.0),
+    ...     exterior="zero", space=LineGrid(500e-6, 32), medium=SpatialMedium())
+    >>> own_band_refusal(plane) is None
+    True
+    >>> everywhere = dataclasses.replace(plane, samples=np.ones_like(nodes))
+    >>> "crop_band=True" in own_band_refusal(everywhere)
+    True
+    """
+    if not evaluated_on_band(plane):
+        return None
+    beyond = occupied_outside(plane.samples, plane.grid)
+    if beyond <= _band_rounding(plane.grid):
+        return None
+    return (
+        f"{beyond:.3e} of the field plane lies outside its own grid's active band, "
+        "where its medium or guide is not evaluated: build the plane on "
+        "the receiving run's grid, or remove that light first and see how much it was, "
+        "solprop.coupling.regrid(plane, grid, crop_band=True)"
+    )
+
+
 def plane_grid_refusal(
     plane: FieldPlane, grid: TimeGrid, space: PlaneWaveGrid | FreeGrid
 ) -> str | None:
-    """Return why a field plane is not on a crystal run's grids, or None if it is.
+    """Return why a crystal run cannot take a field plane's record, or None if it can.
 
     The one rule of :func:`~solprop.coupling.coupler.couple` and of a launch built with
     :meth:`CrystalLaunch.plane <solprop.crystal.launch.CrystalLaunch.plane>`
@@ -140,8 +232,9 @@ def plane_grid_refusal(
     -------
     str or None
         That the run is a plane wave, that the plane's time samples or transverse grid
-        are not the run's, or that it holds light outside the run's active band, where
-        no medium is evaluated; with the way out.
+        are not the run's, that its field outside its samples is unknown, or that it
+        holds light outside the active band of the run or of its own grid
+        (:func:`own_band_refusal`), where no medium is evaluated; with the way out.
 
     Examples
     --------
@@ -177,16 +270,25 @@ def plane_grid_refusal(
             "plane is launched as given, not resampled, so run the crystal on the "
             "plane's own grid"
         )
+    if plane.exterior == "unknown":
+        # As transport refuses it before FreeSpace: light from there would spread in.
+        return (
+            "the field plane's field outside its samples is unknown, and the crystal "
+            "propagates it, which depends on the whole field: declare the exterior "
+            'zero, dataclasses.replace(plane, exterior="zero"), if the record holds '
+            "the whole beam and pulse, or pad the record"
+        )
     beyond = occupied_outside(plane.samples, grid)
     # The rounding of a transform, as solprop.coupling.couple admits it.
-    if not beyond <= (grid.n_omega * float(np.finfo(float).eps)) ** 2:
+    if not beyond <= _band_rounding(grid):
         return (
             f"{beyond:.3e} of the field plane lies outside the run's active band, "
             "which the run would remove: widen the run's band, or remove that "
             "light first and see how much it was, solprop.coupling.regrid(plane, "
             "grid, crop_band=True)"
         )
-    return None
+    # Grids of one lattice may differ in their bands.
+    return own_band_refusal(plane)
 
 
 def plane_medium_refusal(plane: FieldPlane, outside: SpatialMedium) -> str | None:
@@ -199,7 +301,8 @@ def plane_medium_refusal(plane: FieldPlane, outside: SpatialMedium) -> str | Non
     Parameters
     ----------
     plane : FieldPlane
-        A line or Cartesian plane with its medium, on a run's grids.
+        A line or Cartesian plane with its medium that :func:`plane_grid_refusal`
+        admits: the media are evaluated on its own active band.
     outside : SpatialMedium
         The medium outside the run's entrance face.
 

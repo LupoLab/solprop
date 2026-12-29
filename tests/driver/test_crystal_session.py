@@ -30,8 +30,10 @@ from solprop.coupling import (
     CouplingModel,
     FieldPlane,
     PlaneGeometry,
+    PlaneMetric,
     PlaneReference,
     couple,
+    regrid,
 )
 from solprop.coupling.port import CrystalEntrance
 from solprop.crystal import (
@@ -836,6 +838,124 @@ def test_couple_checks_the_plane_against_the_port():
     assert couple(_plane(geometry=turned), port, model="crystal").members
     with pytest.raises(CouplingError, match="no entrance face"):
         couple(_plane(), _parent(entrance=None).input_port(), model="crystal")
+
+
+def _narrow(top: float) -> FieldGrid:
+    """The runs' time samples and frequencies with a band that ends at `top`, m."""
+    grid = FieldGrid.from_limits(LENGTH, 1030e-9, (450e-9, top), 250e-15)
+    np.testing.assert_array_equal(grid.omega, GRID.omega)
+    assert np.any(GRID.active_mask & ~grid.active_mask)
+    assert not np.any(grid.active_mask & ~GRID.active_mask)
+    return grid
+
+
+@pytest.mark.parametrize("top", [1.5e-6, 1.2e-6, 1.1e-6])
+@pytest.mark.parametrize("index", [1.0, 1.5])
+def test_light_off_a_plane_s_own_band_is_not_launched(top, index):
+    # The plane's grid evaluates no medium in this bin, so its energy reads zero and no
+    # comparison of the media sees it; the run's band holds it.
+    grid = _narrow(top)
+    lit = int(np.flatnonzero(GRID.active_mask & ~grid.active_mask)[-1])
+    nodes = np.zeros((LINE.n_columns, 2, grid.n_omega), complex)
+    nodes[:, 0, lit] = 1e9
+    plane = FieldPlane.from_samples(
+        nodes,
+        grid,
+        PlaneGeometry(0.0),
+        medium=SpatialMedium(material=index),
+        space=LINE,
+        exterior="zero",
+    )
+    match = "its own grid's active band"
+    with pytest.raises(TranslationError, match=match):
+        _fresh(CrystalLaunch.plane(plane))
+    port = _parent().input_port()
+    with pytest.raises(CouplingError, match=match):
+        couple(plane, port, model="crystal")
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(plane, GRID)
+    dark, report = regrid(plane, GRID, crop_band=True)
+    assert report.band_loss == 1.0
+    assert not np.any(dark.samples)
+
+
+@pytest.mark.parametrize("top", [1.5e-6, 1.2e-6, 1.1e-6])
+def test_a_plane_of_a_narrower_band_launches_as_one_on_the_run_s_grid(top):
+    grid = _narrow(top)
+    kept = np.where(grid.active_mask, _plane().samples, 0.0)
+    whole = dataclasses.replace(_plane(), samples=kept)
+    narrow = dataclasses.replace(_plane(grid), samples=kept)
+    expected = _state(_fresh(CrystalLaunch.plane(whole)))
+    port = _parent().input_port()
+    moved, report = regrid(narrow, GRID)
+    assert report.band_loss == 0.0
+    # The energies are the same sum over the same bins.
+    for energy in (narrow.energy(), moved.energy(), report.energy_out):
+        assert energy == pytest.approx(whole.energy(), rel=1e-13)
+    for plane in (narrow, moved):
+        launches = (
+            CrystalLaunch.plane(plane),
+            cast("CrystalLaunch", couple(plane, port, model="crystal")),
+        )
+        for launch in launches:
+            np.testing.assert_allclose(
+                _state(_fresh(launch)),
+                expected,
+                rtol=0.0,
+                atol=SAME * np.max(np.abs(expected)),
+            )
+    # Light in the common band is still held to the medium outside the face.
+    glass = SpatialMedium(material=1.5 + 0j)
+    other = dataclasses.replace(_plane(grid, medium=glass), samples=kept)
+    with pytest.raises(TranslationError, match=r"entrance=Face\(plane\.medium"):
+        _fresh(CrystalLaunch.plane(other))
+    with pytest.raises(CouplingError, match=r"entrance=Face\(plane\.medium"):
+        couple(other, port, model="crystal")
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["metric", "unknown"])
+def test_the_way_out_of_light_off_a_plane_s_own_band(known):
+    grid = _narrow(1.5e-6)
+    lost = GRID.active_mask & ~grid.active_mask
+    samples = np.where(GRID.active_mask, _plane().samples, 0.0)
+    samples[0, 0, np.flatnonzero(lost)[-1]] = np.max(np.abs(samples))
+    plane = dataclasses.replace(_plane(grid), samples=samples)
+    if not known:
+        # The face is judged by the plane's medium, not by its metric.
+        metric = PlaneMetric("unknown", reason="a test")
+        plane = dataclasses.replace(plane, metric=metric)
+    with pytest.raises(TranslationError, match=r"regrid\(plane, grid, crop_band=True"):
+        _fresh(CrystalLaunch.plane(plane))
+    cropped, report = regrid(plane, GRID, crop_band=True)
+    assert report.band_loss > 0.0
+    whole = dataclasses.replace(_plane(), samples=np.where(lost, 0.0, samples))
+    expected = _state(_fresh(CrystalLaunch.plane(whole)))
+    np.testing.assert_allclose(
+        _state(_fresh(CrystalLaunch.plane(cropped))),
+        expected,
+        rtol=0.0,
+        atol=SAME * np.max(np.abs(expected)),
+    )
+
+
+def test_a_plane_of_unknown_exterior_is_not_launched():
+    known = _plane()
+    assert known.exterior == "zero"
+    unknown = dataclasses.replace(known, exterior="unknown")
+    port = _parent().input_port()
+    match = r'outside its samples is unknown.*replace\(plane, exterior="zero"\)'
+    with pytest.raises(TranslationError, match=match):
+        _fresh(CrystalLaunch.plane(unknown))
+    with pytest.raises(CouplingError, match=match):
+        couple(unknown, port, model="crystal")
+    # The control, and the message's way out.
+    declared = dataclasses.replace(unknown, exterior="zero")
+    expected = _state(_fresh(CrystalLaunch.plane(known)))
+    for launch in (
+        CrystalLaunch.plane(declared),
+        cast("CrystalLaunch", couple(declared, port, model="crystal")),
+    ):
+        np.testing.assert_array_equal(_state(_fresh(launch)), expected)
 
 
 def test_couple_names_the_moved_grid_of_an_envelope_run():
