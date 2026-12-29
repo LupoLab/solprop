@@ -497,9 +497,9 @@ def couple(
         is held by a radial or modal plane, the pair is not one the model is qualified
         for, or an admission item or the total budget is exceeded. For ``"crystal"``, if
         the port is not a crystal run's, its run has no entrance face, or the plane is
-        on other grids than the run's, holds light outside the run's band or its own, or
-        lies in another medium than the one outside the face, or the run moved its
-        envelope grid's carrier.
+        on other grids than the run's, has an unknown exterior, holds light outside the
+        run's band or its own, or lies in another medium than the one outside the face,
+        or the run moved its envelope grid's carrier.
     CrystalError
         For ``"crystal"``, if the plane is radial or modal, has no medium or holds no
         light.

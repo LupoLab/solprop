@@ -938,6 +938,26 @@ def test_the_way_out_of_light_off_a_plane_s_own_band(known):
     )
 
 
+def test_a_plane_of_unknown_exterior_is_not_launched():
+    known = _plane()
+    assert known.exterior == "zero"
+    unknown = dataclasses.replace(known, exterior="unknown")
+    port = _parent().input_port()
+    match = r'outside its samples is unknown.*replace\(plane, exterior="zero"\)'
+    with pytest.raises(TranslationError, match=match):
+        _fresh(CrystalLaunch.plane(unknown))
+    with pytest.raises(CouplingError, match=match):
+        couple(unknown, port, model="crystal")
+    # The control, and the message's way out.
+    declared = dataclasses.replace(unknown, exterior="zero")
+    expected = _state(_fresh(CrystalLaunch.plane(known)))
+    for launch in (
+        CrystalLaunch.plane(declared),
+        cast("CrystalLaunch", couple(declared, port, model="crystal")),
+    ):
+        np.testing.assert_array_equal(_state(_fresh(launch)), expected)
+
+
 def test_couple_names_the_moved_grid_of_an_envelope_run():
     # The route moves this grid's carrier onto its lattice, and takes no samples there.
     asked = EnvelopeGrid.from_limits(

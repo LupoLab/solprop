@@ -594,7 +594,10 @@ assert abs(account.given / leaving.transmitted.sum() - 1) < 1e-9
   ({py:func}`~solprop.coupling.remap.regrid` changes the first), and in the medium outside the
   entrance face. All its light must lie in the active band of the run and of the plane's own
   grid, since no medium is evaluated outside either; `regrid` with `crop_band=True` removes
-  and counts what does not. It is never rescaled: to change its energy, put an
+  and counts what does not. Its `exterior` must be `"zero"`: the crystal propagates the field,
+  so a record that does not say what lies outside its samples is refused. If it holds the
+  whole beam and pulse, declare that with `dataclasses.replace(plane, exterior="zero")`. The
+  plane is never rescaled: to change its energy, put an
   {py:class}`~solprop.coupling.elements.Attenuator` before the crystal. A radial plane goes onto a
   Cartesian grid first.
 - **Its axes are the run's.** The crystal's orientation is stated against the plane's own $x$,

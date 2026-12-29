@@ -213,7 +213,7 @@ def own_band_refusal(plane: FieldPlane) -> str | None:
 def plane_grid_refusal(
     plane: FieldPlane, grid: TimeGrid, space: PlaneWaveGrid | FreeGrid
 ) -> str | None:
-    """Return why a field plane is not on a crystal run's grids, or None if it is.
+    """Return why a crystal run cannot take a field plane's record, or None if it can.
 
     The one rule of :func:`~solprop.coupling.coupler.couple` and of a launch built with
     :meth:`CrystalLaunch.plane <solprop.crystal.launch.CrystalLaunch.plane>`
@@ -232,9 +232,9 @@ def plane_grid_refusal(
     -------
     str or None
         That the run is a plane wave, that the plane's time samples or transverse grid
-        are not the run's, or that it holds light outside the active band of the run or
-        of its own grid (:func:`own_band_refusal`), where no medium is evaluated; with
-        the way out.
+        are not the run's, that its field outside its samples is unknown, or that it
+        holds light outside the active band of the run or of its own grid
+        (:func:`own_band_refusal`), where no medium is evaluated; with the way out.
 
     Examples
     --------
@@ -269,6 +269,14 @@ def plane_grid_refusal(
             f"the field plane's transverse grid is not the run's {space!r}: a "
             "plane is launched as given, not resampled, so run the crystal on the "
             "plane's own grid"
+        )
+    if plane.exterior == "unknown":
+        # As transport refuses it before FreeSpace: light from there would spread in.
+        return (
+            "the field plane's field outside its samples is unknown, and the crystal "
+            "propagates it, which depends on the whole field: declare the exterior "
+            'zero, dataclasses.replace(plane, exterior="zero"), if the record holds '
+            "the whole beam and pulse, or pad the record"
         )
     beyond = occupied_outside(plane.samples, grid)
     # The rounding of a transform, as solprop.coupling.couple admits it.

@@ -124,7 +124,7 @@ def _planes(launch: CrystalLaunch) -> list[FieldPlane]:
 def refuse_planes(
     launch: CrystalLaunch, grid: TimeGrid, space: PlaneWaveGrid | FreeGrid
 ) -> None:
-    """Refuse a field plane that is not on the run's grids (SEP 62 section 4.8).
+    """Refuse a field plane whose record the run cannot take (SEP 62 section 4.8).
 
     By :func:`~solprop.coupling.port.plane_grid_refusal`.
 
@@ -141,8 +141,9 @@ def refuse_planes(
     ------
     TranslationError
         If the run is a plane wave; if a plane's time samples or transverse grid are
-        not the run's; or if it holds light outside the active band of the run or of
-        its own grid, where no medium is evaluated and the light has no flux to report.
+        not the run's; if its field outside its samples is unknown; or if
+        it holds light outside the active band of the run or of its own grid, where no
+        medium is evaluated and the light has no flux to report.
 
     Examples
     --------
