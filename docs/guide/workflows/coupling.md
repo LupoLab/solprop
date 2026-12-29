@@ -965,86 +965,13 @@ field differs from that map's by $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$
 `SpatialPulse`.
 
 **The interface between two media.** {py:class}`~solprop.coupling.elements.PlanarInterface`
-takes the plane from one isotropic medium into another, both homogeneous. Each plane wave keeps its frequency
-and its transverse wave vector $\mathbf q$, so it refracts by Snell's law; the `model` says
-what its amplitude does (SEP 62 §4.3 and §4.4).
-
-- `"normal"`, the default, applies $t_E=2n_1/(n_1+n_2)$ per frequency to every wave, with
-  the power transmission $T=(n_2/n_1)|t_E|^2$ and the reflected $R=|r_E|^2$ reported as
-  loss; $R+T=1$. An oblique wave's departure from $T$ is reported as approximation error.
-- `"fresnel"` applies to each wave its own coefficients, with $\theta_1$ and $\theta_2$ its
-  angles in the two media:
-
-  $$
-  t_s=\frac{2n_1\cos\theta_1}{n_1\cos\theta_1+n_2\cos\theta_2},\qquad
-  t_p=\frac{2n_1\cos\theta_1}{n_2\cos\theta_1+n_1\cos\theta_2}.
-  $$
-
-  This is exact. The reflected energy is the loss, total reflection included.
-- `"reflectionless"` refracts each wave and keeps its flux, as an ideal coating would. It
-  reflects only what is beyond the critical angle.
-
-What a p-polarised beam of 30 µm waist keeps of its energy from glass ($n=1.5$) into air, by
-its angle in the glass:
-
-| `model` | 0° | 5° | 10° | 20° | 33.7° | use it for |
-|---|---|---|---|---|---|---|
-| `"normal"` | 0.960 | 0.965 | 0.979, warns | refused | refused | light close to the axis, and any radial plane |
-| `"fresnel"` | 0.960 | 0.961 | 0.964 | 0.976 | 1.000 | a bare surface, at any angle |
-| `"reflectionless"` | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | a surface with a good antireflection coating |
-
-33.7° is Brewster's angle. Steep light makes the default wrong, and in the end it would give
-out more energy than came in: 1.051 times as much at 20°, and 1.441 times at 33.7°. Such a
-plane is refused. For a bare surface `"fresnel"` is never the worse choice on a line or
-Cartesian plane; the default is there because a radial plane needs it, and because earlier
-results stay as they were. The report estimates the error as `oblique_departure`, a share of the
-input: how far the energy of each plane wave's s and p part departs from $1-R$, added in
-magnitude, since in a round beam the two cancel in the energy but not in the field. Where
-the warning begins, the estimate is within about 25 % of the true error between glass and
-air, and within about a factor of 2 at a high contrast of index. Above 1 % an
-{py:class}`~solprop.exceptions.ObliqueInterfaceWarning` names `model="fresnel"`. For a p beam
-from glass into air that begins near 7° in the glass. Where the plane would also leave with
-more energy than it brought, a `CouplingError` takes the warning's place, with the ratio of the
-two energies: from glass into air beyond about 14° for p light, and into glass at steep angles
-for s light. Light whose energy falls, s light into air or a mixture of s and p, is only warned
-of, and its error can be as large. A gain with an estimated error below 1 %, as of p light from a
-gas into vacuum, is admitted.
-
-The remedy is `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes
-neither, so build the plane on a `FreeGrid` for them. The default gives energy to light that is
-evanescent in the first medium too, and where most of the estimate comes from such light, the
-warning or the refusal says so and names how to remove it:
-`FreeSpace(0.0, first, band_limit=1.57)`. If that gap refuses light in the window's outer
-band, give it `edge_tolerance=1.0`: a gap of no length moves no light there.
-
-The two oblique models need a Cartesian or line plane: a radial one cannot hold the
-difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
-gains its second component, because a wave off the grid's axes holds s and p at once; a run
-that continues the plane must then have two components too, with `jones=(1, 0)` in its own
-beam. Their reports give
-
-- `totally_reflected`, the energy in waves beyond the critical angle, part of the loss;
-- `grazing_share`, the share of the transmitted energy within 5.7° of grazing
-  ($\cos\theta_2<0.1$). The reflectionless model is refused above $10^{-4}$, since a real
-  surface reflects most of that light, unless it is below $10^{-12}$ of the input;
-- `evanescent_share`, the share of the input, by $|\mathbf E_\perp|^2$, in waves that are
-  evanescent in the first medium. They carry no energy but could tunnel into a denser second
-  medium, which no model here describes: above the rounding of the transforms they are
-  refused, and `FreeSpace(0.0, first, band_limit=1.57)` removes them; below it they are set
-  to zero.
-
-The coefficients use the real index. A medium may absorb where there is no light, as a real
-glass does at the ends of its range; it is refused where
-$x/|\cos^2\theta|$, with $x=|\operatorname{Im}n|/\operatorname{Re}n$, averaged over the incident
-energy exceeds $10^{-4}$. One wave counts at most $8\sqrt{x}$, about what absorption changes at
-the critical angle, and at most 1. Totally reflected light counts, so a metal is refused at
-any angle. This average is an estimate of what the neglected absorption would change, not a
-bound. For most light it is far too high. It can be too low by a factor of about 4, for steep
-p-polarised light that is totally reflected, and by up to 20 at the critical angle between
-nearly equal media. An admitted plane can therefore be wrong by a few $10^{-4}$ of its energy.
-For a beam centred on the critical angle the grid can also decide: near the limit, a line of
-one width is admitted and one slightly wider is not. The output plane is in the second medium, so applying the same factor twice -- in
-an element and again in a launch -- is refused.
+takes the plane from one isotropic medium into another, both homogeneous. The output plane is in
+the second medium, so applying the same factor twice -- in an element and again in a launch -- is
+refused. Take `model="fresnel"` for a bare surface and `"reflectionless"` for a coated one, on a
+Cartesian or line plane. The default, `"normal"`, gives every wave the coefficient of normal
+incidence. It is for light close to the axis and for radial planes. It warns when its error passes
+1 %, and refuses light so steep that it would gain energy
+([how wrong it gets](../free-space/faces-and-plates.md#an-interface-between-two-isotropic-media)).
 
 ```python
 import math
@@ -1078,6 +1005,12 @@ negative material length or an inverse mirror phase is flagged as a reconstructi
 not a passive element. A callable that is not a known optics element states its
 calibration with
 {py:class}`~solprop.coupling.elements.SpectralCalibration`.
+
+A `SpectralTransfer` does not warn when it delays light out of the time window, as a gap or a plate
+does. That light comes back at the other end, and the energy and the spectrum look right. An 800 nm,
+30 fs pulse with 5000 fs² added is 393 fs long, taken as twice the rms width of its power. In a
+window of 542 fs it reads 300 fs, with no warning. Put the plane on a longer window with `regrid`
+before the element, and double the window once more to see that the duration stays.
 
 **Attenuators.** {py:class}`~solprop.coupling.elements.Attenuator` multiplies the field
 by $\sqrt{T(\omega)}$, alike in both polarisations and at every node, with no phase or
@@ -1221,6 +1154,64 @@ for a super-Gaussian aperture of order 4 and a radius of six nodes). A line take
 x alone. A radial plane takes neither a centre nor a held shift. A mask given as samples is
 tied to the window's own nodes, so it needs the axis and a plane that holds no shift.
 
+**Check a sharp edge for convergence.** `displacement="origin"` and `"window"` put the grid's
+nodes at different points of an edge, so a hard slit behind a tilted plate keeps slightly different
+light in each. The light is the same, so the difference is the error of the grid. Run the chain in
+both ways, and refine the spacing until the two agree as well as you need:
+
+```python
+from solprop.coupling import Aperture, FieldPlane, LinearPlate, PlaneGeometry, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 400e-15)
+air = SpatialMedium()
+sheet = SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 100e-6)
+slits = {"hard": {}, "soft": {"edge": 40e-6, "kind": "tanh"}}
+for name, edge in slits.items():
+    slit = Aperture(
+        0.0,
+        model_error=1e-2,
+        shape="slit",
+        extent=200e-6,
+        centre=(200e-6, 0.0),
+        **edge,
+    )
+    for nodes in (64, 256, 1024):  # 25, 6.3 and 1.6 um apart
+        plane = FieldPlane.from_pulse(
+            sheet, grid, PlaneGeometry(0.0), space=LineGrid(800e-6, nodes), medium=air
+        )
+        passed = []
+        for stored in ("origin", "window"):
+            plate = LinearPlate(
+                SpatialMedium(1.5),
+                1e-3,
+                outside=air,
+                face="reflectionless",
+                tilt=("y", 0.5),
+                displacement=stored,
+            )
+            behind, _ = transport(plane, [plate, slit])
+            passed.append(behind.energy() / plane.energy())
+        print(f"{name}, {nodes} nodes: {passed[0]:.4f} and {passed[1]:.4f}")
+```
+
+It prints the share that passes, for `"origin"` and for `"window"`:
+
+```text
+hard, 64 nodes: 0.9500 and 0.9560
+hard, 256 nodes: 0.9440 and 0.9468
+hard, 1024 nodes: 0.9428 and 0.9436
+soft, 64 nodes: 0.8147 and 0.8154
+soft, 256 nodes: 0.8149 and 0.8150
+soft, 1024 nodes: 0.8149 and 0.8149
+```
+
+The hard edge still differs by 1e-3 at 1.6 µm. The soft one agrees to 1e-4 at 6.3 µm: a soft edge
+several spacings wide converges much faster. Agreement on one grid alone can be chance, so look at
+the trend.
+
 A lens on the axis that meets a beam a distance $\mathbf a$ off it steers the beam by
 $-\mathbf a/f$. This is right, and seldom meant, so `transport` issues an
 {py:class}`~solprop.exceptions.OffAxisWarning` where a lens, an aperture or a mask without a
@@ -1277,11 +1268,8 @@ followed, _ = transport(
 
 {py:class}`~solprop.coupling.plate.LinearPlate` is a waveplate, a compensator, a window or a
 tilted slab, of a crystal (`CrystalMedium` with its `orientation`) or of an isotropic
-`SpatialMedium`. It is linear: a crystal's $\chi^{(2)}$ is not used. On a Cartesian or line
-plane every plane wave is solved exactly from face to face, with refraction, birefringence,
-walk-off, dispersion and diffraction, and with the losses of bare faces under
-`face="fresnel"` (SEP 62 §4.7). `tilt=("y", angle)` turns the plate about the plane's y axis,
-and a positive angle moves the beam towards +x.
+`SpatialMedium`. The gap here is shortened by the plate's own advance,
+$d\cos\alpha$ for a thickness $d$ and a tilt $\alpha$:
 
 ```python
 import math
@@ -1312,86 +1300,9 @@ print(f"{known['transmission_slow']:.3f}, {after.geometry.z * 1e3:.3f} mm")
 It prints a shift of 183.4 µm, a delay of 4.741 ps, a transmission of 0.948 and the lens's
 place, 20.000 mm.
 
-**Distances.** The plate goes from face to face and holds no air. Its output plane is square
-to the path and lies $d\cos\alpha$ beyond the input plane, for a thickness $d$ and a tilt
-$\alpha$; the longer path in the glass is in the phase. A plate in a gap of length $L$
-therefore stands between `FreeSpace` legs that add up to $L-d\cos\alpha$, as above. A tilted
-plate's output plane cuts through the glass on one side of the axis. The field on it is there
-the field behind the plate, continued back, and not the one inside the glass. An
-element placed so close that it would touch the real plate is not noticed.
-
-**`reference`: whose delay is removed.** A millimetre of glass delays a pulse by picoseconds,
-so the group delay and phase of one of the plate's two modes go to the plane's reference, and
-that mode stays where it was in the time window. The other one moves by the difference: 303 fs
-in 0.5 mm of calcite at 800 nm.
-
-- `"slow"` (the default) or `"fast"` takes the mode by its speed.
-- `"x"` or `"y"` takes the mode that carries the light polarised along the plane's own x or y
-  axis. It must carry at least 90 % of it, which allows the plate's axes to stand up to 18°
-  from the plane's, and is refused otherwise. Use it to keep one pulse in place through
-  several plates: light along x may be the slow mode of one plate and the fast mode of the
-  next. The axes are the plane's, which a `Mirror` turns with the beam.
-- A number is a group delay in seconds, removed with no phase. It suits a pulse that the
-  plate splits evenly, or a comparison at one fixed time.
-
-The light is the same for all of them: `plane.absolute()` with the plane's held shift.
-
-**`displacement`: what becomes of the sideways shift.** A tilted plate moves the beam aside
-and a birefringent one walks one mode off. The shift of the reference mode at the carrier is
-handled in one of three ways; the other mode, and other colours, keep their distance from it.
-
-| `displacement` | the beam in space | in the window | use it for |
-|---|---|---|---|
-| `"origin"` (default) | displaced | centred; the shift is in `geometry.held` | any shift, also one wider than the window |
-| `"window"` | displaced | displaced | a displacement that is meant: `couple` does not warn of it, and the window must be wide enough |
-| `"recentre"` | on the axis | centred | optics realigned behind the plate |
-
-The first two describe the same light, and [the elements behind](#elements-act-about-the-path-axis)
-treat them alike. The third is a physical realignment. It moves the beam by the ray shift of
-the reference mode at the carrier, `recentred_x` in the report. The element `Recentre()` moves
-it by the centroid of its energy, whatever displaced it. For a glass plate the two differ by
-the spread of the shift over the colours, 0.6 nm in 186 µm for a 30 fs pulse. For a
-birefringent plate they differ by more: after 1 mm of calcite cut at 45°, with half the light
-in each mode, `"recentre"` puts the reference mode on the axis and leaves the other 106 µm
-away, and `Recentre()` puts them 53 µm to either side. A lens after the first still
-warns, since the energy is off the axis. Two plates that displace the beam in turn add their
-shifts.
-
-**Radial planes** take an untilted plate alone, and hold no shift. The field is kept
-axisymmetric, by one matrix for each ring. That is exact for a glass with reflectionless
-faces. For a birefringent plate it drops the walk-off and a part of the change of
-retardance with angle, and the report states the error as `radial_error_estimate`: it is
-$2\times10^{-6}$ for a 3 mm MgF₂ waveplate and $2\times10^{-2}$ for 0.2 mm of calcite cut
-at 45°, which warns.
-
-**What the report says of each mode.** `group_delay_slow`, `displacement_slow_x`,
-`transmission_slow` and their like describe the central wave at the carrier. A glass has no
-modes of its own: its two delays and displacements are equal, `transmission_slow` is that of
-light polarised along x and `transmission_fast` that along y, which differ where the plate is
-tilted and its faces are bare. Reflections between the faces are left out;
-`round_trip_delay_slow` says how late the first would be. Totally reflected light is a loss.
-
-**What is refused.** Each message names what to do.
-
-- Light that the plate cannot carry, above $10^{-4}$ of the energy in all: waves that would
-  meet the other face, waves within 5.7° of grazing a reflectionless face, and those with only
-  one propagating wave inside.
-- Light at colours where the crystal's index model does not reach, or a glass has no real
-  index, unless it is below $10^{-12}$ of the strongest plane wave. `content_floor=` raises
-  that limit, and drops every plane wave below it, the beam's own weak ones included.
-- A shift that would carry more than `edge_tolerance`, $10^{-4}$, of the light round the
-  window: use a wider window, or keep the shift out of it with `displacement="origin"`.
-- A beam along an optic axis of a biaxial crystal, where no mode has a delay or a shift of its
-  own. Give `reference=` as a delay in seconds and `displacement="window"`.
-- An `outside` that is not the plane's medium. Take the plane into it first, through a
-  `PlanarInterface`.
-
-**Memory.** The plate holds the whole output and solves in blocks. A Cartesian plane of
-256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at about 9 GB and
-takes about a minute on eight threads: a plate needs some five times the plane's samples beside
-them. With 185 frequencies it takes 14 s. A line of 2304 nodes with 742 frequencies takes 2 s. `content_floor=1e-12` saves time, not memory: it
-leaves out the plane waves below that share of the strongest one, whatever their colour. An idler
-$6\times10^4$ times weaker than its pump lost $1.4\times10^{-6}$ of itself that way, in `removed`.
+Where the plate stands, which mode's delay `reference` removes, where `displacement` puts the
+beam, what a radial plane drops, what is refused and what it costs in time and memory are in
+[faces and plates](../free-space/faces-and-plates.md#a-linear-plate).
 
 ## Composing simulations
 
@@ -1427,8 +1338,9 @@ Three things to keep in mind when chaining:
   than the port's, naming both origins. Pass `geometry=port.geometry` to `transport`
   to declare the last plane in the receiving run's own coordinates; its axes must be the
   ones the field arrives with. The declaration is trusted: nothing checks that the path
-  ends at the port. A shift the plane holds stays with it. A modal plane, which no
-  transport takes, is declared with `dataclasses.replace(plane, geometry=port.geometry)`.
+  ends at the port, and a wrong geometry overrides the place the elements gave the plane.
+  A shift the plane holds stays with it. A modal plane, which no transport takes, is
+  declared with `dataclasses.replace(plane, geometry=port.geometry)`.
 - **After a mirror.** One `Mirror` leaves the plane with another normal, so
   `transport(..., geometry=port.geometry)` refuses it. A run has no place in the laboratory
   but the one its port is given: mount it along the folded beam by restating the geometry,
@@ -1489,4 +1401,6 @@ print(ledger.specified_loss, ledger.removed, second.report.efficiency)
 ```
 
 Field planes, coupling models and their budgets, and transport between planes were
-proposed and carried out by [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md).
+proposed and carried out by [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md). The
+interface at an angle, the plate, the held shift, line planes and the hand-over into a crystal are
+[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md).

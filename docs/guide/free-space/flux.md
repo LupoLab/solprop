@@ -543,4 +543,6 @@ wave numbers.
    [doi:10.1088/2040-8978/16/1/015707](https://doi.org/10.1088/2040-8978/16/1/015707).
 
 The design of the medium flux, the radial amplitude correction and its certificate is
-[SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md).
+[SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md), and that of
+the exact energy of a field plane is
+[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md).
