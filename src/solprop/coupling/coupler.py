@@ -632,10 +632,11 @@ def _on_port_axis(plane: FieldPlane) -> FieldPlane:
     admittance = plane.metric.admittance
     label = f"the held shift ({1e6 * shift[0]:+.4g}, {1e6 * shift[1]:+.4g}) µm"
     if not isinstance(space, FreeGrid) or admittance is None:
+        why = f" ({plane.metric.reason})" if plane.metric.reason else ""
         msg = (
             f"{label} is moved into the plane's window before the port, by a metric "
             "that weighs its light; read the plane with source=, or build it with its "
-            f"medium: its metric is {plane.metric.kind}"
+            f"medium: its metric is {plane.metric.kind}{why}"
         )
         raise CouplingError(msg)
     content = _plane_content(plane, space, admittance)
@@ -1288,7 +1289,8 @@ def _scalar_paraxial(
         source = plane.profiles
         if source is None:
             msg = (
-                "this modal plane carries no mode profiles: read it with "
+                "this modal plane carries no mode profiles, which regrid keeps only "
+                "where they cover its light on the same time samples: read it with "
                 "field_plane(run, source=simulation)"
             )
             raise CouplingError(msg)
@@ -1398,6 +1400,16 @@ def _kappa_star(
     return np.where((index > 0) & (omega > 0), index * omega / C * sine, 0.0)
 
 
+def _admittance_of(plane: FieldPlane) -> Complex[np.ndarray, "n_modes n_omega"]:
+    """Return a spatial plane's admittance; refuse one whose measure is unknown."""
+    metric = plane.metric
+    if metric.admittance is None:
+        why = f": {metric.reason}" if metric.reason else ""
+        msg = f"a spatial plane's metric is an admittance, got {metric.kind}{why}"
+        raise CouplingError(msg)
+    return metric.admittance
+
+
 def _spatial_fit(  # noqa: PLR0917 - called positionally
     plane: FieldPlane,
     profiles: ScalarModeBasis,
@@ -1412,10 +1424,7 @@ def _spatial_fit(  # noqa: PLR0917 - called positionally
       parameters.
     """
     space = cast("RadialGrid | FreeGrid", plane.basis.space)
-    metric = plane.metric
-    if metric.kind != "admittance":
-        msg = f"a spatial plane's metric is an admittance, got {metric.kind}"
-        raise CouplingError(msg)
+    admittance = np.real(_admittance_of(plane))
     weights = np.asarray(space.spectral_weights)
     columns = target_columns(profiles, space)
     samples = fourier.spectrum_to_internal(plane.samples, kind=plane.grid.kind)
@@ -1444,7 +1453,6 @@ def _spatial_fit(  # noqa: PLR0917 - called positionally
     fit = _Fit(overlap, norm, gram)
     occupied = _occupied(norm)
     # Nonpropagating content carries no energy and no coupling model.
-    admittance = np.real(cast("np.ndarray", metric.admittance))
     column_energy = weights[:, None] * np.sum(np.abs(samples) ** 2, axis=1)
     _refuse_nonpropagating(column_energy, admittance, occupied)
     fit.items.append(_spatial_angular(plane, column_energy, index, epsilon))
@@ -2460,7 +2468,12 @@ def _vector_source(
     msg = (
         f"vector_paraxial takes a radial or Cartesian plane, or an ordinary modal "
         f"plane with its profiles, not a {plane.kind} plane"
-        + (" without profiles" if plane.kind == "modal" else "")
+        + (
+            " without profiles, which regrid keeps only where they cover its light on "
+            "the same time samples"
+            if plane.kind == "modal"
+            else ""
+        )
     )
     raise CouplingError(msg)
 
@@ -2534,7 +2547,7 @@ def _spatial_source(
     samples = fourier.spectrum_to_internal(plane.samples, kind=grid.kind)
     n_columns, n_pol = samples.shape[:2]
     spectral = np.asarray(space.spectral_weights)
-    admittance = np.real(cast("np.ndarray", plane.metric.admittance))
+    admittance = np.real(_admittance_of(plane))
     column_energy = spectral[:, None] * np.sum(np.abs(samples) ** 2, axis=1)
     norm = _SCALE * index * np.sum(column_energy, axis=0)
     _refuse_nonpropagating(column_energy, admittance, _occupied(norm))

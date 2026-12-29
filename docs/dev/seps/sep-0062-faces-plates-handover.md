@@ -4033,8 +4033,10 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - A plane that holds light outside its own grid's active band is refused at a hand-over, by `couple` and
     by `regrid`, which with `crop_band=True` removes and counts it. Its energy read zero there, so
     the check of the medium passed, and a crystal run with a wider band launched the light. Bare mode
-    powers, which need no medium, are still admitted. `regrid` evaluates a plane's metric again when
-    only the band changes.
+    powers, which need no medium, are still admitted. `regrid` evaluates a metric with its
+    medium again when only the band changes. A table without one (a plane loaded without its medium, a
+    guide's Gram) and a modal plane's profiles are kept only where they cover the light of the result:
+    a cut in time can spread light beyond them, and the metric is then unknown, with the reason.
   - A plane whose field outside its samples is unknown is refused before a `LinearPlate`, as it was before a
     `FreeSpace`, and at a launch into a crystal, which §5.6 does not list.
   - A position that is NaN or infinite is refused where a saved plane is chosen; it read the first plane.

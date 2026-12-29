@@ -19,6 +19,7 @@ from solprop.coupling import (
     PlaneGeometry,
     PlaneMetric,
     PlaneReference,
+    ScalarModeBasis,
     basis_identity,
     couple,
     regrid,
@@ -26,6 +27,8 @@ from solprop.coupling import (
 from solprop.exceptions import CouplingError
 from solprop.fourier import spectrum_to_optics
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
+from solprop.modes import MarcatiliMode
+from solprop.processing import load_field_plane, save_field_plane
 from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialFlux, SpatialMedium
 
@@ -477,6 +480,106 @@ def test_a_measure_without_a_medium_is_kept_on_its_own_lattice():
     lit = dataclasses.replace(_spatial(narrow, _between()), metric=metric)
     with pytest.raises(CouplingError, match="the plane's own active band"):
         regrid(lit, wide)
+
+
+def _half_cut(plane, grid):
+    """Shift a record by half its window and cut it, so that its spectrum spreads."""
+    half = 0.5 * plane.grid.n_t * plane.grid.dt
+    return regrid(plane, grid, delay=half, truncate=True)
+
+
+def _at_the_edge(plane):
+    """Return the plane with all its light in the lowest bin of the narrow band."""
+    narrow, _ = _two_bands()
+    lit = np.flatnonzero(narrow.active_mask)[0]
+    samples = np.zeros_like(plane.samples)
+    samples[..., lit] = 1.0
+    return dataclasses.replace(plane, samples=samples)
+
+
+@pytest.mark.parametrize("way", ["at once", "widened", "from a file"])
+def test_a_table_is_not_kept_for_light_beyond_it(way, tmp_path):
+    narrow, wide = _two_bands()
+    live = _at_the_edge(_spatial(narrow))
+    table = dataclasses.replace(
+        live, medium=None, metric=dataclasses.replace(live.metric, flux=None)
+    )
+    assert table.energy() == live.energy()
+    if way != "at once":
+        live, table = (regrid(plane, wide)[0] for plane in (live, table))
+        assert table.metric.kind == "admittance"
+        assert table.energy() == pytest.approx(live.energy(), rel=1e-13)
+    if way == "from a file":
+        save_field_plane(table, tmp_path / "plane.h5")
+        table = load_field_plane(tmp_path / "plane.h5")
+    control, _ = _half_cut(live, wide)
+    moved, report = _half_cut(table, wide)
+    # The cut puts light where the table was never evaluated, and only the medium says
+    # what it carries.
+    assert np.array_equal(moved.samples, control.samples)
+    spread = np.sum(np.abs(control.samples) ** 2, axis=(0, 1))
+    assert np.sum(spread[~narrow.active_mask]) > 0.1 * np.sum(spread)
+    assert control.energy() > 0.0
+    assert moved.metric.kind == "unknown" and report.energy_out is None
+    for measure in (moved.energy, moved.component_energy):
+        with pytest.raises(CouplingError, match=r"load_field_plane\(path, medium="):
+            measure()
+    # A further conversion does not bring the measure back.
+    assert regrid(moved, wide)[0].metric.kind == "unknown"
+
+
+@pytest.mark.parametrize("kind", ["admittance", "gram", "profiles"])
+def test_a_cut_on_an_unchanged_band_keeps_the_table(kind):
+    narrow, _ = _two_bands()
+    if kind == "admittance":
+        plane = _spatial(narrow)
+        metric = dataclasses.replace(plane.metric, flux=None)
+        plane = dataclasses.replace(plane, metric=metric, medium=None)
+    else:
+        plane = _guided(narrow, kind)
+    moved, report = _half_cut(_at_the_edge(plane), narrow)
+    assert moved.metric is plane.metric and moved.profiles is plane.profiles
+    assert report.energy_out is not None and report.energy_out > 0.0
+
+
+def _guided(grid, kind):
+    """A two-mode plane with a Gram as a guide records it, or with profiles."""
+    band = grid.active_mask
+    plane = plane_of(gaussian(), grid)
+    samples = np.repeat(np.where(band, plane.samples, 0.0), 2, axis=0)
+    plane = dataclasses.replace(plane, samples=samples)
+    if kind == "gram":
+        # The identity where the guide was not evaluated, off its band.
+        gram = np.repeat(np.eye(2, dtype=complex)[:, :, None], grid.n_omega, axis=2)
+        gram[0, 1, band] = gram[1, 0, band] = 0.1
+        return dataclasses.replace(plane, metric=PlaneMetric("dense", matrix=gram))
+    modes = [MarcatiliMode(75e-6, "Ar", 1.0, m=m) for m in (1, 2)]
+    return dataclasses.replace(plane, profiles=ScalarModeBasis.from_modes(modes, grid))
+
+
+@pytest.mark.parametrize("widened", [False, True])
+def test_a_guide_s_tables_are_not_kept_for_light_beyond_them(widened):
+    narrow, wide = _two_bands()
+    gram, profiled = (_at_the_edge(_guided(narrow, k)) for k in ("gram", "profiles"))
+    if widened:
+        gram, profiled = (regrid(plane, wide)[0] for plane in (gram, profiled))
+        assert gram.metric.kind == "dense" and profiled.profiles is not None
+    moved, report = _half_cut(gram, wide)
+    assert moved.metric.kind == "unknown" and report.energy_out is None
+    with pytest.raises(CouplingError, match="Gram"):
+        moved.energy()
+    # Mode powers are still measured, but the modes' fields are not known there.
+    moved, report = _half_cut(profiled, wide)
+    assert moved.profiles is None and report.energy_out is not None
+    assert "profiles left out" in moved.provenance.history[-1]
+
+
+def test_a_stated_gram_covers_every_bin():
+    # The identity in every bin is a statement, not a filling.
+    narrow, wide = _two_bands()
+    ones = PlaneMetric("dense", matrix=np.ones((1, 1, narrow.n_omega), complex))
+    plane = _at_the_edge(plane_of(gaussian(), narrow, metric=ones))
+    assert _half_cut(plane, wide)[0].metric is ones
 
 
 def test_a_guide_s_gram_measures_no_light_off_its_own_band():

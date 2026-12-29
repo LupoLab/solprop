@@ -13,7 +13,10 @@ lattice's span (beyond it the sum returns aliases), with the identical lattice i
 unchanged reference copied inside the target's band and zeroed outside it, as the sum
 leaves it. Light outside the target's band or window is removed only on request
 (``crop_band``, ``truncate``) and its share reported in a :class:`RegridReport`, as is
-light outside the plane's own band, where its medium or guide is not evaluated; a
+light outside the plane's own band, where its medium or guide is not evaluated. A
+metric with its medium is evaluated on the new grid; a table without one, and a modal
+plane's profiles, are kept on the same lattice where they cover the light of the result,
+as after a cut in time they may not, and the metric is unknown otherwise. A
 record with light at its edges is not extended without ``truncate``; nothing is
 renormalised. :data:`DEFAULT_TOLERANCE` is the share of a record's norm below which a
 band or window counts as unoccupied.
@@ -213,14 +216,79 @@ def _target_metric(plane: FieldPlane, grid: TimeGrid, same: bool) -> PlaneMetric
             SpatialFlux.resolve(grid, flux.space, flux.medium, z=flux.z, side=flux.side)
         )
     if same:
-        # Right wherever the plane holds light, which is in its own band.
-        return metric
+        return metric  # held to the light it reaches by _within_tables
     return PlaneMetric(
         "unknown",
         reason=(
             "the source metric is tabulated on its own frequencies and the plane "
             "carries no medium to evaluate it on the new lattice"
         ),
+    )
+
+
+def _within_tables(plane: FieldPlane) -> FieldPlane:
+    """Return a converted plane without the tables that do not reach all its light.
+
+    The direct sum of a cut record puts light in bins that were dark, and a metric or
+    profiles kept from the source grid may never have been evaluated there. What a table
+    covers is read from the table, so that it holds after several conversions or a file.
+    """
+    metric, profiles = plane.metric, plane.profiles
+    light = _column_weights(plane)[:, None] * np.sum(np.abs(plane.samples) ** 2, axis=1)
+    allowed = DEFAULT_TOLERANCE * float(np.sum(light))
+    live = metric.flux is not None and metric.flux.medium is not None
+    covered = None if live else _covered(metric)
+    if covered is not None:
+        beyond = float(np.sum(light, where=~covered))
+        if beyond > allowed:
+            share = beyond / float(np.sum(light))
+            metric = PlaneMetric("unknown", reason=_beyond_reason(metric, share))
+    provenance = plane.provenance
+    if profiles is not None:
+        beyond = float(np.sum(light, where=~(profiles.effective_index > 0.0)))
+        if beyond > allowed:
+            profiles = None
+            provenance = provenance.then(
+                "regrid: profiles left out, evaluated on a narrower band than the light"
+            )
+    return dataclasses.replace(
+        plane, metric=metric, profiles=profiles, provenance=provenance
+    )
+
+
+def _covered(metric: PlaneMetric) -> np.ndarray | None:
+    """Return where a tabulated metric was evaluated; None for one without a table.
+
+    - Returns: a boolean per bin of all columns, shape ``(1, n_omega)``, for an
+      admittance, and per channel and bin for a Gram.
+    """
+    if metric.admittance is not None:
+        # A column alone may be zero where it does not propagate, but not all of them.
+        return np.any(metric.admittance != 0.0, axis=0)[None]
+    if metric.matrix is None:
+        return None
+    # A guide's Gram has the identity's row for a channel where it is not evaluated
+    # (solprop.translate.modal_tables.band_metric). In every bin, it is a statement.
+    matrix = metric.matrix
+    empty = np.all(matrix == 0.0, axis=1)
+    filled = np.all(matrix == np.eye(matrix.shape[0])[:, :, None], axis=1)
+    filled &= ~np.all(filled, axis=1, keepdims=True)
+    return ~(empty | filled)
+
+
+def _beyond_reason(metric: PlaneMetric, share: float) -> str:
+    """Say why a table was not kept, and what to do."""
+    if metric.kind == "dense":
+        return (
+            f"the guide's Gram was not evaluated where {share:.3e} of the light now "
+            "lies, and regrid cannot evaluate it: convert the plane within the band "
+            "of its own grid"
+        )
+    return (
+        f"the plane's admittance was not evaluated where {share:.3e} of the light now "
+        "lies, and the plane carries no medium to evaluate it: give the plane its "
+        "medium before regrid, load_field_plane(path, medium=...) or "
+        "field_plane(run, source=...)"
     )
 
 
@@ -260,7 +328,9 @@ def regrid(
     r"""Convert a plane to another temporal lattice and reference.
 
     The module's notes give the map. The plane's transverse representation, basis,
-    geometry and medium are unchanged; only the temporal record moves.
+    geometry and medium are unchanged; only the temporal record moves. The metric of the
+    result is ``unknown``, with the reason, where the plane has no medium to evaluate it
+    for all the light: :meth:`~solprop.coupling.plane.FieldPlane.energy` then raises.
 
     Parameters
     ----------
@@ -428,9 +498,10 @@ def regrid(
         plane.certificate,
         nodal,
         plane.provenance.then(history),
-        # Tabulated per bin, and right wherever the plane holds light.
         plane.profiles if same else None,
     )
+    # A copy adds no light, so a table that covered the source's covers it still.
+    moved = moved if report_method == "copy" else _within_tables(moved)
     energy_in = None if plane.metric.kind == "unknown" else plane.energy()
     energy_out = None if moved.metric.kind == "unknown" else moved.energy()
     report = RegridReport(
