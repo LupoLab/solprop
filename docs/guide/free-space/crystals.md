@@ -2193,11 +2193,12 @@ where their results are kept. What has been measured so far:
   eight fixed steps with $\chi^{(2)}$ and Kerr terms. The guarantee is the bound the tests hold the
   field to, 6.5e-12 to 1.25e-11 of its peak after eight steps; every statistic, the
   `absorbed_energy` account and the field outside have bounds of their own. The differences
-  measured, on one build and one machine, were about 1e-16 of the peak. Runs with one and four
+  measured, on one build and one machine, change with the run and the threads, and were at most
+  6e-16 of the peak. Runs with one and four
   threads, a run resumed on the other backend, and a second launch on one backend
   ([the runner](../setup/running.md#many-inputs-one-backend-the-runner)) are held as well. Both
   backends are given the launch, the face and the tables by the same code, so their agreement says
-  nothing of the physics of those; the rows above do. Not covered: these launches on a CUDA build,
+  nothing of the physics of those; the rows above do. Not covered: these launches on a CUDA or HIP build,
   and adaptive steps in the tests.
 
 ## Reading the output
