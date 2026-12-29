@@ -444,9 +444,10 @@ def test_the_ledger_forgets_after_recentre():
     assert "displaced the beam by +185.8 µm in x and -185.8 µm in y (" in message
 
 
-def test_recentring_leaves_the_lateral_colour():
-    # The plate puts the carrier's ray on the axis. The mean over the band's colours
-    # lies 3.4e-6 of the displacement beside it, which Recentre() takes away.
+def test_recentring_the_axial_ray_leaves_the_centroid_beside_it():
+    # The plate puts the carrier's ray along the beam on the axis. The shift is not
+    # linear in the angle, so the mean over the beam's angles lies 3.4e-6 of the
+    # displacement beside it, which Recentre() takes away.
     out, report = transport(pulsed(SPACE, waist=100e-6), [tilted("recentre")])
     known = report.elements[0].diagnostics
     assert out.geometry.held == (0.0, 0.0)
