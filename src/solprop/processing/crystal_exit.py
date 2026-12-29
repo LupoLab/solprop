@@ -62,9 +62,7 @@ from solprop.processing._saved import (
     selected_plane,
     stored_spectrum,
 )
-from solprop.processing.axes import (
-    grid_of,
-)
+from solprop.processing.axes import grid_of
 from solprop.processing.planes import PLANE_TOLERANCE
 from solprop.spatial import SpatialFlux
 from solprop.translate.crystal import BranchTables

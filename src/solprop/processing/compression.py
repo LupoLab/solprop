@@ -51,9 +51,7 @@ from solprop.optics import (
 from solprop.output.capability import capability_of, compression_refusal
 from solprop.output.store import Output
 from solprop.processing import spectra, time
-from solprop.processing._saved import (
-    stored_spectrum,
-)
+from solprop.processing._saved import stored_spectrum
 from solprop.processing.axes import (
     _check_mode_index,
     _keep_index,

@@ -80,9 +80,7 @@ from solprop.processing._saved import (
     group_entries,
     nearest_plane_index,
 )
-from solprop.processing.axes import (
-    grid_of,
-)
+from solprop.processing.axes import grid_of
 from solprop.translate.crystal import branch_tiles_from_permittivity, crystal_columns
 
 __all__ = [

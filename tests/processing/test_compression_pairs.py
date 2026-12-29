@@ -32,12 +32,8 @@ from solprop.processing._examples import (
     example_grid,
     example_output,
 )
-from solprop.processing._saved import (
-    stored_spectrum,
-)
-from solprop.processing.axes import (
-    grid_of,
-)
+from solprop.processing._saved import stored_spectrum
+from solprop.processing.axes import grid_of
 from solprop.pulses import GaussianPulse
 
 WAVELENGTH = 800e-9

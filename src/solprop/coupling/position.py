@@ -327,8 +327,9 @@ def judge_crossing(
     shares : tuple of float
         The share beyond the inner window after the move, the share there before it, and
         the share past the edge, as :func:`crossing_shares` gives them across the beam
-        and :func:`~solprop.coupling.moves.delayed_shares` in time. A share that is not
-        a number passes neither rule.
+        and :func:`~solprop.coupling.moves.delayed_shares` in time. A share after
+        the move or past the edge that is not a number is not admitted, and one before
+        it raises no allowance.
     level : float, optional
         The share that may always leave. Default :data:`WRAPPED_SHARE`.
 

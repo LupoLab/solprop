@@ -127,7 +127,7 @@ def test_a_radial_plane_takes_the_azimuthal_mean(index):
     np.testing.assert_allclose(flux, mean, rtol=1e-13, atol=0)
 
 
-def test_the_component_reading_is_the_old_measure():
+def test_the_component_energy_is_the_old_measure():
     grid = narrow_grid()
     space = RadialGrid(60e-6, 64)
     beam = SpatialPulse(PULSE, 10e-6)

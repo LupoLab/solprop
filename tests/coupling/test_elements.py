@@ -1316,14 +1316,14 @@ def test_a_gap_judges_a_slit_alike_with_and_without_a_column_at_cutoff(
         assert report.energy_out == pytest.approx(report.energy_in, rel=1e-13)
 
 
-def test_a_report_gives_the_component_reading_beside_the_flux(
+def test_a_report_gives_the_component_energy_beside_the_flux(
     beam: BeamFactory, grid: EnvelopeGrid
 ):
     space = FreeGrid(60e-6, 32, 60e-6, 32)
     state = beam(space, 20e-6)
     flux = SpatialFlux.resolve(grid, space, state.medium)
 
-    def reading(plane: SpatialState) -> float:
+    def component_energy(plane: SpatialState) -> float:
         density = per_component_flux(plane.spectrum, flux.admittance())
         bins = energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
         total = space.spectral_weights @ density @ bins
@@ -1339,9 +1339,9 @@ def test_a_report_gives_the_component_reading_beside_the_flux(
         diagnostics = result.report.diagnostics
         # Two orders of one sum.
         assert diagnostics["component_energy_in"] == pytest.approx(
-            reading(state), rel=1e-13
+            component_energy(state), rel=1e-13
         )
         assert diagnostics["component_energy_out"] == pytest.approx(
-            reading(result.state), rel=1e-13
+            component_energy(result.state), rel=1e-13
         )
         assert diagnostics["component_energy_in"] < result.report.energy_in

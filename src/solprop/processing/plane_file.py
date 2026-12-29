@@ -42,12 +42,8 @@ from solprop.coupling import (
 from solprop.coupling.plane import AnalyticRecord, light_in_another_medium
 from solprop.exceptions import OutputError, ProcessingError
 from solprop.output.records import GridRecord
-from solprop.processing._saved import (
-    space_from_record,
-)
-from solprop.processing.axes import (
-    grid_from_record,
-)
+from solprop.processing._saved import space_from_record
+from solprop.processing.axes import grid_from_record
 from solprop.spatial import SpatialFlux, SpatialMedium
 
 __all__ = ["PLANE_FILE_SCHEMA", "load_field_plane", "save_field_plane"]

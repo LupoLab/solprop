@@ -32,9 +32,7 @@ from solprop.exceptions import ProcessingError
 from solprop.grid import TimeGrid
 from solprop.output.store import Output
 from solprop.processing import spectra
-from solprop.processing._saved import (
-    stored_spectrum,
-)
+from solprop.processing._saved import stored_spectrum
 from solprop.processing.axes import (
     ModeSelection,
     _apply_modes,

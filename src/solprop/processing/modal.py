@@ -53,9 +53,7 @@ from solprop.output.capability import capability_of, refusal_for, withheld_from
 from solprop.output.metadata import RunMetadata
 from solprop.output.records import Convention
 from solprop.output.store import Output
-from solprop.processing._saved import (
-    stored_spectrum,
-)
+from solprop.processing._saved import stored_spectrum
 from solprop.processing.axes import (
     _plane_index,
     grid_of,
