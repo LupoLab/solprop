@@ -3929,8 +3929,8 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   Opus 5.6 (AI) for Chris Brahms on branches of `feature/sep-0062-faces-plates-handover`:
   commits 1d2db4242 and 7566f2d93 (the manual), e4fae9cd3 and 034c90fa5 (the FROG example),
   5de896bcb and cd7b50c6e (the tripler), cf31109b2 and 9096aa34f (the wedge interferometer),
-  6af36c197 (the plate's warning), a41d210db (links from the manual to the gallery), a280f19ad
-  (the architecture page), the merges between them and the commit of this report.
+  6af36c197 (the plate's warning), a41d210db and 6ff8627e9 (links between the manual and the gallery), 483e7e016 (a
+  word in the manual), a280f19ad (the architecture page), 36792a236 (a test's name), the merges between them and the commits of this report.
 - **Delivered:**
   - A manual page, [Faces and plates](../../guide/free-space/faces-and-plates.md), with every point
     that §8 lists for it. It ends with a chain that runs in seconds: a pump from air through two
@@ -4033,9 +4033,9 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   |---|---|---|
   | *Faces and plates* | 909 | 14 s |
   | Crystals; coupling; flux; index of the section | −208; −84; +2; +7 | — |
-  | FROG example, 122 runs | 631 | 1 min 47 s |
-  | Tripler | 565 | 5 min 6 s |
-  | Wedge interferometer, 121 positions | 339 | 7.6 s |
+  | FROG example, 122 runs | 631 | 1 min 46 s |
+  | Tripler | 572 | 4 min 42 s |
+  | Wedge interferometer, 121 positions | 339 | 8.2 s |
   | The plate's warning: source; docstrings; tests | 9; 8; 52 | — |
 
   The examples took more than twice the lines expected, since each also holds what it is compared
