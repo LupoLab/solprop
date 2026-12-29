@@ -40,8 +40,8 @@ the branch tables again, in the tiles the run used.
 
 A saved plane is chosen by position, as every reader chooses one: the saved plane
 nearest `z` is read (:func:`~solprop.processing.fields.nearest_plane` names it), so
-that a `z` beyond the last plane, or before the first, reads that plane. A NaN `z`
-names no plane and is refused.
+that a `z` beyond the last plane, or before the first, reads that plane. A `z`
+that is not finite names no plane and is refused.
 
 solprop reads the record from ``meta/json``, the run record every file holds. The
 ``/crystal`` group mirrors it for ``h5py`` alone. Where the readers depend on an entry
@@ -128,14 +128,6 @@ def _thresholds(record: Mapping[str, object]) -> CrystalThresholds:
         )
         raise OutputError(msg)
     return CrystalThresholds(**cast("Mapping[str, float]", entry))  # pyright: ignore[reportArgumentType] - checked above
-
-
-def _plane(output: Output, z: float, name: str) -> int:
-    """Return the saved plane nearest `z`, as every reader does; refuse a NaN `z`."""
-    if math.isnan(z):
-        msg = f"{name}: z is NaN, which names no saved plane; give a position in m"
-        raise OutputError(msg)
-    return nearest_plane_index(output, z)
 
 
 def crystal_field_map(output: Output) -> Float[np.ndarray, "n_columns 3 2 n_omega"]:
@@ -341,7 +333,7 @@ def branch_amplitudes(
     Raises
     ------
     solprop.exceptions.OutputError
-        If the handler holds no crystal run, `z` is NaN, the
+        If the handler holds no crystal run, `z` is not finite, the
         plane kept no field, or `convention` is neither.
 
     Notes
@@ -371,7 +363,7 @@ def _amplitudes(
     """Return the stored amplitudes of the plane `name` asks for, in `convention`."""
     crystal_record(output, name)
     stored = "optics" if convention == "optics" else "fft"
-    return output.plane_field(_plane(output, z, name), stored)
+    return output.plane_field(nearest_plane_index(output, z), stored)
 
 
 def laboratory_field(
@@ -412,7 +404,7 @@ def laboratory_field(
     Raises
     ------
     solprop.exceptions.OutputError
-        If the handler holds no crystal run, `z` is NaN, the
+        If the handler holds no crystal run, `z` is not finite, the
         plane kept no field, or the plane wave's two copies of the map differ.
 
     Notes

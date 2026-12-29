@@ -121,7 +121,7 @@ def nearest_plane(output: Output, z: float) -> int:
     Raises
     ------
     solprop.exceptions.OutputError
-        If no plane has been saved.
+        If no plane has been saved, or `z` is not finite.
 
     Examples
     --------
