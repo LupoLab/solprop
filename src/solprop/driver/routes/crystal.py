@@ -173,6 +173,7 @@ __all__ = [
     "describe",
     "entrance_port",
     "from_crystal",
+    "launch_entries",
     "launch_identity",
     "launch_text",
     "monitor_columns",
@@ -2706,7 +2707,7 @@ def crystal_translation(
     remember_crystal_record(
         translation.problem,
         functools.partial(record, spec),
-        functools.partial(coupling_record, spec),
+        functools.partial(launch_entries, spec, grid),
     )
     return translation
 
@@ -3714,6 +3715,31 @@ def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
             "x_axis": [float(value) for value in axis.x_axis],
         }
     return identity
+
+
+def launch_entries(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
+    """Return the configuration entries that say what a crystal run's launch was.
+
+    A saved plane's place, time origin and parent are read from them.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid.
+
+    Returns
+    -------
+    dict
+        ``realised_launch`` (:func:`launch_identity`) and, for a run launched from a
+        field plane, ``coupling`` (:func:`coupling_record`).
+    """
+    entries: dict[str, object] = {"realised_launch": launch_identity(spec, grid)}
+    coupling = coupling_record(spec)
+    if coupling is not None:
+        entries["coupling"] = coupling
+    return entries
 
 
 def check_crystal(

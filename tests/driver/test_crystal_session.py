@@ -13,6 +13,7 @@ steps of the reference backend on a type I ``o + o -> e`` one-pole crystal at 10
 
 import dataclasses
 import functools
+import math
 import warnings
 from typing import Any, cast
 
@@ -55,6 +56,7 @@ from solprop.exceptions import (
     DriverError,
     MaterialRangeWarning,
     OutputError,
+    ProcessingError,
     TranslationError,
 )
 from solprop.grid import (
@@ -67,7 +69,9 @@ from solprop.grid import (
 )
 from solprop.noise import NoiseRealisation
 from solprop.output import MemoryOutput, open_file
+from solprop.output.metadata import RunMetadata
 from solprop.processing import field_plane
+from solprop.processing.crystal_exit import crystal_exit
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.spatial_absorber import SpatialAbsorber
@@ -597,6 +601,8 @@ def test_a_derived_problem_has_its_own_record():
         np.testing.assert_equal(alone.crystal, own.crystal)
         # The origin and the parent too: they are the launch's.
         assert alone.reference == own.reference
+        for entry in ("realised_launch", "coupling"):
+            assert alone.configuration.get(entry) == own.configuration.get(entry)
         kinds.append(cast("dict[str, Any]", own.crystal)["launch"]["kind"])
     assert kinds == [["plane"], ["external"], ["branch"]]
     copy = dataclasses.replace(parent.translate())
@@ -635,6 +641,50 @@ def test_the_coupling_record_follows_a_replaced_launch(tmp_path):
     for key in ("coupling", "entrance"):
         with pytest.raises(DriverError, match="recorded by the run itself"):
             parent.with_input(_pump(), configuration={key: 1})
+
+
+@pytest.mark.medium
+def test_an_exit_through_a_derived_record_lies_on_the_run_s_axis():
+    tilt = 0.1
+    normal = (math.sin(tilt), 0.0, math.cos(tilt))
+    place = PlaneGeometry(
+        2e-3,
+        origin=(1e-4, 0.0, 2e-3),
+        normal=normal,
+        x_axis=(math.cos(tilt), 0.0, -math.sin(tilt)),
+    )
+    simulation = _fresh(CrystalLaunch.plane(_plane(geometry=place)))
+    problem, request = simulation.translate(), simulation.run_request()
+    output = _run(simulation)
+    own = output.metadata
+    assert own is not None
+    alone = metadata_for(problem, request, simulation.grid)
+    expected = crystal_exit(output, FACE)[0]
+    # The same planes, in an output whose record is the derived one.
+    given = _under(output, alone)
+    plane = crystal_exit(given, FACE)[0]
+    assert plane.geometry == expected.geometry
+    # The path goes on along the plane's normal, not the laboratory's z.
+    along = np.array(place.origin) + LENGTH * np.array(normal)
+    np.testing.assert_allclose(plane.geometry.origin, along, rtol=1e-12)
+    assert plane.reference == expected.reference
+    # A record that names the parent and not the axis cannot place the plane.
+    launch = dict(cast("dict[str, Any]", own.configuration["realised_launch"]))
+    del launch["axis"]
+    lost = dataclasses.replace(
+        own, configuration={**own.configuration, "realised_launch": launch}
+    )
+    with pytest.raises(ProcessingError, match="not on which axis"):
+        crystal_exit(_under(output, lost), FACE)
+
+
+def _under(output: MemoryOutput, metadata: RunMetadata) -> MemoryOutput:
+    """The planes of an output, in one opened with another record."""
+    copy = MemoryOutput()
+    copy.open(metadata)
+    for plane in output.planes():
+        copy.save(plane)
+    return copy
 
 
 @pytest.mark.medium

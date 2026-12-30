@@ -57,11 +57,11 @@ __all__ = [
 type _CrystalRecorder = Callable[[PropagationProblem, TimeGrid], dict[str, object]]
 """What builds a crystal problem's record from the problem and its run's time grid."""
 
-type _CouplingRecorder = Callable[[], dict[str, object] | None]
-"""What builds the coupling record of a crystal problem's launch, None without one."""
+type _LaunchRecorder = Callable[[], dict[str, object]]
+"""What builds the configuration entries of a crystal problem's launch."""
 
 _RECORDERS: weakref.WeakKeyDictionary[
-    PropagationProblem, tuple[_CrystalRecorder, _CouplingRecorder]
+    PropagationProblem, tuple[_CrystalRecorder, _LaunchRecorder]
 ] = weakref.WeakKeyDictionary()
 """The recorders of each crystal problem a simulation translated, held while it lives.
 
@@ -563,7 +563,9 @@ def crystal_record(
     - ``space``, the transverse grid's class and constructor arguments (lengths in m;
       the plane wave's record is its class alone), ``q``, rad/m, ``(n_columns, 2)``,
       the physical wavevector each column was solved at, ``column_weight``
-      ``(n_columns,)``, 1, m or m², and ``product_box`` ``(n_columns,)``;
+      ``(n_columns,)``, 1, m or m², ``product_box`` ``(n_columns,)``, and
+      ``handed_over``, whether the launch has a field plane of an earlier stage, whose
+      light may lie outside that box;
     - ``active``, the active bins, ``omega_active``, rad/s, ``(n_active,)``, and
       ``principal_permittivity``, dimensionless, ``(n_active, 3)``, the principal
       permittivity there; ``rotation``, ``(3, 3)``: together the laboratory
@@ -608,16 +610,19 @@ def crystal_record(
       member: ``kind``, what it is (:data:`~solprop.crystal.launch.MemberKind`);
       ``crossed``, whether it came through the entrance face; ``given``,
       ``reflected`` and ``component_energy`` (J, J/m or J/m² by kind; the last NaN
-      for a member that did not cross), and ``removed_share`` (dimensionless), each
-      ``(n_members,)``; and ``launched``, its energy per branch and bin,
-      ``(n_members, 2, n_omega)``.
+      for a member that did not cross), ``removed_share`` (dimensionless), and, for a
+      field plane and NaN for any other member, ``cut``, the energy off the sample mask
+      (in the same unit), and ``outside_box``, the share of `given` launched outside
+      the product box, each ``(n_members,)``; and ``launched``, its energy per branch
+      and bin, ``(n_members, 2, n_omega)``.
 
     The resume key holds what the caller asked for and the exact inputs. It leaves
     out what the solver derives (the map, the mask, ``k_z``, ``beta1``, the label
     direction and the feedback index), the texts of refusals, the warning level,
     which changes what a run reports and not what it computes, ``synthesis``,
     which follows from the keyed grid, ``carrier``, which the keyed grid and
-    frame hold, and ``launch``, which follows from the keyed launch and entrance.
+    frame hold, and ``launch`` and ``handed_over``, which follow from the keyed launch
+    and entrance.
 
     Parameters
     ----------
@@ -838,9 +843,9 @@ def crystal_record(
 def remember_crystal_record(
     problem: PropagationProblem,
     recorder: _CrystalRecorder,
-    coupling: _CouplingRecorder,
+    launch: _LaunchRecorder,
 ) -> None:
-    """Remember how to build a translated crystal problem's record and coupling.
+    """Remember how to build a translated crystal problem's record and launch.
 
     The problem carries the crystal's tables but not the crystal (its medium's models
     and provenance, its orientation, its transverse grid, its warning level), which
@@ -853,21 +858,21 @@ def remember_crystal_record(
         The problem, held weakly.
     recorder : callable
         ``recorder(problem, grid)`` returns the record; it must not hold `problem`.
-    coupling : callable
-        ``coupling()`` returns the record of the field plane the run was launched from,
-        whose reference is the run's time origin, or None without one.
+    launch : callable
+        ``launch()`` returns the entries of the run's configuration that say where its
+        planes lie and when: ``realised_launch``, with the run's axis, and, for a run
+        launched from a field plane, ``coupling``, whose origin is its time origin.
     """
-    _RECORDERS[problem] = recorder, coupling
+    _RECORDERS[problem] = recorder, launch
 
 
-def _derived_coupling(problem: PropagationProblem) -> dict[str, object] | None:
-    """Return a crystal problem's coupling record, from the simulation that made it.
+def _derived_launch(problem: PropagationProblem) -> dict[str, object]:
+    """Return a crystal problem's launch entries, from the simulation that made it.
 
-    ``None`` for a problem of another route, one launched from no field plane, and one
-    that no simulation translated.
+    Empty for a problem of another route and for one that no simulation translated.
     """
     recorders = _RECORDERS.get(problem)
-    return None if recorders is None else recorders[1]()
+    return {} if recorders is None else recorders[1]()
 
 
 def _derived_crystal_record(
