@@ -432,3 +432,27 @@ def test_scalar_profiles_describe_the_columns_of_a_modal_plane():
 def test_a_modal_plane_has_no_node_samples():
     with pytest.raises(CouplingError, match="no node samples"):
         modal_plane().node_spectra()
+
+
+@pytest.mark.parametrize("space", [RadialGrid(1e-4, 8), LineGrid(1e-4, 8)])
+@pytest.mark.parametrize("n_pol", [0, 3])
+def test_a_spatial_plane_holds_one_or_two_components(space, n_pol):
+    grid = envelope_grid(2e-13)
+    samples = np.ones((8, n_pol, grid.n_omega), complex)
+    with pytest.raises(CouplingError, match=rf"\(8, {n_pol}, .*one or two transverse"):
+        FieldPlane.from_samples(
+            samples,
+            grid,
+            PlaneGeometry(0.0),
+            exterior="zero",
+            space=space,
+            medium=SpatialMedium(),
+        )
+
+
+def test_a_modal_plane_holds_any_number_of_components():
+    plane = modal_plane()
+    three = np.repeat(plane.samples, 3, axis=1)
+    assert dataclasses.replace(plane, samples=three).energy() == pytest.approx(
+        3 * plane.energy(), rel=1e-14
+    )

@@ -1399,8 +1399,8 @@ class FieldPlane:
     Raises
     ------
     CouplingError
-        If the samples are not finite and three-dimensional, or disagree with the
-        grid or the basis kind.
+        If the samples are not finite and three-dimensional, disagree with the grid
+        or the basis kind, or hold more than two components on a spatial plane.
     """
 
     kind: PlaneKind
@@ -1426,6 +1426,13 @@ class FieldPlane:
             msg = (
                 f"samples have shape {samples.shape}; a plane holds (n_modes, n_pol, "
                 f"n_omega) with n_omega = {self.grid.n_omega}"
+            )
+            raise CouplingError(msg)
+        if self.kind in ("radial", "cartesian") and samples.shape[1] not in (1, 2):
+            msg = (
+                f"samples have shape {samples.shape}; a {self.kind} plane holds one or "
+                "two transverse components, E_x or E_x and E_y: the axial one follows "
+                "from them"
             )
             raise CouplingError(msg)
         if self.basis.kind != self.kind:
