@@ -1878,6 +1878,8 @@ class FieldPlane:
                 0.0 if wide == energy else abs(wide - energy) / max(wide, energy)
             )
         basis = PlaneBasis.of_space(space)
+        # Not its repr, which holds a memory address: the history enters a run's hash.
+        name = str(getattr(field, "__qualname__", type(field).__qualname__))
         return cls(
             basis.kind,
             columns,
@@ -1889,7 +1891,7 @@ class FieldPlane:
             metric,
             exterior,
             medium,
-            provenance=PlaneProvenance("analytic", history=(repr(field),)),
+            provenance=PlaneProvenance("analytic", history=(name,)),
             analytic=AnalyticRecord(support, checks[0], checks[1]),
         )
 

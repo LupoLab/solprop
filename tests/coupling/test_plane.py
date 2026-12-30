@@ -517,6 +517,31 @@ def test_a_modal_plane_holds_any_number_of_components():
     )
 
 
+def test_an_analytic_plane_s_history_is_the_same_in_every_process():
+    grid = envelope_grid(2e-13)
+    spectrum = np.exp(-(((grid.omega - grid.omega0) * 2e-14) ** 2))
+
+    def beam(r, omega):
+        return np.exp(-((r / 3e-5) ** 2))[:, None] * spectrum[None, : omega.size]
+
+    class Beam:
+        def __call__(self, r, omega):
+            return beam(r, omega)
+
+    names = [
+        FieldPlane.from_analytic(
+            grid,
+            PlaneGeometry(0.0),
+            field,
+            space=RadialGrid(2e-4, 32),
+            medium=SpatialMedium(),
+        ).provenance.history[0]
+        for field in (beam, Beam())
+    ]
+    assert [name.rpartition(".")[2] for name in names] == ["beam", "Beam"]
+    assert not any("0x" in name for name in names)
+
+
 def test_a_gram_s_coverage_is_a_mask_of_its_channels_and_bins():
     matrix = np.ones((2, 2, 5), complex)
     mask = np.ones((2, 5), bool)
