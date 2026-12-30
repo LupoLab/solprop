@@ -99,6 +99,18 @@ take their own paths, below.
    of ``y``) on a line, J on a Cartesian grid. A member with no light left is
    refused.
 
+**A sum of pulses** in one member (:class:`~solprop.pulses.PulseSum`, a sum inside a sum
+flattened) is as many beams as it has pulses, and the amplitudes are added at the end,
+as :meth:`~solprop.pulses.SpatialPulse.build` normalises each and then adds them. Each
+pulse takes every step above, and those of a member from outside below, alone: it is
+judged as a share of its own energy and scaled to its own request, so that no colour is
+refused or rescaled for what the grid does to another, and a weak one is held to the
+same limits as a strong one. Two pulses with overlapping spectra interfere, and their
+energies do not simply add. One thing is asked of a pulse in a sum only: at least half
+of its energy lies in the active band. What is left of a colour outside the band is the
+far tail of its spectrum, at the frequencies of the others, and scaling that tail to the
+colour's request would launch the energy there.
+
 **A member from outside** (SEP 62 section 4.5) is formed in the medium before the
 entrance face as equal-flux ``(b_s, b_p)``
 (:func:`~solprop.translate.crystal_external.outside_amplitudes`) and held to the grid's
@@ -107,8 +119,8 @@ and space windows (:func:`~solprop.translate.crystal_external.refuse_wrap`). It 
 zeroed and judged as in step 5 and scaled as in step 6, both before the face, so that
 its request is the energy of the incident field that the grid carries. The judged share
 also counts the light that no column stands for, because its transverse wavenumber is
-beyond the grid's or it goes away from the face: a colour the grid cannot hold is
-refused, and never made up by the others. So is a steep beam on a grid with a column on
+beyond the grid's or it goes away from the face: a beam the grid cannot hold is refused.
+So is a steep beam on a grid with a column on
 grazing, which would misread its energies. Last, the face takes it onto
 the two branches, in equal flux on both sides
 (:func:`~solprop.translate.crystal_face.crystal_face_maps`): under a reflectionless face
@@ -148,10 +160,12 @@ plane, so the sum is the time-integrated ``int S_z`` exactly. It is the sum
 :func:`~solprop.backends.crystal_statistics.crystal_energy` forms, in the same order.
 """
 
+import contextlib
 import dataclasses
 import logging
 import math
 import numbers
+from collections.abc import Iterator
 from typing import Final, NamedTuple, cast
 
 import numpy as np
@@ -174,7 +188,7 @@ from solprop.crystal.launch import (
 )
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
-from solprop.exceptions import PlaneNormalRequiredError, TranslationError
+from solprop.exceptions import PlaneNormalRequiredError, PulseError, TranslationError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 
 # The alignment checks and edge test are SpatialPulse's own: a crystal launch is
@@ -197,7 +211,10 @@ from solprop.translate.crystal import (
 )
 from solprop.translate.crystal_external import (
     outside_amplitudes,
+    outside_group_delay,
+    pulse_spectrum,
     refuse_window_edge,
+    share_in_band,
     share_on_no_column,
 )
 from solprop.translate.crystal_face import (
@@ -473,7 +490,7 @@ def crystal_launch_state(
     origin = next(
         (one.plane.plane.reference for one in launch.members if one.plane), None
     )
-    outside = _entrance_index(launch, entrance, grid)
+    outside, pulses = _entrance_index(launch, entrance, grid)
     refuse_another_medium(launch, entrance)
     axis = _plane_normal_axis(plane_normal_axis, frame)
     tables = (
@@ -505,7 +522,7 @@ def crystal_launch_state(
     accounts: list[MemberAccount] = []
     oblique = np.zeros(grid.n_omega)
     latest = 0.0
-    for member in launch.members:
+    for member, sent in zip(launch.members, pulses, strict=True):
         if member.sampled is not None:
             amplitudes, account, member_condition = _as_sampled(member, run)
             condition = max(condition, member_condition)
@@ -525,7 +542,7 @@ def crystal_launch_state(
             member.external is not None and entrance is not None and outside is not None
         ):
             amplitudes, account, slanted, late = _from_outside(
-                member, run, entrance, np.real(outside)
+                member, sent, run, entrance, np.real(outside)
             )
             oblique += slanted
             latest = max(latest, late)
@@ -561,16 +578,148 @@ def crystal_launch_state(
     return realised, tables
 
 
+class _OnePulse(NamedTuple):
+    """One pulse of a member from outside: a member of its own, and its spectrum."""
+
+    member: LaunchMember
+    spectrum: Complex[np.ndarray, " n_omega"]
+
+
+def _temporal(member: LaunchMember) -> Pulse:
+    """Return the temporal pulse of a member's beam."""
+    beam = member.beam
+    return cast("Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam)
+
+
+def _flattened(pulse: Pulse) -> list[Pulse]:
+    """Return the pulses of a sum, those of a sum inside it too, or the pulse itself."""
+    if isinstance(pulse, PulseSum):
+        return [one for part in pulse.pulses for one in _flattened(part)]
+    return [pulse]
+
+
+def _single_pulses(member: LaunchMember) -> list[LaunchMember]:
+    """Return a beam as one member per pulse of its sum, alike in all else."""
+    beam = member.beam
+    return [
+        dataclasses.replace(
+            member,
+            beam=dataclasses.replace(beam, temporal=pulse)
+            if isinstance(beam, SpatialPulse)
+            else pulse,
+        )
+        for pulse in _flattened(_temporal(member))
+    ]
+
+
+@contextlib.contextmanager
+def _named(one: LaunchMember, position: int, count: int) -> Iterator[None]:
+    """Name the pulse of a sum of `count` that a refusal is about, in a note."""
+    try:
+        yield
+    except (TranslationError, PulseError) as error:
+        if count > 1:
+            carrier = "".join(f" at {1e9 * at:.4g} nm" for at in _carriers(one))
+            error.add_note(
+                f"This is pulse {position + 1} of the {count} in the member's sum, a "
+                f"{type(_temporal(one)).__name__}{carrier}. Each pulse of a sum is "
+                "judged by its own energy."
+            )
+        raise
+
+
+def _added(
+    total: Complex[np.ndarray, "n_modes 2 n_omega"] | None,
+    one: Complex[np.ndarray, "n_modes 2 n_omega"],
+) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
+    """Add a pulse's amplitudes to those before it, in place; the first is the total."""
+    if total is None:
+        return one
+    total += one
+    return total
+
+
+def _refuse_off_band(
+    member: LaunchMember, spectrum: Complex[np.ndarray, "..."], run: LaunchRun
+) -> None:
+    """Refuse a pulse of a sum with more than half of its energy off the active band.
+
+    A pulse with no light at all is refused later, for that.
+    """
+    held = share_in_band(_temporal(member), spectrum, run.grid)
+    if held < 0.5:
+        edges = 2e9 * math.pi * C / np.asarray(run.grid.omega)[run.band]
+        msg = (
+            f"a pulse in a sum has only {held:.3e} of its energy in the grid's "
+            f"active band, {np.min(edges):.4g} to {np.max(edges):.4g} nm: scaled to "
+            "the pulse's request, that remnant would put its energy into other "
+            "colours. Give a grid whose band holds the pulse, or leave it out"
+        )
+        raise TranslationError(msg)
+
+
+def _sum_energy(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    member: LaunchMember,
+    run: LaunchRun,
+) -> float:
+    """Return the energy of a sum of pulses; refuse one whose pulses cancel."""
+    energy = float(np.sum(equal_flux_energy(amplitudes, run.grid, run.space)))
+    if energy == 0.0:
+        msg = (
+            f"the pulses in the sum of the launch member {_name(member)} cancel: it "
+            "has no light"
+        )
+        raise TranslationError(msg)
+    return energy
+
+
 def _inside(
     member: LaunchMember, run: LaunchRun
 ) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], MemberAccount, float]:
-    """Realise a member on a branch or as laboratory fields, steps 1 to 6.
+    """Realise a member on a branch or as laboratory fields, each pulse alone.
 
     Its amplitudes and account, and the condition number of its projection (1 on a
     branch).
     """
+    pulses = _single_pulses(member)
+    total: Complex[np.ndarray, "n_modes 2 n_omega"] | None = None
+    requested = share = 0.0
+    condition = 1.0
+    for position, one in enumerate(pulses):
+        with _named(one, position, len(pulses)):
+            amplitudes, requested, cut, found = _one_inside(
+                one, run, summed=len(pulses) > 1
+            )
+        total = _added(total, amplitudes)
+        del amplitudes  # or the next pulse would be formed beside it
+        share, condition = max(share, cut), max(condition, found)
+    assert total is not None  # a member has a pulse
+    account = MemberAccount(
+        kind=member.kind,
+        given=requested if len(pulses) == 1 else _sum_energy(total, member, run),
+        launched=equal_flux_energy(total, run.grid, run.space),
+        reflected=0.0,
+        component_energy=None,
+        directions=None,
+        removed_share=share,
+    )
+    return total, account, condition
+
+
+def _one_inside(
+    member: LaunchMember, run: LaunchRun, *, summed: bool
+) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], float, float, float]:
+    """Realise a member of one pulse inside the crystal, steps 1 to 6.
+
+    Its amplitudes, its request, its removed share and the condition number of its
+    projection. `summed`: whether the pulse is one of a sum.
+    """
     grid, tables, index = run.grid, run.tables, run.largest_index
     formed = _shape(member, grid, run.space, index)
+    spectrum = np.asarray(_temporal(member).build(grid))
+    if summed:
+        _refuse_off_band(member, spectrum, run)
     beam = member.beam
     # A spatial beam lies on a FreeGrid: _refuse_grids keeps the plane wave's
     # beams temporal.
@@ -623,18 +772,8 @@ def _inside(
             beam=f"displaced by {beam.displacement} m and tilted by {beam.tilt}",
             plane="launch plane",
         )
-    requested = _requested(member, grid)
-    amplitudes = _scaled(amplitudes, requested, member, run)
-    account = MemberAccount(
-        kind=member.kind,
-        given=requested,
-        launched=equal_flux_energy(amplitudes, grid, run.space),
-        reflected=0.0,
-        component_energy=None,
-        directions=None,
-        removed_share=share,
-    )
-    return amplitudes, account, condition
+    requested = _energy(spectrum[0, 0], grid)
+    return _scaled(amplitudes, requested, member, run), requested, share, condition
 
 
 def _refuse_samples(
@@ -743,12 +882,16 @@ def _sampled_share(
 
 def _entrance_index(
     launch: CrystalLaunch, entrance: Face | None, grid: TimeGrid
-) -> Complex[np.ndarray, " n_omega"] | None:
-    """Return the entrance's outside index per bin, or None if no member crosses it."""
-    beams = [member.beam for member in launch.members if member.external is not None]
+) -> tuple[Complex[np.ndarray, " n_omega"] | None, list[list[_OnePulse]]]:
+    """Return the entrance's outside index per bin, or None if no member crosses it.
+
+    And, for each member of the launch, the pulses it sends from outside, each built
+    here once: none for a member that is not a beam from outside.
+    """
+    beams = any(member.external is not None for member in launch.members)
     planes = [member.plane.plane for member in launch.members if member.plane]
     if not beams and not planes:
-        return None
+        return None, [[] for _ in launch.members]
     if entrance is None:
         msg = (
             "the launch has a member from outside or a field plane, which enters "
@@ -756,21 +899,27 @@ def _entrance_index(
             "the outside medium and the face's model"
         )
         raise TranslationError(msg)
+    pulses = [
+        [
+            _OnePulse(one, pulse_spectrum(_temporal(one), grid))
+            for one in _single_pulses(member)
+        ]
+        if member.external is not None
+        else []
+        for member in launch.members
+    ]
     fields = [plane.samples for plane in planes]
-    for beam in beams:
-        temporal = cast(
-            "Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam
-        )
-        fields.append(np.asarray(temporal.build(grid)))
+    fields += [one.spectrum[None, None] for sent in pulses for one in sent]
     lit = np.zeros(grid.n_omega, dtype=bool)
     for one in fields:
         power = np.max(np.abs(one) ** 2, axis=(0, 1))
         lit |= power > LIT_BIN * np.max(power)
-    return complex_outside_index(entrance.outside, grid, lit=lit)
+    return complex_outside_index(entrance.outside, grid, lit=lit), pulses
 
 
 def _from_outside(
     member: LaunchMember,
+    pulses: list[_OnePulse],
     run: LaunchRun,
     entrance: Face,
     index: Float[np.ndarray, " n_omega"],
@@ -782,25 +931,42 @@ def _from_outside(
 ]:
     """Realise a member from outside (SEP 62 4.5): its amplitudes and its account.
 
-    And the :func:`~solprop.translate.crystal_face.oblique_energy` of its light before
-    the face, and the share of measured data beyond the time window. `index` is the
+    Each of its `pulses` is formed, judged and scaled alone, before the face. Also the
+    :func:`~solprop.translate.crystal_face.oblique_energy` of its light there, and the
+    largest share of a pulse's measured data beyond the time window. `index` is the
     outside medium's per bin.
     """
     grid, space = run.grid, run.space
-    formed = outside_amplitudes(member, grid, space, index)
-    lost, late = share_on_no_column(member, formed, grid, space, index, run.budget)
+    beam = member.beam
+    beta1 = 0.0  # a beam at its waist takes no frame
+    if isinstance(beam, SpatialPulse) and beam.propz != 0.0:
+        beta1 = outside_group_delay(entrance.outside, grid)
     keep = run.kept()
-    share = _judged(formed, keep, member, run, unreached=lost)
-    formed = np.where(keep[:, None, :], formed, 0.0)
-    # The energy is requested before the face, so it is set there.
-    requested = _requested(member, grid)
-    formed = _scaled(formed, requested, member, run)
-    reading = component_energy(formed, index, grid, space)
-    slanted = oblique_energy(formed, index, grid, space)
-    amplitudes, reflected = cross_face(formed, run, entrance, index)
+    incident: Complex[np.ndarray, "n_modes 2 n_omega"] | None = None
+    requested = share = late = 0.0
+    for position, (one, spectrum) in enumerate(pulses):
+        with _named(one, position, len(pulses)):
+            if len(pulses) > 1:
+                _refuse_off_band(one, spectrum, run)
+            formed = outside_amplitudes(one, grid, space, index, beta1, spectrum)
+            lost, beyond = share_on_no_column(
+                one, formed, grid, space, index, beta1, run.budget, spectrum
+            )
+            cut = _judged(formed, keep, one, run, unreached=lost)
+            formed = np.where(keep[:, None, :], formed, 0.0)
+            # The energy is requested before the face, so it is set there.
+            requested = _energy(spectrum, grid)
+            formed = _scaled(formed, requested, one, run)
+        incident = _added(incident, formed)
+        share, late = max(share, cut), max(late, beyond)
+    assert incident is not None  # a member has a pulse
+    given = requested if len(pulses) == 1 else _sum_energy(incident, member, run)
+    reading = component_energy(incident, index, grid, space)
+    slanted = oblique_energy(incident, index, grid, space)
+    amplitudes, reflected = cross_face(incident, run, entrance, index)
     account = MemberAccount(
         kind=member.kind,
-        given=requested,
+        given=given,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=reflected,
         component_energy=reading,
@@ -820,7 +986,7 @@ def _directions(
     where neither medium is evaluated, or whose axis is off the crystal's mask.
     """
     external = cast("ExternalBeam", member.external)
-    wavelengths = _carriers(cast("SpatialPulse | Pulse", member.beam))
+    wavelengths = _carriers(member)
     omega = 2.0 * math.pi * C / np.array(wavelengths, dtype=np.float64)
     directions = np.full((omega.size, 2, 3), np.nan)
     active = np.asarray(run.grid.omega)[active_bins(run.grid)]
@@ -865,18 +1031,17 @@ def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
         _refuse_carriers(member, grid)
 
 
-def _carriers(beam: SpatialPulse | Pulse) -> list[float]:
-    """Return the carrier wavelengths of a beam that has them, m.
+def _carriers(member: LaunchMember) -> list[float]:
+    """Return the carrier wavelengths of a beam's pulses that have one, m.
 
     A shaped pulse's (Gaussian, sech or custom), each member's of a pulse sum; a
     measured pulse has no single carrier its build places, and is left out.
     """
-    temporal = beam.temporal if isinstance(beam, SpatialPulse) else beam
-    if isinstance(temporal, PulseSum):
-        return [one for pulse in temporal.pulses for one in _carriers(pulse)]
-    if isinstance(temporal, ShapedPulse):
-        return [float(temporal.wavelength)]
-    return []
+    return [
+        float(pulse.wavelength)
+        for pulse in _flattened(_temporal(member))
+        if isinstance(pulse, ShapedPulse)
+    ]
 
 
 def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
@@ -888,7 +1053,7 @@ def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
     """
     omega = np.asarray(grid.omega)
     lowest, highest = float(np.min(omega)), float(np.max(omega))
-    for wavelength in _carriers(cast("SpatialPulse | Pulse", member.beam)):
+    for wavelength in _carriers(member):
         carrier = 2.0 * math.pi * C / wavelength
         if not lowest <= carrier <= highest:
             msg = (
@@ -1273,11 +1438,9 @@ def _projected(
     return amplitudes, condition
 
 
-def _requested(member: LaunchMember, grid: TimeGrid) -> float:
-    """Return a member's requested energy: its built temporal pulse's."""
-    beam = cast("SpatialPulse | Pulse", member.beam)
-    temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
-    return float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
+def _energy(spectrum: Complex[np.ndarray, " n_omega"], grid: TimeGrid) -> float:
+    """Return a pulse's requested energy: that of its built spectrum."""
+    return float(fourier.energy_omega(spectrum, grid.dt, kind=grid.kind))
 
 
 def _scaled(

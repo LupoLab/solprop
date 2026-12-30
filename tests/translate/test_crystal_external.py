@@ -33,6 +33,7 @@ from envelope_grids import state_map, twin_envelope_grid
 from runtime_types import unchecked
 from solprop import fourier
 from solprop.constants import EPS0, C
+from solprop.coupling import FieldPlane, FreeSpace, PlaneGeometry, transport
 from solprop.crystal import (
     CrystalFrame,
     CrystalLaunch,
@@ -45,7 +46,7 @@ from solprop.crystal.face import (
     branch_vectors,
     outside_vectors,
 )
-from solprop.crystal.launch import ExternalBeam, LaunchMember
+from solprop.crystal.launch import ExternalBeam, LaunchLabel, LaunchMember
 from solprop.exceptions import MaterialRangeWarning, TranslationError
 from solprop.grid import (
     EnvelopeGrid,
@@ -88,6 +89,8 @@ from solprop.translate.crystal_external import (
     beam_axes,
     central_polarisation,
     outside_amplitudes,
+    outside_group_delay,
+    pulse_spectrum,
     refuse_wrap,
 )
 from solprop.translate.crystal_face import (
@@ -110,6 +113,9 @@ AIR = SpatialMedium(material=1.0 + 0j)
 LIMITS = (500e-9, 1.6e-6)
 GRID = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 300e-15)
 INDEX = outside_index(AIR, GRID)
+SLOWNESS = 1 / C
+"""The group delay per length of light in `AIR`, s/m."""
+
 PULSE = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
 
 
@@ -119,9 +125,15 @@ def _spectrum(kappa_w, m: int, *, line: bool) -> np.ndarray:
     return _beam_profile(m, float(np.max(s)), line=line)(s)
 
 
+def _own_energy(member, grid, space, index) -> _BeamEnergy | None:
+    """The energies of a beam of one pulse, per active bin."""
+    pulse = crystal_launch._temporal(member)
+    return _beam_energy(member, grid, space, index, pulse_spectrum(pulse, grid))
+
+
 def _unreached(member, grid, space, index) -> tuple[float, float]:
     """The shares of a beam beyond the grid's columns and past grazing."""
-    energy = _beam_energy(member, grid, space, index)
+    energy = _own_energy(member, grid, space, index)
     return (0.0, 0.0) if energy is None else energy.unreached
 
 
@@ -150,7 +162,7 @@ def _member(
 
 def _carrier_field(member, space) -> np.ndarray:
     """The stored (E_x, E_y) at the carrier bin, over the pulse's own spectrum there."""
-    formed = outside_amplitudes(member, GRID, space, INDEX)
+    formed = outside_amplitudes(member, GRID, space, INDEX, SLOWNESS)
     field = sp_to_transverse(formed, INDEX, GRID, space)[:, :, CARRIER]
     return field / PULSE.build(GRID)[0, 0, CARRIER]
 
@@ -187,22 +199,24 @@ class _NegativeIndex(GlassIndex):
 
 @dataclasses.dataclass(frozen=True)
 class _SteppedIndex(GlassIndex):
-    """A material of one index up to 1.2 um and of another beyond."""
+    """A material of one index up to a wavelength, 1.2 um, and of another beyond."""
 
     below: complex = 1.0
     beyond: complex = 1.0
+    step: float = 1.2e-6
 
     def _index_and_derivative(self, omega):
-        long = omega <= 2 * math.pi * C / 1.2e-6
+        long = omega <= 2 * math.pi * C / self.step
         return np.where(long, self.beyond, self.below), np.zeros(omega.shape) + 0j
 
 
-def _stepped(below: complex, beyond: complex) -> SpatialMedium:
+def _stepped(below: complex, beyond: complex, step: float = 1.2e-6) -> SpatialMedium:
     material = _SteppedIndex(
         name="test",
+        step=step,
         source="two constants",
         wavelength_range=(0.0, math.inf),
-        citation="a step at 1.2 um",
+        citation="a step in the index",
         below=below,
         beyond=beyond,
     )
@@ -517,12 +531,13 @@ def test_a_beam_at_normal_incidence_is_spatial_pulse_s(kind, shape):
     member = CrystalLaunch.external(
         beam, angle=(0.0, 0.0), polarisation=(0.6, 0.8j)
     ).members[0]
-    formed = outside_amplitudes(member, grid, space, index)
+    delay = outside_group_delay(glass, grid)
+    formed = outside_amplitudes(member, grid, space, index, delay)
     trial = sp_to_transverse(formed, index, grid, space)
     exact = dataclasses.replace(beam, jones=(0.6j, -0.8)).build(
         grid, space, medium=glass
     )
-    # The sampled profile's aliasing, and the group delay's numerical derivative.
+    # The sampled profile's aliasing.
     assert _error(trial, exact) < 1e-9
 
 
@@ -531,7 +546,7 @@ def test_positive_tilt_lies_at_negative_stored_k(theta):
     # Conventions section 2 and SEP 62 section 4.5: a positive tilt puts the content
     # at physical q_x > 0, stored k^(s)_x < 0; its centroid at (omega / c) sin(theta).
     space = LineGrid(200e-6, 256)
-    b = outside_amplitudes(_member(30e-6, theta), GRID, space, INDEX)
+    b = outside_amplitudes(_member(30e-6, theta), GRID, space, INDEX, SLOWNESS)
     weight = np.sum(np.abs(b[:, :, CARRIER]) ** 2, axis=1)
     stored = float(np.sum(weight * np.asarray(space.k_x)) / np.sum(weight))
     # The centroid of a beam of finite spread, (1 / k w)^2 of itself away.
@@ -573,7 +588,9 @@ def test_a_gaussian_matches_the_exact_tilted_beam(theta, polarisation):
     # quadrature and window.
     space = LineGrid(120e-6 / math.cos(theta), 4096)
     bins = [CARRIER - 9, CARRIER, CARRIER + 9]
-    formed = outside_amplitudes(_member(10e-6, theta, polarisation), GRID, space, INDEX)
+    formed = outside_amplitudes(
+        _member(10e-6, theta, polarisation), GRID, space, INDEX, SLOWNESS
+    )
     trial = sp_to_transverse(formed, INDEX, GRID, space)[..., bins]
     trial = trial / PULSE.build(GRID)[0, 0, bins]
     exact = np.empty_like(trial)
@@ -651,7 +668,7 @@ def test_two_tilts_on_a_cartesian_grid_keep_their_polarisation():
     space = FreeGrid(80e-6, 64, 80e-6, 64)
     angle = (0.02, 0.015)
     member = _member(20e-6, angle)
-    b = outside_amplitudes(member, GRID, space, INDEX)[:, :, CARRIER]
+    b = outside_amplitudes(member, GRID, space, INDEX, SLOWNESS)[:, :, CARRIER]
     field = _carrier_field(member, space)
     across = np.array([0.02, 0.015]) / math.hypot(0.02, 0.015)
     power = np.sum(np.abs(field) ** 2)
@@ -677,7 +694,7 @@ def test_a_beam_past_its_waist_is_the_waist_beam_carried_along_its_axis(angle, p
     # back by -propz sin(theta), less the delay propz / c of the axis.
     space = LineGrid(200e-6, 512)
     waist, carried = (
-        outside_amplitudes(_member(20e-6, angle, propz=z), GRID, space, INDEX)
+        outside_amplitudes(_member(20e-6, angle, propz=z), GRID, space, INDEX, SLOWNESS)
         for z in (0.0, propz)
     )
     omega = np.asarray(GRID.omega)
@@ -690,8 +707,8 @@ def test_a_beam_past_its_waist_is_the_waist_beam_carried_along_its_axis(angle, p
     )
     expected = waist * np.exp(-1j * phase)[:, None, :]
     size = np.max(np.abs(waist))
-    # The delay's numerical derivative rounds at 1e-14 relative, on a phase of 1e4 rad.
-    assert np.max(np.abs(carried - expected)) < 1e-9 * size
+    # Rounding, on a phase of 1e4 rad.
+    assert np.max(np.abs(carried - expected)) < 1e-10 * size
     assert np.max(np.abs(carried - waist)) > 0.1 * size
 
 
@@ -700,15 +717,15 @@ def test_a_pulse_past_its_waist_keeps_its_time_in_a_dispersive_medium():
     # differ by 0.23 ps there, leave the pulse at t = 0 on the axis.
     grid = FieldGrid.from_limits(1e-3, 800e-9, (650e-9, 1.05e-6), 300e-15)
     silica = cast("OptmatGlass", fused_silica(model="recommended")).as_transparent()
-    index = outside_index(SpatialMedium(material=silica), grid)
+    glass = SpatialMedium(material=silica)
+    index, delay = outside_index(glass, grid), outside_group_delay(glass, grid)
     space = LineGrid(300e-6, 128)
     waist, formed = (
-        outside_amplitudes(_member(60e-6, propz=z), grid, space, index)
+        outside_amplitudes(_member(60e-6, propz=z), grid, space, index, delay)
         for z in (0.0, 5e-3)
     )
     # The whole phase: the glass's own dispersion stays, about its analytic group
-    # velocity at the reference. The code's central difference is of second order in
-    # the bin: with silica's third-order dispersion, 0.012 rad over the 5 mm.
+    # velocity at the reference. Rounding, on a phase of 6e4 rad.
     omega = np.asarray(grid.omega)
     reference = np.array([grid.omega0])
     slope = silica.index(reference) + reference * silica.dindex_domega(reference)
@@ -716,7 +733,7 @@ def test_a_pulse_past_its_waist_keeps_its_time_in_a_dispersive_medium():
     k_z = np.sqrt(np.maximum(k_z_squared, 0.0))
     carried = (k_z - float(np.real(slope)[0]) / C * omega) * 5e-3
     expected = waist * np.exp(-1j * carried)[:, None, :]
-    assert np.max(np.abs(formed - expected)) < 0.02 * np.max(np.abs(waist))
+    assert np.max(np.abs(formed - expected)) < 1e-9 * np.max(np.abs(waist))
     nodes = np.fft.ifft(sp_to_transverse(formed, index, grid, space)[:, 1], axis=0)
     axis = nodes[int(np.argmin(np.abs(space.x)))]
     waveform = fourier.analytic_signal(fourier.inverse(axis, kind="field"))
@@ -732,14 +749,14 @@ def test_a_plane_wave_member_is_its_pulse():
     member = CrystalLaunch.external(
         PULSE, angle=(0.0, 0.0), polarisation=(0.6, 0.8j)
     ).members[0]
-    formed = outside_amplitudes(member, GRID, PlaneWaveGrid(), index)
+    formed = outside_amplitudes(member, GRID, PlaneWaveGrid(), index, SLOWNESS)
     pulse = np.where(GRID.active_mask, PULSE.build(GRID)[0, 0], 0.0) * math.sqrt(1.5)
     # The Jones vector is an optics-convention one: conjugated in the kernel's.
     expected = np.stack([-0.8j * pulse, 0.6 * pulse])[None]
     np.testing.assert_allclose(
         formed, expected, rtol=0, atol=1e-14 * np.max(np.abs(pulse))
     )
-    refuse_wrap(member, formed, GRID, PlaneWaveGrid(), index)
+    refuse_wrap(member, formed, GRID, PlaneWaveGrid(), index, SLOWNESS)
 
 
 # ----------------------------------------------------------------------- the refusals
@@ -756,19 +773,19 @@ class _TwoColumns:
 def test_a_beam_the_grid_cannot_carry_is_refused():
     line = LineGrid(100e-6, 64)
     with pytest.raises(TranslationError, match="uniform in y"):
-        outside_amplitudes(_member(20e-6, (0.0, 0.1)), GRID, line, INDEX)
+        outside_amplitudes(_member(20e-6, (0.0, 0.1)), GRID, line, INDEX, SLOWNESS)
     tilted = CrystalLaunch.external(PULSE, angle=(0.1, 0.0), polarisation="s")
     with pytest.raises(TranslationError, match="normal incidence"):
-        outside_amplitudes(tilted.members[0], GRID, PlaneWaveGrid(), INDEX)
+        outside_amplitudes(tilted.members[0], GRID, PlaneWaveGrid(), INDEX, SLOWNESS)
     odd = CrystalLaunch.external(_TwoColumns(), angle=(0.0, 0.0), polarisation="s")
     with pytest.raises(TranslationError, match="scalar"):
-        outside_amplitudes(odd.members[0], GRID, PlaneWaveGrid(), INDEX)
+        outside_amplitudes(odd.members[0], GRID, PlaneWaveGrid(), INDEX, SLOWNESS)
 
 
 def test_a_y_displacement_on_a_line_is_refused():
     member = _member(20e-6, displacement=(0.0, 1e-6))
     with pytest.raises(TranslationError, match="uniform in y"):
-        outside_amplitudes(member, GRID, LineGrid(100e-6, 64), INDEX)
+        outside_amplitudes(member, GRID, LineGrid(100e-6, 64), INDEX, SLOWNESS)
 
 
 def _span(grid: TimeGrid) -> float:
@@ -780,7 +797,12 @@ def _wrap(member, space, grid: TimeGrid = GRID) -> None:
     """Form a beam from air and hold it to the rules of the windows."""
     index = outside_index(AIR, grid)
     refuse_wrap(
-        member, outside_amplitudes(member, grid, space, index), grid, space, index
+        member,
+        outside_amplitudes(member, grid, space, index, SLOWNESS),
+        grid,
+        space,
+        index,
+        SLOWNESS,
     )
 
 
@@ -930,7 +952,7 @@ def test_the_two_delays_add_against_the_window():
     index = outside_index(AIR, grid)
     space = LineGrid(1e-3, 4096)
     member = _diverged(10e-6, 5e-3, 0.03)
-    formed = outside_amplitudes(member, grid, space, index)
+    formed = outside_amplitudes(member, grid, space, index, SLOWNESS)
     fluence = _node_fluence(sp_to_transverse(formed, index, grid, space), grid, space)
     delays = _front_delays(member, formed, fluence, space, index, grid)
     tilt, divergence = delays.tilt, delays.divergence
@@ -946,7 +968,7 @@ def test_the_delays_are_the_same_for_a_tilt_in_x_and_in_y():
     for angle in ((0.1, 0.0), (0.0, 0.1)):
         beam = SpatialPulse(SHORT_PULSE, 20e-6, propz=0.5e-3)
         member = CrystalLaunch.external(beam, angle=angle, polarisation="s").members[0]
-        formed = outside_amplitudes(member, GRID, space, index)
+        formed = outside_amplitudes(member, GRID, space, index, SLOWNESS)
         fluence = _node_fluence(
             sp_to_transverse(formed, index, GRID, space), GRID, space
         )
@@ -966,7 +988,7 @@ def test_the_predicted_delay_is_the_front_s_own(waist, propz, angle):
     index = outside_index(AIR, grid)
     space = LineGrid(1e-3, 4096)
     member = _diverged(waist, propz, angle)
-    formed = outside_amplitudes(member, grid, space, index)
+    formed = outside_amplitudes(member, grid, space, index, SLOWNESS)
     front = _front_delays(
         member,
         formed,
@@ -1029,15 +1051,16 @@ ARRIVAL = FieldGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 600e-15)
 
 
 def _held(pulse, angle=0.0, *, outside=AIR, grid: TimeGrid = ARRIVAL, **beam) -> None:
-    """Hold a beam of this pulse, of waist 68 um, to the windows, `outside` it."""
-    index = outside_index(outside, grid)
+    """Hold a beam, of waist 68 um, to the windows, `outside` it, each pulse alone."""
+    index, delay = outside_index(outside, grid), outside_group_delay(outside, grid)
     space = LineGrid(600e-6, 1024)
     waist = beam.pop("waist", 68e-6)
     member = CrystalLaunch.external(
         SpatialPulse(pulse, waist, **beam), angle=(angle, 0.0), polarisation="s"
     ).members[0]
-    formed = outside_amplitudes(member, grid, space, index)
-    refuse_wrap(member, formed, grid, space, index)
+    for one in crystal_launch._single_pulses(member):
+        formed = outside_amplitudes(one, grid, space, index, delay)
+        refuse_wrap(one, formed, grid, space, index, delay)
 
 
 def _pulse(fwhm=30e-15, wavelength=800e-9, **keywords) -> GaussianPulse:
@@ -1063,6 +1086,7 @@ def test_a_delay_of_a_whole_window_is_refused(kind):
     if kind == "envelope":
         grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 600e-15)
     window = grid.n_t * grid.dt
+    furthest = f"move its light by {window:.3g} s"
     late = _pulse(phases=(0.0, window))
     spectrum = late.build(grid)[0, 0]
     if grid.kind == "field":
@@ -1070,15 +1094,8 @@ def test_a_delay_of_a_whole_window_is_refused(kind):
     else:
         envelope = fourier.inverse(spectrum, kind="envelope")
     assert abs(grid.t[int(np.argmax(np.abs(envelope)))]) < 2 * grid.dt
-    with pytest.raises(TranslationError, match="delay and phases"):
-        _held(late, grid=grid)
-    # One of a sum's pulses is enough.
-    with pytest.raises(TranslationError, match="delay and phases"):
-        _held(PulseSum((_pulse(), late)), grid=grid)
-    # The one named is the furthest, whatever the order.
-    furthest = f"move its light by {window:.3g} s"
     with pytest.raises(TranslationError, match=re.escape(furthest)):
-        _held(PulseSum((late, _pulse(t0=50e-15))), grid=grid)
+        _held(late, grid=grid)
     # A measured pulse's phases count as well.
     with pytest.raises(TranslationError, match="the delay in the measured data"):
         _held(_measured_spectrum(phases=(0.0, window)), grid=grid)
@@ -1090,8 +1107,8 @@ def test_the_arrival_of_a_plane_wave_is_held_to_the_window():
             _pulse(t0=delay), angle=(0.0, 0.0), polarisation="s"
         ).members[0]
         space, index = PlaneWaveGrid(), outside_index(AIR, ARRIVAL)
-        formed = outside_amplitudes(member, ARRIVAL, space, index)
-        refuse_wrap(member, formed, ARRIVAL, space, index)
+        formed = outside_amplitudes(member, ARRIVAL, space, index, SLOWNESS)
+        refuse_wrap(member, formed, ARRIVAL, space, index, SLOWNESS)
 
     held(300e-15)
     # 62 fs of the pulse's own reach on 350 fs passes the 384 fs of the half window.
@@ -1223,8 +1240,8 @@ def test_a_plane_wave_of_a_recentred_record_is_admitted():
         0
     ]
     space, index = PlaneWaveGrid(), outside_index(AIR, ARRIVAL)
-    formed = outside_amplitudes(member, ARRIVAL, space, index)
-    refuse_wrap(member, formed, ARRIVAL, space, index)
+    formed = outside_amplitudes(member, ARRIVAL, space, index, SLOWNESS)
+    refuse_wrap(member, formed, ARRIVAL, space, index, SLOWNESS)
 
 
 def test_a_chirp_held_by_measured_data_is_refused():
@@ -1288,13 +1305,6 @@ def test_a_noise_floor_is_not_the_pulse_on_the_other_grids(caplog):
     with caplog.at_level(logging.WARNING, logger=LAUNCH_LOGGER):
         _realise(launch, SQUARE, grid=NARROW)
     assert len([one for one in caplog.records if one.name == LAUNCH_LOGGER]) == 1
-
-
-@pytest.mark.parametrize("energy", [2e-12, 0.9e-12, 1e-14])
-def test_a_faint_measured_part_of_a_sum_is_admitted(energy):
-    # Below 1e-6 of the sum's energy the measured part is still read on its own peak.
-    faint = dataclasses.replace(_record(), energy=energy)
-    _held(PulseSum((_pulse(), faint)), 0.05)
 
 
 LAUNCH_LOGGER = "solprop.translate.crystal_launch"
@@ -1427,7 +1437,7 @@ def test_a_beam_with_no_light_on_the_grid_does_not_wrap():
     # The launch refuses it for having no light; the rules here have nothing to judge.
     space = LineGrid(100e-6, 64)
     dark = np.zeros((64, 2, GRID.n_omega), dtype=complex)
-    refuse_wrap(_member(20e-6, 0.1), dark, GRID, space, INDEX)
+    refuse_wrap(_member(20e-6, 0.1), dark, GRID, space, INDEX, SLOWNESS)
 
 
 # -------------------------------------------------------------------------- the tiles
@@ -1450,13 +1460,13 @@ def test_a_tile_holds_at_least_one_column(monkeypatch):
 def test_the_tiles_do_not_change_the_beam(monkeypatch):
     space = LineGrid(150e-6, 256)
     member = _member(30e-6, 0.1, "p", m=2, propz=1e-3)
-    whole = outside_amplitudes(member, GRID, space, INDEX)
+    whole = outside_amplitudes(member, GRID, space, INDEX, SLOWNESS)
     field = sp_to_transverse(whole, INDEX, GRID, space)
     fluence = _node_fluence(whole, GRID, space)
     energy = equal_flux_energy(whole, GRID, space)
     monkeypatch.setattr(crystal_face, "TILE_SAMPLES", 1)
     monkeypatch.setattr(crystal_external, "TILE_SAMPLES", 1)
-    tiled = outside_amplitudes(member, GRID, space, INDEX)
+    tiled = outside_amplitudes(member, GRID, space, INDEX, SLOWNESS)
     # Vectorised loops may round a sample by its place in the array.
     for trial, expected in (
         (tiled, whole),
@@ -1487,11 +1497,15 @@ def test_a_beam_is_formed_in_the_memory_of_its_result(step):
     n_active = int(np.count_nonzero(GRID.active_mask))
     space = LineGrid(2e-3, 2 * (32 * TILE_SAMPLES // n_active))
     member = _member(200e-6, 0.05, m=2, propz=1e-3)
-    formed = outside_amplitudes(member, GRID, space, INDEX)
+    formed = outside_amplitudes(member, GRID, space, INDEX, SLOWNESS)
     work = {
-        "form": functools.partial(outside_amplitudes, member, GRID, space, INDEX),
+        "form": functools.partial(
+            outside_amplitudes, member, GRID, space, INDEX, SLOWNESS
+        ),
         "transverse": functools.partial(sp_to_transverse, formed, INDEX, GRID, space),
-        "wrap": functools.partial(refuse_wrap, member, formed, GRID, space, INDEX),
+        "wrap": functools.partial(
+            refuse_wrap, member, formed, GRID, space, INDEX, SLOWNESS
+        ),
     }[step]
     bound = formed.nbytes + 500 * TILE_SAMPLES + 200 * space.n_columns
     assert _peak(work) <= bound
@@ -1830,49 +1844,65 @@ def test_a_colour_off_the_grid_is_refused(angle):
     with pytest.raises(TranslationError, match=f"{BAND_END}.*more finely"):
         _realise(launch, coarse, grid=TWO_COLOUR_GRID, medium=CONSTANT)
     index = outside_index(AIR, TWO_COLOUR_GRID)
-    lost = _unreached(launch.members[0], TWO_COLOUR_GRID, coarse, index)
+    lost = [
+        _unreached(one, TWO_COLOUR_GRID, coarse, index)
+        for one in crystal_launch._single_pulses(launch.members[0])
+    ]
     # At 0.28 rad 1 % of the blue beam is still on the last columns.
-    assert 0.49 < lost[0] < 0.5 + 1e-4
-    assert lost[1] == 0.0
+    assert 0.98 < lost[0][0] < 1.0 + 1e-4
+    assert lost[0][1] == 0.0 and lost[1] == pytest.approx((0.0, 0.0), abs=1e-12)
 
 
 def test_the_lost_share_is_of_the_flux_in_a_dispersive_medium():
-    # An index of 1 for 800 nm and 1.5 for 2400 nm: the flux takes the index, as it
-    # does on the columns of a grid that holds both.
+    # The index rises from 1.2 to 1.5 across this pulse's band, whose shorter half the
+    # coarse grid holds: the flux takes the index, as on the columns of a fine grid.
+    omega = np.asarray(GRID.omega)
+    index = np.where(GRID.active_mask, 1.2 + 0.3 * (omega < OMEGA_0), 1.0)
     member = CrystalLaunch.external(
-        SpatialPulse(TWO_COLOURS, 40e-6), angle=(0.3, 0.0), polarisation="s"
+        SpatialPulse(PULSE, 60e-6), angle=(0.3, 0.0), polarisation="s"
     ).members[0]
-    blue = np.asarray(TWO_COLOUR_GRID.omega) > 2 * math.pi * C / 1200e-9
-    index = np.where(blue, 1.0, 1.5)
-    fine = LineGrid(300e-6, 1200)
-    formed = outside_amplitudes(member, TWO_COLOUR_GRID, fine, index)
-    energy = np.sum(equal_flux_energy(formed, TWO_COLOUR_GRID, fine), axis=0)
-    expected = np.sum(energy[blue]) / np.sum(energy)
-    assert expected == pytest.approx(0.4, rel=1e-3)
-    lost = _unreached(member, TWO_COLOUR_GRID, LineGrid(300e-6, 400), index)
-    # The overlap of the two pulses at 1200 nm, partly on the coarse columns.
-    assert lost[0] == pytest.approx(expected, rel=1e-6)
+    formed = outside_amplitudes(member, GRID, LineGrid(300e-6, 1600), index, SLOWNESS)
+    per_column = np.sum(np.abs(formed) ** 2, axis=1) @ fourier.energy_weights(
+        GRID.n_omega, GRID.dt, kind="field"
+    )
+    # The ends lie midway between the two colours' columns, clear of both.
+    coarse = LineGrid(300e-6, 592)
+    fine_q = crystal_columns(LineGrid(300e-6, 1600))[0]
+    ends = crystal_columns(coarse)[0]
+    outside = (fine_q > ends.max()) | (fine_q < ends.min())
+    expected = np.sum(per_column[outside]) / np.sum(per_column)
+    lost = _unreached(member, GRID, coarse, index)
+    # Weighed alike, the bins beyond would hold 0.375 of the light.
+    assert expected == pytest.approx(0.429, abs=1e-3)
+    assert lost[0] == pytest.approx(expected, rel=1e-3)
 
 
-def test_the_light_no_column_holds_is_in_the_removed_share():
-    # Three colours of equal energy: 800 nm is on no column, 1200 nm is on columns
-    # that the product box cuts, and 2400 nm is launched. Two thirds are removed.
-    blue, red = TWO_COLOURS.pulses
-    middle = GaussianPulse(wavelength=1200e-9, fwhm=80e-15, energy=1e-6)
-    launch = CrystalLaunch.external(
-        SpatialPulse(PulseSum((blue, middle, red)), 40e-6),
-        angle=(0.3, 0.0),
-        polarisation="s",
-    )
-    realised, _ = _realise(
-        launch,
-        LineGrid(300e-6, 400),
-        grid=TWO_COLOUR_GRID,
-        medium=CONSTANT,
-        launch_budget=0.9,
-    )
-    # Equal pulses make beams whose fluxes differ with their divergence, by 1e-4.
-    assert realised.removed_share == pytest.approx(2 / 3, rel=1e-3)
+@pytest.mark.parametrize(
+    ("wavelength", "budget", "removed"),
+    [(800e-9, 0.9, None), (1200e-9, 0.9, None), (2400e-9, 0.0, 0.0)],
+)
+def test_no_colour_of_a_sum_is_admitted_for_another_s_sake(wavelength, budget, removed):
+    # 800 nm is on no column, 1200 nm on columns that the product box cuts, and 2400 nm
+    # is launched: each is refused or not as it is alone, whatever stands beside it.
+    one = GaussianPulse(wavelength=wavelength, fwhm=80e-15, energy=1e-6)
+    red = TWO_COLOURS.pulses[1]
+    for pulse in (one, PulseSum((red, one)), PulseSum((red, PulseSum((red, one))))):
+        launch = CrystalLaunch.external(
+            SpatialPulse(pulse, 40e-6), angle=(0.3, 0.0), polarisation="s"
+        )
+        work = functools.partial(
+            _realise,
+            launch,
+            LineGrid(300e-6, 400),
+            grid=TWO_COLOUR_GRID,
+            medium=CONSTANT,
+            launch_budget=budget,
+        )
+        if removed is None:
+            with pytest.raises(TranslationError, match="above the launch budget"):
+                work()
+        else:
+            assert work()[0].removed_share < 1e-9
 
 
 def test_a_beam_without_light_in_the_band_loses_nothing():
@@ -1895,11 +1925,12 @@ def test_two_colours_are_launched_whole_on_a_fine_grid():
     )
     per_bin = np.sum(realised.members[0].launched, axis=0)
     blue = np.asarray(TWO_COLOUR_GRID.omega) > 2 * math.pi * C / 1200e-9
-    # The beam's flux over that of a plane wave falls with its divergence, by some
-    # (1 / k w)^2: 9e-5 at 2400 nm. The request is met by the sum of the two.
-    assert np.sum(per_bin[blue]) == pytest.approx(1e-6, rel=1e-4)
-    assert np.sum(per_bin[~blue]) == pytest.approx(1e-6, rel=1e-4)
-    assert np.sum(per_bin) == pytest.approx(2e-6, rel=1e-12)
+    # Each has its own request, whatever its divergence takes from its flux; the two
+    # spectra overlap at 1200 nm by some 1e-9.
+    assert np.sum(per_bin[blue]) == pytest.approx(1e-6, rel=1e-7)
+    assert np.sum(per_bin[~blue]) == pytest.approx(1e-6, rel=1e-7)
+    account = realised.members[0]
+    assert account.given == pytest.approx(np.sum(per_bin), rel=1e-12)
 
 
 def test_a_broadband_pulse_clipped_by_the_band_is_refused():
@@ -1915,7 +1946,9 @@ def test_a_broadband_pulse_clipped_by_the_band_is_refused():
         _realise(CrystalLaunch((member,)), coarse)
     q_x, _ = crystal_columns(fine)
     ends = crystal_columns(coarse)[0]
-    power = np.sum(np.abs(outside_amplitudes(member, GRID, fine, INDEX)) ** 2, axis=1)
+    power = np.sum(
+        np.abs(outside_amplitudes(member, GRID, fine, INDEX, SLOWNESS)) ** 2, axis=1
+    )
     energy = power @ fourier.energy_weights(GRID.n_omega, GRID.dt, kind="field")
     # A column stands for half a spacing on either side, so half of the last one is
     # beyond its own wavenumber, where the count begins.
@@ -2073,10 +2106,22 @@ def _launch_steep(member, space, *, grid=STEEP_GRID, budget=0.0):
 
 
 def _launched_and_own(realised, member, space, grid=STEEP_GRID):
-    """The launched and the beam's own share of the energy in each active bin."""
-    energy = _beam_energy(member, grid, space, outside_index(AIR, grid))
-    assert energy is not None
-    own = energy.whole - energy.band - energy.grazing
+    """The launched and the beam's own share of the energy in each active bin.
+
+    The pulses of a sum are of equal energy, each scaled to it before they are added.
+    """
+    index = outside_index(AIR, grid)
+
+    def held(spectrum) -> np.ndarray:
+        energy = _beam_energy(member, grid, space, index, spectrum)
+        assert energy is not None
+        return energy.whole - energy.band - energy.grazing
+
+    spectra = [
+        pulse_spectrum(pulse, grid)
+        for pulse in crystal_launch._flattened(member.beam.temporal)
+    ]
+    own = held(sum(one / math.sqrt(np.sum(held(one))) for one in spectra))
     launched = np.sum(realised.members[0].launched, axis=0)[grid.active_mask]
     return launched / np.sum(launched), own / np.sum(own)
 
@@ -2140,7 +2185,7 @@ def test_two_steep_colours_keep_their_energies():
     realised = _launch_steep(member, OFF_GRAZING, budget=1e-5)
     per_bin = np.sum(realised.members[0].launched, axis=0)
     blue = np.asarray(STEEP_GRID.omega) > 2 * math.pi * C / 780e-9
-    # The flux of a 2 um beam depends on its divergence: 2e-4 between the colours.
+    # Each has its request, but for the overlap of their spectra at 780 nm.
     assert np.sum(per_bin[blue]) == pytest.approx(1e-6, rel=5e-4)
     assert np.sum(per_bin[~blue]) == pytest.approx(1e-6, rel=5e-4)
 
@@ -2168,9 +2213,7 @@ def test_a_column_on_grazing_is_refused_on_cartesian_axes():
 def test_an_ordinary_steep_beam_is_admitted_beside_a_grazing_column():
     # Its cone reaches grazing, with no light there to speak of.
     member = _steep(PULSE, 3e-6, (1.1, 0.0))
-    energy = _beam_energy(
-        member, STEEP_GRID, ON_GRAZING, outside_index(AIR, STEEP_GRID)
-    )
+    energy = _own_energy(member, STEEP_GRID, ON_GRAZING, outside_index(AIR, STEEP_GRID))
     assert energy is not None and np.any(energy.steep)
     realised = _launch_steep(member, ON_GRAZING)
     launched, own = _launched_and_own(realised, member, ON_GRAZING)
@@ -2191,14 +2234,14 @@ def test_the_beam_s_energy_is_that_of_its_amplitudes(grid, space, waist, angle):
     # integral, on windows wide enough for the sum to be one.
     member = _steep(STEEP_PULSE, waist, angle, (0.6, 0.8j))
     index = outside_index(AIR, grid)
-    formed = outside_amplitudes(member, grid, space, index)
+    formed = outside_amplitudes(member, grid, space, index, SLOWNESS)
     step = 2 * space.radius_x / space.n_x**2
     if not isinstance(space, LineGrid):
         step *= 2 * space.radius_y / space.n_y**2
     bins = fourier.energy_weights(grid.n_omega, grid.dt, kind="envelope")
     power = np.sum(np.abs(formed) ** 2, axis=(0, 1))
     found = (0.5 * EPS0 * C * step * bins * power)[grid.active_mask]
-    energy = _beam_energy(member, grid, space, index)
+    energy = _own_energy(member, grid, space, index)
     assert energy is not None
     own = energy.whole - energy.band - energy.grazing
     # The table's rule over steps of 0.02 is good to 3e-9 here, the window to 1e-7.
@@ -2226,7 +2269,7 @@ def test_the_columns_of_a_beam_short_of_grazing_are_not_judged():
     coarse = LineGrid(100e-6, 250)
     for pulse, angle, steep in ((PULSE, 0.5, False), (_OneBin(0.0), 1.2, True)):
         member = _steep(pulse, 3e-6, (angle, 0.0))
-        energy = _beam_energy(member, STEEP_GRID, coarse, index)
+        energy = _own_energy(member, STEEP_GRID, coarse, index)
         assert energy is not None and np.any(energy.steep) == steep
         ones = np.ones((coarse.n_columns, 2, STEEP_GRID.n_omega), dtype=complex)
         assert _column_error(energy, ones, STEEP_GRID, coarse) == 0.0
@@ -2262,7 +2305,7 @@ def test_an_external_member_is_cut_before_its_energy_is_set():
     realised, _ = _realise(launch, space, launch_budget=0.1)
     (account,) = realised.members
     index = outside_index(AIR, GRID)
-    formed = outside_amplitudes(launch.members[0], GRID, space, index)
+    formed = outside_amplitudes(launch.members[0], GRID, space, index, SLOWNESS)
     outside = ~product_box(space, CONE.product_margin)
     beyond = np.where(outside[:, None, None], formed, 0.0)
     share = np.sum(equal_flux_energy(beyond, GRID, space)) / np.sum(
@@ -2324,18 +2367,21 @@ def test_directions_obey_snell():
 
 @pytest.mark.parametrize("wavelength", [8e-6, 2e-6])
 def test_a_carrier_off_the_band_has_no_direction(wavelength):
-    # Beyond BBO's transmission or merely beyond the band: the light is cut there, and
-    # neither medium is asked for an index.
-    beam = PulseSum(
-        (PULSE, GaussianPulse(wavelength=wavelength, fwhm=50e-15, energy=1e-12))
+    # Beyond BBO's transmission or merely beyond the band: neither medium is asked for
+    # an index there.
+    far = GaussianPulse(wavelength=wavelength, fwhm=50e-15, energy=1e-6)
+    member, alone = (
+        CrystalLaunch.external(
+            SpatialPulse(pulse, 30e-6), angle=(0.05, 0.0), polarisation="s"
+        ).members[0]
+        for pulse in (PulseSum((PULSE, far)), PULSE)
     )
-    launch = CrystalLaunch.external(
-        SpatialPulse(beam, 30e-6), angle=(0.05, 0.0), polarisation="s"
+    run = SimpleNamespace(
+        grid=NARROW, medium=BBO, orientation=TILTED_AXIS, thresholds=CONE
     )
-    directions = _realise(launch, grid=NARROW)[0].members[0].directions
-    alone = _realise(_external(30e-6, (0.05, 0.0)), grid=NARROW)[0].members[0]
-    assert directions is not None and alone.directions is not None
-    assert np.array_equal(directions[0], alone.directions[0])
+    directions = unchecked(_directions)(member, run, AIR)
+    assert np.array_equal(directions[0], unchecked(_directions)(alone, run, AIR)[0])
+    assert np.all(np.isfinite(directions[0]))
     assert np.all(np.isnan(directions[1]))
 
 
@@ -2463,7 +2509,7 @@ def test_an_external_launch_on_a_twin_envelope_grid_has_the_mapped_state():
     twin = twin_envelope_grid(GRID)
     field, envelope = (_realise(launch, grid=grid)[0].state for grid in (GRID, twin))
     expected = state_map(field, GRID, twin)
-    # The delay of `propz` is a numerical derivative, on a phase of 1e3 rad.
+    # Rounding, on a phase of 1e3 rad.
     np.testing.assert_allclose(
         envelope, expected, rtol=0, atol=1e-10 * np.max(np.abs(expected))
     )
@@ -2551,3 +2597,274 @@ def test_the_face_maps_form_only_their_tile_s_wavevectors(monkeypatch):
     tile = slice(5, 9)
     crystal_face_maps(face, tables, GRID, space, index=index, columns=tile)
     assert asked == [tile, tile]
+
+
+# ------------------------------------------------- the reference of the group delay
+
+
+def _malitson(omega: np.ndarray) -> np.ndarray:
+    """Fused silica's index, written out."""
+    squared = (2e6 * math.pi * C / omega) ** 2
+    terms = SELLMEIER_SILICA.poles
+    return np.sqrt(1 + sum(b * squared / (squared - c**2) for b, c in terms))
+
+
+SILICA = SpatialMedium(material=SELLMEIER_SILICA)
+
+
+@pytest.mark.parametrize("limits", [(900e-9, 2e-6), (500e-9, 1.6e-6), (400e-9, 700e-9)])
+@pytest.mark.parametrize("window", [150e-15, 600e-15])
+def test_the_frame_is_the_medium_s_own_at_the_reference(limits, window):
+    # Whether or not the band holds the grid's 800 nm, and however fine its bins.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, limits, window)
+    step = 1e-4 * grid.omega0
+    at = grid.omega0 + step * np.array([-2.0, -1.0, 1.0, 2.0])
+    k = _malitson(at) * at / C
+    slope = float(k[0] - 8 * k[1] + 8 * k[2] - k[3]) / (12 * step)
+    # The five-point rule's rounding, 1e-16 / 1e-4.
+    assert outside_group_delay(SILICA, grid) == pytest.approx(slope, rel=1e-11)
+
+
+def test_a_beam_past_its_waist_in_glass_is_the_built_one_off_the_band_too():
+    # A reference outside the band, 1 cm of silica: the time of arrival of the beam that
+    # SpatialPulse builds in the same medium, bin by bin and in phase.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (900e-9, 2e-6), 1e-12)
+    space, index = LineGrid(300e-6, 128), outside_index(SILICA, grid)
+    pulse = GaussianPulse(wavelength=1.3e-6, fwhm=60e-15, energy=1e-6)
+    beam = SpatialPulse(pulse, 60e-6, propz=1e-2)
+    member = CrystalLaunch.external(
+        beam, angle=(0.0, 0.0), polarisation=(1.0, 0.0)
+    ).members[0]
+    formed = outside_amplitudes(
+        member, grid, space, index, outside_group_delay(SILICA, grid)
+    )
+    trial = sp_to_transverse(formed, index, grid, space)[:, 0]
+    exact = beam.build(grid, space, medium=SILICA)[:, 0]
+    # Rounding, on a phase of 7e4 rad.
+    assert _error(trial, exact) < 1e-9
+
+
+@pytest.mark.parametrize(
+    ("reference", "limits"),
+    [(1030e-9, (700e-9, 1.7e-6)), (800e-9, (900e-9, 2e-6))],
+)
+def test_a_beam_and_its_plane_carried_through_glass_meet_in_phase(reference, limits):
+    # The same light twice: from its waist by propz, and as a plane that crosses the
+    # same glass by FreeSpace. One state, phase included.
+    grid = FieldGrid.from_limits(1e-3, reference, limits, 285e-15)
+    space, propz = LineGrid(400e-6, 96), 5e-3
+    pulse = GaussianPulse(wavelength=1030e-9, fwhm=50e-15, energy=1e-6)
+    beam = SpatialPulse(pulse, 60e-6, jones=(1.0, 0.0))
+    plane = FieldPlane.from_pulse(
+        beam, grid, PlaneGeometry(0.0), space=space, medium=SILICA
+    )
+    plane, _ = transport(plane, [FreeSpace(propz, SILICA)])
+    launches = (
+        CrystalLaunch.external(
+            SpatialPulse(pulse, 60e-6, propz=propz),
+            angle=(0.0, 0.0),
+            polarisation=(1.0, 0.0),
+        ),
+        CrystalLaunch.plane(plane),
+    )
+    formed, handed = (
+        _realise(
+            launch,
+            space,
+            grid=grid,
+            outside=SILICA,
+            medium=CONSTANT,
+            launch_budget=1e-5,
+            frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
+        )[0].state
+        for launch in launches
+    )
+    # The plane is not cut at the box nor scaled: some 1e-7. The phase alone is held
+    # tighter: 0.05 rad here would leave 2e-3 of one beam when two are in antiphase.
+    assert abs(np.angle(np.vdot(handed, formed))) < 1e-7
+    assert _error(formed, handed) < 1e-5
+
+
+@pytest.mark.parametrize("beyond", [-1.5 + 0j, math.nan])
+def test_a_reference_without_an_index_is_refused_only_where_it_counts(beyond):
+    # The light is at 800 nm, where this medium has an index, and the grid's reference
+    # at 3 um, where it has none.
+    grid = FieldGrid.from_limits(1e-3, 3e-6, (600e-9, 900e-9), 300e-15)
+    outside = _stepped(1.5 + 0j, beyond, 2.5e-6)
+    with pytest.raises(TranslationError, match=r"at 3000 nm: .* with propz=0"):
+        _realise(_external(30e-6, propz=1e-4), grid=grid, outside=outside)
+    _realise(_external(30e-6), grid=grid, outside=outside)
+
+
+# --------------------------------------------------------------- the pulses of a sum
+
+
+def _aimed(pulse, how: str, **beam) -> CrystalLaunch:
+    """A launch of one beam of `pulse`, from outside or on the crystal's own fields."""
+    if how == "fields":
+        return CrystalLaunch.fields(SpatialPulse(pulse, 40e-6, jones=(0.6, 0.8j)))
+    shape = SpatialPulse(pulse, 40e-6, **beam)
+    if how == "outside":
+        return CrystalLaunch.external(shape, angle=(0.1, 0.0), polarisation="s")
+    return CrystalLaunch.branch(cast("LaunchLabel", how), shape)
+
+
+def _into(launch, *, grid=TWO_COLOUR_GRID, space=None, **changes):
+    """Realise a launch from silica into a dispersionless crystal."""
+    space = LineGrid(300e-6, 1200) if space is None else space
+    changes = {"outside": SILICA, "medium": CONSTANT, "launch_budget": 1e-6, **changes}
+    return _realise(launch, space, grid=grid, **changes)[0]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("how", ["outside", "slow", "fields"])
+def test_a_sum_is_its_pulses_launched_side_by_side(how, nested):
+    # 1 uJ/m and 2 nJ/m from silica, whose index differs by 1.7 % between them: each at
+    # its own energy, and the state of the two launched as two members.
+    strong, weak = (
+        TWO_COLOURS.pulses[0],
+        dataclasses.replace(cast("GaussianPulse", TWO_COLOURS.pulses[1]), energy=2e-9),
+    )
+    pulses = PulseSum((strong, weak))
+    if nested:
+        pulses = PulseSum((PulseSum((strong,)), PulseSum((weak,))))
+    summed = _into(_aimed(pulses, how), model="reflectionless")
+    beside = _into(_aimed(strong, how) + _aimed(weak, how), model="reflectionless")
+    size = np.max(np.abs(beside.state))
+    np.testing.assert_allclose(summed.state, beside.state, rtol=0, atol=1e-14 * size)
+    per_bin = np.sum(summed.members[0].launched, axis=0)
+    blue = np.asarray(TWO_COLOUR_GRID.omega) > 2 * math.pi * C / 1200e-9
+    # The strong pulse's spectrum has 1e-9 of its energy past 1200 nm.
+    assert np.sum(per_bin[blue]) == pytest.approx(1e-6, rel=1e-7)
+    assert np.sum(per_bin[~blue]) == pytest.approx(2e-9, rel=1e-5)
+    assert summed.members[0].given == pytest.approx(np.sum(per_bin), rel=1e-12)
+    assert summed.removed_share == beside.removed_share
+
+
+def test_a_sum_of_one_pulse_is_that_pulse():
+    one, alone = (
+        _into(_aimed(pulse, "outside"))
+        for pulse in (PulseSum((TWO_COLOURS.pulses[0],)), TWO_COLOURS.pulses[0])
+    )
+    np.testing.assert_array_equal(one.state, alone.state)
+    assert one.members[0].given == alone.members[0].given
+
+
+@pytest.mark.parametrize("energy", [1e-6, 1e-16])
+def test_a_faint_pulse_of_a_sum_is_held_to_the_window_by_its_own_energy(energy):
+    # A delay that takes the pulse past the half window's 384 fs, alone and beside one
+    # of up to 1e10 times its energy.
+    late = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=energy, t0=350e-15)
+    with pytest.raises(TranslationError, match="delay and phases") as alone:
+        _into(_aimed(late, "outside"), grid=ARRIVAL)
+    assert not hasattr(alone.value, "__notes__")
+    for place, pulses in enumerate(((late, _pulse()), (_pulse(), late)), start=1):
+        with pytest.raises(TranslationError, match="delay and phases") as refused:
+            _into(_aimed(PulseSum(pulses), "outside"), grid=ARRIVAL)
+        (note,) = refused.value.__notes__
+        assert f"pulse {place} of the 2" in note and "GaussianPulse at 800 nm" in note
+
+
+def test_the_divergence_of_a_long_wavelength_in_a_sum_is_held_to_the_window():
+    # 2400 nm from a 10 um waist diverges three times as fast as 800 nm, and is beside
+    # a stronger 800 nm that fits.
+    blue, red = TWO_COLOURS.pulses
+    red = dataclasses.replace(cast("GaussianPulse", red), energy=1e-9)
+    run = functools.partial(
+        _into, space=LineGrid(3e-3, 4096), outside=AIR, launch_budget=1e-2
+    )
+
+    def launch(pulse):
+        return CrystalLaunch.external(
+            SpatialPulse(pulse, 10e-6, propz=5e-3), angle=(0.0, 0.0), polarisation="s"
+        )
+
+    run(launch(blue))
+    for pulse in (red, PulseSum((blue, red))):
+        with pytest.raises(TranslationError, match="curves the pulse front"):
+            run(launch(pulse))
+
+
+@pytest.mark.parametrize("how", ["outside", "slow", "fields"])
+@pytest.mark.parametrize("given_as", ["stated", "spectrum", "record"])
+def test_a_colour_off_the_band_is_not_launched_as_another(how, given_as):
+    # 500 nm beside 800 nm on a band from 600 nm: scaled up to its request, the tail of
+    # it that the band holds would arrive there.
+    green = GaussianPulse(wavelength=500e-9, fwhm=30e-15, energy=1e-6)
+    if given_as == "record":
+        t = np.linspace(-100e-15, 100e-15, 2001)
+        wave = np.exp(-2j * math.pi * C / 500e-9 * t - (t / 20e-15) ** 2)
+        green = TimeDataPulse(t=t, field=wave, energy=1e-6)
+    elif given_as == "spectrum":
+        omega = np.linspace(3.4e15, 4.2e15, 801)
+        spectrum = np.exp(-(((omega - 2 * math.pi * C / 500e-9) / 6e13) ** 2))
+        green = DataPulse(omega=omega, spectrum=spectrum + 0j, energy=1e-6)
+    pulses = PulseSum((TWO_COLOURS.pulses[0], green))
+    with pytest.raises(TranslationError, match="active band") as refused:
+        _into(_aimed(pulses, how))
+    assert "pulse 2 of the 2" in refused.value.__notes__[0]
+
+
+def test_a_colour_that_the_band_clips_is_cut_as_it_is_alone():
+    # A pulse with 60 % of its light in the band keeps the rule of a single pulse.
+    edge = GaussianPulse(wavelength=608e-9, fwhm=40e-15, energy=1e-6)
+    pulses = PulseSum((TWO_COLOURS.pulses[1], edge))
+    realised = _into(_aimed(pulses, "outside"))
+    per_bin = np.sum(realised.members[0].launched, axis=0)
+    blue = np.asarray(TWO_COLOUR_GRID.omega) > 2 * math.pi * C / 1200e-9
+    reflected = 1 - np.sum(per_bin) / realised.members[0].given
+    assert 0.0 < reflected < 0.01
+    assert np.sum(per_bin[blue]) == pytest.approx(1e-6, rel=0.01)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Negative:
+    """The first of `TWO_COLOURS`, of the other sign."""
+
+    def build(self, grid):
+        return -TWO_COLOURS.pulses[0].build(grid)
+
+
+@pytest.mark.parametrize("how", ["outside", "slow"])
+def test_a_sum_that_cancels_has_no_light(how):
+    pulses = PulseSum((TWO_COLOURS.pulses[0], _Negative()))
+    with pytest.raises(TranslationError, match="cancel"):
+        _into(_aimed(pulses, how))
+
+
+# --------------------------------------------------------------- the pulse's spectrum
+
+
+@dataclasses.dataclass(frozen=True)
+class _OneBad:
+    """A pulse with one sample that is not a number."""
+
+    value: complex
+
+    def build(self, grid):
+        spectrum = np.array(PULSE.build(grid))
+        spectrum[0, 0, CARRIER] = self.value
+        return spectrum
+
+
+@pytest.mark.parametrize("value", [math.nan, complex(0.0, math.inf)])
+@pytest.mark.parametrize("plane_wave", [False, True])
+def test_a_spectrum_that_is_not_finite_is_refused_by_name(value, plane_wave):
+    pulse = _OneBad(value)
+    beam = pulse if plane_wave else SpatialPulse(pulse, 30e-6)
+    launch = CrystalLaunch.external(beam, angle=(0.0, 0.0), polarisation="s")
+    with pytest.raises(TranslationError, match=r"_OneBad .* is not finite"):
+        _realise(launch, PlaneWaveGrid() if plane_wave else LINE)
+
+
+def test_a_pulse_is_built_once_for_its_launch(monkeypatch):
+    # A record that outlasts the window says so at every build.
+    built = []
+    build = GaussianPulse.build
+    monkeypatch.setattr(
+        GaussianPulse,
+        "build",
+        lambda pulse, grid: (built.append(pulse), build(pulse, grid))[1],
+    )
+    _realise(_external(30e-6, propz=1e-4))
+    assert built == [PULSE]

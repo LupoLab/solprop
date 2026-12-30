@@ -3992,6 +3992,22 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - No warning is left in the output of the three pages.
 - **Corrections to figures of the earlier reports**, which are left as they stand:
   - *Phase 1: the 17.8 fs* between 515 and 800 nm over 0.5 m of air at 1 bar is 17.74 fs. The manual has 17.7.
+  - *Phase 1: the pulses of a sum are no longer judged and scaled together.* Each is held to the launch
+    budget, the columns, the windows and the divergence rule by its own energy, and scaled to its own
+    request, from outside and inside the crystal; a pulse of a sum with more than half of its energy
+    outside the active band is refused. The lost share of the 800 nm pulse beside the 2400 nm one is
+    therefore 0.99 at 0.28 rad and 1.00 from 0.29 to 0.32 rad, not half of that, the divergence is read
+    at each pulse's own strongest bin, and next to grazing two pulses of a sum trade no energy (the
+    bins of one pulse still may, within the budget).
+  - *Phase 1: the outside medium's group delay was a central difference over the active bins.* It is now
+    the medium's own at the reference, as `FreeSpace` takes it. With silica outside, the difference was
+    off by 8.5 rad per metre at 1030 nm in a window of 285 fs, and by 20 fs over 10 mm for a reference of
+    800 nm outside a band from 900 nm, where it took the band's edge.
+  - *Phases 1 and 2: a column at cutoff.* A wave whose cosine to the axis outside is $10^{-6}$ or less now
+    carries no flux at either face, as at an interface and in a plane's own flux: the reflectionless
+    exit let it out with a field some $10^4$ times that of an axial wave of the same energy. The 3 µm
+    beam at 1.3 rad on a window of 200 µm is therefore admitted, with an error of
+    $1.2\times10^{-8}$; a column just short of grazing is still refused.
   - *Phase 3, V9: the $3.4\times10^{-6}$ between a glass plate's ray and the beam's centroid is not the
     lateral colour.* It is 0.63 nm of 185.8 µm, for a 100 µm waist, 30 fs and 800 nm on a Cartesian
     grid. From the closed form of the ray's shift, the spread of the beam's angles gives

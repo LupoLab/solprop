@@ -58,7 +58,9 @@ class MemberAccount(NamedTuple):
         What the member is, as :attr:`~solprop.crystal.launch.LaunchMember.kind`.
     given : float
         The member's requested energy: for a member from outside the vector flux of
-        its field before the face, for one inside the crystal's. For a field plane its
+        its field before the face, for one inside the crystal's. For a sum of pulses,
+        each scaled to its own request, that of the summed field, which is the sum of
+        the requests where the spectra do not overlap. For a field plane its
         own vector flux in the run's active band. For sampled branch
         amplitudes the energy of the array as given, over every column and bin; for
         sampled laboratory fields that of the amplitudes they project to wherever the
@@ -82,7 +84,8 @@ class MemberAccount(NamedTuple):
     removed_share : float
         The share of the member's in-band norm zeroed off the mask or outside the box,
         before it was scaled to its request; for a member from outside, also of its
-        light that no column stands for; for a sampled field, which is not scaled, the
+        light that no column stands for; for a sum of pulses the largest of their own
+        shares; for a sampled field, which is not scaled, the
         share over every bin of the array as given. A field plane is not scaled either:
         its share is of light that is evanescent outside or off the mask, and what lies
         outside the box is kept (`outside_box`).
