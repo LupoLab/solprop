@@ -33,6 +33,7 @@ from solprop.processing import load_field_plane, save_field_plane
 from solprop.profiles import FromCallable, Linear
 from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialFlux, SpatialMedium
+from solprop.translate.crystal_envelope import moved_grid
 
 EPS = np.finfo(float).eps
 LIMITS = (600e-9, 1.2e-6)
@@ -321,6 +322,41 @@ def test_a_window_that_cannot_hold_the_record_is_refused_or_cut():
         regrid(plane, short)
     _, report = regrid(plane, short, truncate=True)
     assert report.window_loss > 0.5 and report.truncated
+
+
+@pytest.mark.parametrize("centre", [150e-15, 230e-15, 260e-15])
+def test_what_a_cut_record_spreads_out_of_the_band_is_counted(centre):
+    # The window ends at 264 fs. The target has the same samples in time and a carrier
+    # between two bins, where the step at the end has a spectrum that its own bins miss.
+    source = EnvelopeGrid.from_limits(0.1, 515e-9, (495e-9, 536e-9), 400e-15)
+    target = moved_grid(source)
+    assert np.array_equal(source.t, target.t)
+    pulse = GaussianPulse(wavelength=515e-9, fwhm=37e-15, energy=1e-6, t0=centre)
+    plane = plane_of(pulse, source)
+    # The record at its samples, and its sum on every bin of the target's lattice.
+    active = np.flatnonzero(np.abs(plane.samples[0, 0]) > 0)
+    record = np.exp(-1j * np.outer(source.t, source.omega[active]))
+    record = record @ plane.samples[0, 0, active] / source.n_t
+    bins = np.arange(-(target.n_t // 2), (target.n_t + 1) // 2)
+    omega = target.omega0 + target.d_omega * bins
+    power = np.abs(record @ np.exp(1j * np.outer(source.t, omega))) ** 2
+    held = target.omega[target.active_mask]
+    beyond = np.sum(power[(omega < held.min()) | (omega > held.max())]) / np.sum(power)
+    if centre == 150e-15:
+        moved, report = regrid(plane, target)
+        assert max(beyond, report.band_loss) < 1e-13
+        assert moved.energy() == pytest.approx(plane.energy(), rel=1e-12)
+        return
+    assert beyond > 1e-4
+    with pytest.raises(CouplingError, match="cut at the edge of its time window"):
+        regrid(plane, target)
+    for permission in ({"crop_band": True}, {"truncate": True}):
+        moved, report = regrid(plane, target, **permission)
+        assert report.band_loss == pytest.approx(beyond, rel=1e-9)
+        assert report.window_loss == 0.0
+        assert moved.energy() == pytest.approx(
+            (1 - report.band_loss) * plane.energy(), rel=1e-12
+        )
 
 
 def test_a_nonlocalised_or_unknown_record_is_not_extended_without_truncation():

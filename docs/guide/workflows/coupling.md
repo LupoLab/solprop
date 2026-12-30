@@ -195,7 +195,10 @@ window only with `truncate=True`, each with its share in the
 {py:class}`~solprop.coupling.remap.RegridReport`. Light outside the band of the plane's own
 grid, where its medium or guide is not evaluated, is treated as light outside the target's:
 `crop_band=True` removes and counts it, and `couple` refuses it. Only a modal plane of bare
-mode powers, without profiles or nodal fields, keeps it. A record whose edges carry light, or whose
+mode powers, without profiles or nodal fields, keeps it. A pulse that its time window cuts
+has a spectrum far beyond the band between its own bins, where a grid of another carrier or
+window reads it: that share is in `band_loss` too, and refused unless `crop_band=True` or
+`truncate=True` allows it. A record whose edges carry light, or whose
 exterior is unknown, is not extended into a larger window unless `truncate=True`
 declares it zero outside. Nothing is ever renormalised: a conversion does not recover
 clipped, aliased or absorbed light. `delay=` and `phase=` change the reference: a later

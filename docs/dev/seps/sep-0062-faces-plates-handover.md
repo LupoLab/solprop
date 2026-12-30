@@ -4057,6 +4057,9 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     pulse into the record: up to $3\times10^{-5}$ of the energy was reported late where nothing was.
   - `recentred_x` and `recentred_y` of a `LinearPlate` are the move that took the shift away, with the sign
     that `Recentre` gives. They gave the shift itself.
+  - `regrid` counts in `band_loss`, and refuses without permission, what a pulse cut by its time window
+    spreads outside the target's band on another carrier or window. A pulse 4 fs from the edge of its
+    window lost $1.1\times10^{-3}$ of its energy with no loss reported.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     [#1085](https://github.com/LupoLab/solprop/issues/1085).

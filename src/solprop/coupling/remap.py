@@ -88,9 +88,10 @@ class RegridReport(Displayed):
     window_loss : float
         Share of the record norm outside the target window after the shift.
     band_loss : float
-        Share of the record norm outside the target's active band or, unless the plane
-        holds bare mode powers, outside its own. An admittance or Gram metric counts
-        none of the latter in `energy_in`.
+        Share of the record norm outside the target's active band, with what a record
+        cut at its window's edge spreads there, or, unless the plane holds bare mode
+        powers, outside its own. An admittance or Gram metric counts none of the latter
+        in `energy_in`.
     edge_share : float
         Share of the record norm inside the source's temporal collar.
     truncated : bool
@@ -369,7 +370,8 @@ def regrid(
     truncate : bool, optional
         Declare the record zero outside its window, so that a larger or shifted
         target may extend it, and allow the part outside the target window to be
-        cut, with its share reported. Default False refuses both.
+        cut, with its share reported. What the cut spreads outside the target's band
+        is in `band_loss`. Default False refuses both.
     crop_band : bool, optional
         Allow light outside the target's active band to be removed, and light outside
         the plane's own, where its medium or guide is not evaluated, with their share
@@ -391,7 +393,8 @@ def regrid(
     Raises
     ------
     CouplingError
-        If the target band or the plane's own cannot hold the occupied frequencies, the
+        If the target band or the plane's own cannot hold the occupied frequencies, or
+        those that a record cut at its window's edge spreads to; the
         target window the record, or a nonlocalised or unknown-exterior record would be
         extended, without the matching permission; or a value is invalid.
 
@@ -496,6 +499,10 @@ def regrid(
         times = source_grid.t + shift
         result = _direct_sum(
             analytic[:, inside], times[inside], grid, source_grid, phase_shift
+        )
+        lost = 1.0 - window_loss - _record_share(result, weights, grid, record_norm)
+        band_loss = _whole_band_loss(
+            band_loss, lost, source_grid, tolerance, allowed=crop_band or truncate
         )
 
     samples = result.reshape(n_modes, n_pol, grid.n_omega)
@@ -603,6 +610,46 @@ def _record_window(
         )
         raise CouplingError(msg)
     return inside, window_loss, edge_share
+
+
+def _record_share(
+    columns: Complex[np.ndarray, "n_columns n_omega"],
+    weights: Float[np.ndarray, " n_columns"],
+    grid: TimeGrid,
+    record_norm: float,
+) -> float:
+    """Return stored columns' record norm as a share of `record_norm`; 1 if it is 0."""
+    if record_norm == 0.0:
+        return 1.0
+    square = np.sum(np.abs(columns * _q(grid)) ** 2, axis=1)
+    return float(np.sum(weights * square)) * grid.dt / grid.n_t / record_norm
+
+
+def _whole_band_loss(
+    band_loss: float, lost: float, source: TimeGrid, tolerance: float, *, allowed: bool
+) -> float:
+    """Return the share outside the target's band, a cut record's spread included.
+
+    A record that ends abruptly at its window's edge has a spectrum of its own bins
+    only on its own lattice. Between them, where a target of another carrier or window
+    may read it, the step spreads it over all frequencies, and what falls outside the
+    band is lost.
+
+    - ``band_loss``: the share in the source's own bins outside the band.
+    - ``lost``: the share missing from the result, the window's apart.
+    - ``allowed``: whether the caller has allowed a band or a record to be cut.
+    """
+    if lost - band_loss <= source.n_t * float(np.finfo(float).eps):
+        return band_loss
+    if lost > tolerance and not allowed:
+        msg = (
+            f"{lost:.3e} of the record would fall outside the target's active band: "
+            "it is cut at the edge of its time window, and between the bins of its "
+            "own grid the step spreads over all frequencies. Move the pulse away from "
+            "the window's edge, or accept the loss with crop_band=True or truncate=True"
+        )
+        raise CouplingError(msg)
+    return lost
 
 
 def _direct_sum(
