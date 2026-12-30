@@ -804,6 +804,69 @@ def _steep_mixture(space: LineGrid, scale: float, grid: EnvelopeGrid) -> FieldPl
     )
 
 
+def _waves(space: LineGrid, grid: EnvelopeGrid, waves: dict) -> FieldPlane:
+    """Plane waves: the amplitude of each component by its bin of the line's k_x."""
+    samples = np.zeros((space.n_x, 2, grid.n_omega), dtype=complex)
+    spectral = np.exp(-(((grid.omega - grid.omega0) * 24e-15) ** 2)) * grid.active_mask
+    for (column, component), amplitude in waves.items():
+        wave = np.exp(1j * space.k_x[column] * space.x)
+        samples[:, component] += amplitude * wave[:, None] * spectral
+    return FieldPlane.from_samples(
+        samples, grid, PlaneGeometry(0.0), space=space, medium=VACUUM, exterior="zero"
+    )
+
+
+@pytest.mark.parametrize("beyond", ["refuse", "remove"])
+@pytest.mark.parametrize("component", [0, 1], ids=["p", "s"])
+@pytest.mark.parametrize("energy", [0.9e-6, 1.1e-6])
+def test_light_that_wraps_is_weighed_by_its_energy(energy, component, beyond):
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (750e-9, 850e-9), 1.5e-12)
+    space = LineGrid(100e-6, 512)
+    # The column nearest 60 degrees at the carrier, whose rays leave the window.
+    steep = int(np.argmin(np.abs(space.k_x - math.sqrt(0.75) * grid.omega0 / C)))
+    alone = [
+        _waves(space, grid, {wave: 1.0}).energy()
+        for wave in ((0, 1), (steep, component))
+    ]
+    scale = math.sqrt(energy * alone[0] / alone[1])
+    plane = _waves(space, grid, {(0, 1): 1.0, (steep, component): scale})
+    share = energy / (1 + energy)
+    gap = FreeSpace(1e-4, VACUUM, edge_tolerance=1.0, beyond_window=beyond)
+    if beyond == "refuse" and energy > 1e-6:
+        with pytest.raises(CouplingError, match="travels beyond the window"):
+            transport(plane, [gap])
+        return
+    report = transport(plane, [gap])[1].elements[0]
+    assert report.diagnostics["wrap_share"] == pytest.approx(share, rel=1e-9)
+    lost = (report.removed, report.numerical_error)
+    if beyond == "refuse":
+        lost = lost[::-1]
+    # What is removed is the difference of two energies.
+    assert lost[0] == pytest.approx(share * plane.energy(), rel=1e-6)
+    assert lost[1] == 0.0
+
+
+def test_a_wave_at_grazing_wraps_though_it_carries_no_energy():
+    # The window holds 250 waves of 800 nm, so that one column is at q = k.
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (750e-9, 850e-9), 1.5e-12)
+    space = LineGrid(100e-6, 512)
+    samples = np.zeros((space.n_x, 2, grid.n_omega), dtype=complex)
+    carrier = int(np.argmin(np.abs(grid.omega - grid.omega0)))
+    assert space.k_x[250] == pytest.approx(grid.omega[carrier] / C, rel=1e-12)
+    samples[:, 1, carrier] = 1.0
+    samples[:, 0, carrier] = 0.01 * np.exp(1j * space.k_x[250] * space.x)
+    plane = FieldPlane.from_samples(
+        samples, grid, PlaneGeometry(0.0), space=space, medium=VACUUM, exterior="zero"
+    )
+    gap = FreeSpace(1e-4, VACUUM, edge_tolerance=1.0)
+    with pytest.raises(CouplingError, match="e-05 of the field travels beyond"):
+        transport(plane, [gap])
+    allowed = dataclasses.replace(gap, sampling_tolerance=1e-3)
+    report = transport(plane, [allowed])[1].elements[0]
+    assert report.diagnostics["wrap_share"] == pytest.approx(1e-4, rel=2e-4)
+    assert report.numerical_error < 1e-20 * report.energy_in
+
+
 @pytest.mark.parametrize(
     ("scale", "warns"), [(1.0, True), (1.1e-3, True), (6e-4, False)]
 )

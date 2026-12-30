@@ -4048,6 +4048,11 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     so dropped a Gram that is the identity in one lit bin.
   - The energies of a plane, not only its uses, refuse light outside its own grid's active band, but only
     above $10^{-10}$ of the squared samples: a smaller share is left out of the number.
+  - `FreeSpace` counts the light whose rays leave the space window, and the numerical error in J that it
+    reports for it, by the axial flux, as it does the light that leaves the time window. It took p light too
+    low and s light too high, by $\cos\theta$: at 60° it admitted up to $2\times10^{-6}$ of the energy in p
+    light and refused more than $5\times10^{-7}$ in s light, where the limit is $10^{-6}$. A wave at
+    grazing, which has no flux, is still counted by its squared samples.
   - `Outcouple(medium=)` compares the medium with the guide's core at the plane's own position, and only
     in bins that hold light above rounding. It read a medium that varies along $z$ at $z=0$, and refused
     the guide's own gas after a `regrid`.

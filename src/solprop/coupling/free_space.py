@@ -181,9 +181,11 @@ class FreeSpace:
         admitted. A column within 1e-6 of grazing in the cosine neither grows nor
         decays and is not counted.
     sampling_tolerance : float
-        Largest admitted reference-measure share of content whose rays leave the
-        window (same-grid and angular routes), of field at the source edge
-        (angular output) and of aliased content (Fresnel output). Default 1e-6.
+        Largest admitted share of the energy whose rays leave the window (same-grid
+        and angular routes), and reference-measure share of field at the source edge
+        (angular output) and of aliased content (Fresnel output). A column within 1e-6
+        of grazing in the cosine carries no energy, and its rays leave any window: it
+        is counted by its reference measure. Default 1e-6.
     edge_tolerance : float
         Largest admitted reference-measure share of the propagated field in the
         window's outer band on the same-grid route. Default 1e-4: on a radial
@@ -312,7 +314,7 @@ class FreeSpace:
             result = self._fresnel(state, kept, measured_in, removed, delay)
             self._check_arrival(result.report, self._own_delay(state))
             return result
-        propagated, absorbed, window_removed, diagnostics = self._propagate(
+        propagated, absorbed, window_removed, wrapped, diagnostics = self._propagate(
             kept, flux, delay
         )
         removed += window_removed
@@ -349,10 +351,7 @@ class FreeSpace:
             measured_out,
             specified_loss=absorbed,
             removed=removed,
-            numerical_error=(
-                0.0 if self.beyond_window == "remove" else diagnostics["wrap_share"]
-            )
-            * measured_in.energy,
+            numerical_error=wrapped,
             extras=ReportExtras(
                 reconstruction=self.distance < 0, diagnostics=diagnostics, notes=notes
             ),
@@ -577,12 +576,13 @@ class FreeSpace:
 
     def _propagate(
         self, state: SpatialState, flux: SpatialFlux, delay: float
-    ) -> tuple[SpatialState, float, float, dict[str, float]]:
+    ) -> tuple[SpatialState, float, float, float, dict[str, float]]:
         """Propagate the stored spectrum exactly on its own grid.
 
         - ``delay``: delay removed from the whole field, s.
         - Returns: the propagated plane, the energy absorbed by the medium in J, the
-          energy removed beyond the window in J, and the wrap diagnostics.
+          energy removed beyond the window in J, the energy that wraps in J, and the
+          wrap diagnostics.
         """
         grid = state.grid
         band = band_mask(grid)
@@ -590,11 +590,12 @@ class FreeSpace:
         beyond = np.zeros((state.space.n_columns, grid.n_omega), dtype=bool)
         for columns in flux.chunks():
             k_z = self._wavenumber(state, columns)
-            beyond[columns] = wrap.add(state, columns, k_z, self.distance)
+            beyond[columns] = wrap.add(state, flux, columns, k_z, self.distance)
         share = wrap.share()
-        window_removed = 0.0
+        window_removed, wrapped = 0.0, wrap.energy
         source = state
         if self.beyond_window == "remove":
+            wrapped = 0.0
             source = state.with_spectrum(~beyond[:, None, :] * state.spectrum)
             window_removed = (
                 measure_energy(state, flux).energy - measure_energy(source, flux).energy
@@ -642,7 +643,7 @@ class FreeSpace:
                 state.with_spectrum(attenuated), flux, delay, paraxial=False
             ),
         }
-        return propagated, absorbed, window_removed, diagnostics
+        return propagated, absorbed, window_removed, wrapped, diagnostics
 
     def _fresnel(
         self,
@@ -745,17 +746,23 @@ class FreeSpace:
 
 
 class _WrapCount:
-    """Accumulate the reference-measure share whose rays leave the window."""
+    """Accumulate the share of the energy whose rays leave the window.
+
+    A wave at grazing (`CUTOFF_COSINE`) travels but carries no axial flux: it leaves any
+    window, and is counted by its reference measure.
+    """
 
     def __init__(self) -> None:
         """Start an empty count."""
         self.total = 0.0
         self.wrapped = 0.0
+        self.energy = 0.0  # of what wraps, J, or J/m on a line
         self.max_ratio = 0.0
 
     def add(
         self,
         state: SpatialState,
+        flux: SpatialFlux,
         columns: slice,
         k_z: Complex[np.ndarray, "n_chunk n_omega"],
         distance: float,
@@ -766,6 +773,7 @@ class _WrapCount:
         beyond the window's half-width the periodic (Cartesian) or reflecting
         (radial) representation folds them back.
 
+        - ``flux``: the plane's measure of energy.
         - ``distance``: propagation distance in m.
         - Returns: True where a propagating column's rays move beyond the window's
           half-width, shape ``(n_chunk, n_omega)``.
@@ -773,9 +781,11 @@ class _WrapCount:
         grid = state.grid
         space = state.space
         weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
-        index = np.real(band_index(state.medium, grid))
-        density = np.sum(np.abs(state.spectrum[columns]) ** 2, axis=1)
-        content = space.spectral_weights[columns, None] * (weights * index) * density
+        weights = flux.energy_scale * weights * space.spectral_weights[columns, None]
+        samples = state.spectrum[columns]
+        content = weights * column_flux(
+            samples, flux.admittance(columns), grid.omega, space, columns=columns
+        )
         real = np.real(k_z)
         if isinstance(space, RadialGrid):
             ratios = [space.k_r[columns][:, None] / space.outer_radius]
@@ -797,6 +807,12 @@ class _WrapCount:
                 where=positive,
             )
             ratio = np.maximum(ratio, shift)
+        self.energy += float(np.sum(content[ratio > 1]))
+        grazing = (content == 0) & (real > 0)
+        if np.any(grazing):
+            index = np.real(band_index(state.medium, grid))
+            density = np.sum(np.abs(samples) ** 2, axis=1)
+            content = np.where(grazing, weights * index * density, content)
         occupied = content > OCCUPIED * float(np.max(content, initial=0.0))
         self.total += float(np.sum(content))
         self.wrapped += float(np.sum(content[ratio > 1]))
@@ -805,7 +821,7 @@ class _WrapCount:
         return ratio > 1
 
     def share(self) -> float:
-        """Return the wrapped share.
+        """Return the wrapped share of the energy.
 
         - Returns: share in [0, 1]; zero for a zero field.
         """

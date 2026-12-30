@@ -836,8 +836,9 @@ beam holds is kept with it.
 propagated exactly in its periodic (Cartesian) or reflecting (radial) representation.
 A column at angle θ moves its rays by $L\tan\theta$; content whose rays would leave the
 window wraps back, which is the same as sampling the propagator's phase below its
-Nyquist rate, and is refused beyond `sampling_tolerance`. `beyond_window="remove"`
-declares the removal of that angular band instead, and the removed energy is reported.
+Nyquist rate, and is refused beyond `sampling_tolerance`, a share of the energy.
+`beyond_window="remove"` declares the removal of that angular band instead, and the removed
+energy is reported.
 Significant nonpropagating content is refused too, and any at all over a negative
 distance, along which it would grow; or it is removed explicitly with `band_limit=`. A wave
 within $10^{-6}$ of grazing in $\cos\theta$ is not counted there: its $k_z$ is zero to
