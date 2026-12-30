@@ -793,7 +793,7 @@ rows are arrays over frequency:
 | `inside` | the energy in the crystal just before the face, the sum of the next three |
 | `transmitted` | what leaves; its sum is `outside.energy()` |
 | `reflected` | what a Fresnel face reflects; zero to rounding for a reflectionless one |
-| `totally_reflected` | what lies beyond the critical angle, all of which stays inside |
+| `totally_reflected` | what lies beyond the critical angle, or leaves along the face itself, all of which stays inside |
 | `component_energy` | the transmitted energy, without the axial field |
 | `grazing_share` | the share of the transmitted energy within 5.7° of grazing |
 | `round_trip`, `duration` | the time to the front face and back, slow and fast, and the pulse's length: twice the rms width of its power, 0.85 of the full width at half maximum of a Gaussian |

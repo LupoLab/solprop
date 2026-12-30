@@ -69,6 +69,7 @@ from solprop.pulses import (
     TimeDataPulse,
     reaches_window_edge,
 )
+from solprop.spatial import CUTOFF_COSINE
 from solprop.translate.crystal import TILE_SAMPLES, crystal_columns
 from solprop.translate.crystal_face import (
     active_bins,
@@ -263,7 +264,8 @@ class _BeamFrame(NamedTuple):
     """The wavevectors of a tile's samples about a beam's axis, rad/m.
 
     Shape (n_columns, n_active) each. `live`: whether the outside medium propagates
-    the sample and it goes forwards along the axis; elsewhere the roots hold 1.
+    the sample, not at cutoff (:data:`~solprop.spatial.CUTOFF_COSINE`), and it goes
+    forwards along the axis; elsewhere the roots hold 1.
     """
 
     kappa_1: Float[np.ndarray, "n_columns n_active"]
@@ -282,7 +284,7 @@ class _BeamFrame(NamedTuple):
     ) -> "_BeamFrame":
         """Turn each sample's laboratory wavevector to the beam's axes."""
         k_z_squared = wavenumber**2 - q_x**2 - q_y**2
-        propagating = k_z_squared > 0.0
+        propagating = k_z_squared > (CUTOFF_COSINE * wavenumber) ** 2
         k_z = np.sqrt(np.where(propagating, k_z_squared, 1.0))
         kappa_1, kappa_2, along = (
             axis[0] * q_x + axis[1] * q_y + axis[2] * k_z for axis in axes

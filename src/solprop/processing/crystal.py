@@ -79,6 +79,7 @@ from solprop.processing._saved import (
     crystal_space,
     group_entries,
     nearest_plane_index,
+    not_a_position,
 )
 from solprop.processing.axes import grid_of
 from solprop.translate.crystal import branch_tiles_from_permittivity, crystal_columns
@@ -362,6 +363,9 @@ def _amplitudes(
 ) -> Complex[np.ndarray, "n_columns 2 n_omega"]:
     """Return the stored amplitudes of the plane `name` asks for, in `convention`."""
     crystal_record(output, name)
+    if refusal := not_a_position(z):
+        msg = f"{name}: {refusal}"
+        raise OutputError(msg)
     stored = "optics" if convention == "optics" else "fft"
     return output.plane_field(nearest_plane_index(output, z), stored)
 

@@ -20,7 +20,6 @@ from solprop import fourier
 from solprop._process import parallel_rows
 from solprop.constants import C
 from solprop.coupling.flux import (
-    CUTOFF_COSINE,
     column_flux,
     per_component_flux,
     polarised_density,
@@ -41,7 +40,7 @@ from solprop.coupling.state import (
 )
 from solprop.exceptions import CouplingError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
-from solprop.spatial import SpatialFlux, SpatialMedium
+from solprop.spatial import CUTOFF_COSINE, SpatialFlux, SpatialMedium
 
 _EPS = float(np.finfo(float).eps)
 OCCUPIED = 1e-12

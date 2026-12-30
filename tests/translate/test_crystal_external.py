@@ -69,7 +69,7 @@ from solprop.pulses import (
     SpatialPulse,
     TimeDataPulse,
 )
-from solprop.spatial import SpatialMedium
+from solprop.spatial import CUTOFF_COSINE, SpatialMedium
 from solprop.translate import crystal_external, crystal_face, crystal_launch
 from solprop.translate.crystal import (
     TILE_SAMPLES,
@@ -294,7 +294,9 @@ def test_the_face_maps_follow_the_columns(model):
     stored_x = np.tile(np.asarray(space.k_x), space.n_y)[columns, None]
     stored_y = np.repeat(np.asarray(space.k_y), space.n_x)[columns, None]
     admitted = tables.admitted[columns][:, active]
-    live = admitted & (stored_x**2 + stored_y**2 < (omega / C) ** 2)
+    # Without the columns at cutoff, on a cosine of 1e-6 or less.
+    edge = (1 - CUTOFF_COSINE**2) * (omega / C) ** 2
+    live = admitted & (stored_x**2 + stored_y**2 < edge)
     assert np.array_equal(maps.propagating, live)
     # The grid holds columns the crystal carries and total reflection keeps inside.
     assert np.any(admitted & ~live)
@@ -2026,6 +2028,9 @@ STEEP_GRID = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 920e-9), 600e-15)
 ON_GRAZING = LineGrid(100e-6, 1110)
 """A window with a column at grazing for 800 nm, to rounding."""
 
+NEXT_TO_GRAZING = LineGrid(100e-6 * (1 + 1e-12), 1110)
+"""The same with that column just short of it, its cosine to the axis 1.4e-6."""
+
 OFF_GRAZING = LineGrid(100.1e-6, 1110)
 """The same with no column there."""
 
@@ -2079,8 +2084,8 @@ def _launched_and_own(realised, member, space, grid=STEEP_GRID):
 @pytest.mark.parametrize(
     ("pulse", "waist", "angle", "budget"),
     [
-        # Unrefused, the bins' energies are off by 7e-4, by 0.44, and by 0.45 uJ/m of
-        # the 1 uJ/m of each colour, under shares of 2e-10, 4e-7 and 3e-7.
+        # Unrefused, the bins' energies are off by 9e-6 and more, under shares of
+        # 2e-10, 4e-7 and 4e-7.
         (PULSE, 3e-6, 1.3, 0.0),
         (PULSE, 2e-6, 1.25, 1e-6),
         (CLOSE_COLOURS, 2e-6, 1.25, 1e-6),
@@ -2089,7 +2094,27 @@ def _launched_and_own(realised, member, space, grid=STEEP_GRID):
 def test_a_column_on_grazing_is_refused(pulse, waist, angle, budget):
     member = _steep(pulse, waist, (angle, 0.0))
     with pytest.raises(TranslationError, match=GRAZING_COLUMN):
-        _launch_steep(member, ON_GRAZING, budget=budget)
+        _launch_steep(member, NEXT_TO_GRAZING, budget=budget)
+
+
+@pytest.mark.parametrize(
+    ("grid", "space", "pulse", "waist", "angle"),
+    [
+        (STEEP_GRID, ON_GRAZING, PULSE, 3e-6, 1.3),
+        (STEEP_SQUARE_GRID, FreeGrid(12e-6, 140, 8e-6, 48), STEEP_PULSE, 1.5e-6, 1.0),
+    ],
+)
+def test_a_column_at_cutoff_takes_no_energy(grid, space, pulse, waist, angle):
+    # On k_z = 0 to rounding, |b|^2 would be some 1e7 of its neighbours' and take the
+    # energy of the other bins: left dark, it costs the sum less than 1e-7.
+    member = _steep(pulse, waist, (angle, 0.0))
+    realised = _launch_steep(member, space, grid=grid)
+    launched, own = _launched_and_own(realised, member, space, grid)
+    assert np.sum(np.abs(launched - own)) < 1e-6
+    at = int(np.argmin(np.abs(np.asarray(grid.omega) - OMEGA_0)))
+    q = np.hypot(*crystal_columns(space))
+    cutoff = np.abs(q - grid.omega[at] / C) < 1e-12 * q.max()
+    assert np.any(cutoff) and not np.any(realised.state[cutoff][..., at])
 
 
 @pytest.mark.parametrize(
@@ -2122,7 +2147,7 @@ def test_two_steep_colours_keep_their_energies():
 
 def test_a_grazing_column_along_y_names_that_window():
     member = _steep(STEEP_PULSE, 1.5e-6, (0.0, 1.0))
-    space = FreeGrid(8e-6, 48, 12e-6, 140)
+    space = FreeGrid(8e-6, 48, 12e-6 * (1 + 1e-12), 140)
     match = r"Change the window along y by a fraction of a wavelength"
     with pytest.raises(TranslationError, match=match) as refused:
         _launch_steep(member, space, grid=STEEP_SQUARE_GRID)
@@ -2130,9 +2155,9 @@ def test_a_grazing_column_along_y_names_that_window():
 
 
 def test_a_column_on_grazing_is_refused_on_cartesian_axes():
-    # 24 um is 30 wavelengths; 24.2 um is not a whole number.
+    # 24 um is 30 wavelengths, and here just more; 24.2 um is not a whole number.
     member = _steep(STEEP_PULSE, 1.5e-6, (1.0, 0.0))
-    hit, missed = (FreeGrid(r, 140, 8e-6, 48) for r in (12e-6, 12.1e-6))
+    hit, missed = (FreeGrid(r, 140, 8e-6, 48) for r in (12e-6 * (1 + 1e-12), 12.1e-6))
     with pytest.raises(TranslationError, match=r"Change the window along x by"):
         _launch_steep(member, hit, grid=STEEP_SQUARE_GRID)
     realised = _launch_steep(member, missed, grid=STEEP_SQUARE_GRID)

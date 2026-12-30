@@ -911,7 +911,8 @@ def test_a_position_reads_the_nearest_saved_plane_as_every_reader_does(shared_ru
     )
     for read in (branch_amplitudes, laboratory_field):
         for position in (math.nan, math.inf, -math.inf):
-            with pytest.raises(OutputError, match="not finite"):
+            named = f"^{read.__name__}: z = .* is not finite"
+            with pytest.raises(OutputError, match=named):
                 read(output, position)
 
 

@@ -51,7 +51,7 @@ def space_from_record(record: object) -> RadialGrid | FreeGrid:
     return kind(**fields)  # pyright: ignore[reportArgumentType] - the grid's own fields
 
 
-def _not_a_position(z: float) -> str | None:
+def not_a_position(z: float) -> str | None:
     """Return why a position names no plane; None for a finite one.
 
     Every distance to a position that is not finite is NaN or infinite, and the least
@@ -67,7 +67,7 @@ def nearest_plane_index(output: Output, z: float) -> int:
 
     - ``z``: position along the propagation, m, finite.
     """
-    if refusal := _not_a_position(z):
+    if refusal := not_a_position(z):
         raise OutputError(refusal)
     positions = output["z"]
     if positions.size == 0:
@@ -100,7 +100,7 @@ def selected_plane(
         msg = "the output holds no saved plane"
         raise ProcessingError(msg)
     if z is not None:
-        if refusal := _not_a_position(z):
+        if refusal := not_a_position(z):
             raise ProcessingError(refusal)
         distance = np.abs(positions - z)
         index = int(np.argmin(distance))
@@ -112,6 +112,9 @@ def selected_plane(
             raise ProcessingError(msg)
         return index, float(positions[index])
     plane = -1 if plane is None else plane
+    if isinstance(plane, bool):
+        msg = f"plane must be an integer index, got {plane!r}"
+        raise ProcessingError(msg)
     index = plane + positions.size if plane < 0 else plane
     if not 0 <= index < positions.size:
         msg = f"plane {plane} is out of range for {positions.size} saved planes"
