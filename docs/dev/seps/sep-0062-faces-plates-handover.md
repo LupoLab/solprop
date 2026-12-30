@@ -4042,8 +4042,8 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - A position that is NaN or infinite is refused where a saved plane is chosen; it read the first plane.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
-    **[issue number: to be filled in]**
-  - Q17: launches at large tilts against the admitted cone. **[issue number: to be filled in]**
+    [#1085](https://github.com/LupoLab/solprop/issues/1085).
+  - Q17: launches at large tilts against the admitted cone. [#1086](https://github.com/LupoLab/solprop/issues/1086).
 - **Cost:** §6.9 expected about 900 lines of manual pages and three examples of about 200 lines.
 
   | Part | Lines | Time to run |
