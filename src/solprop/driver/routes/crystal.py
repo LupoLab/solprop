@@ -3572,9 +3572,9 @@ def coupling_record(spec: CrystalSpec) -> dict[str, object] | None:
     Returns
     -------
     dict or None
-        ``model``, ``"crystal"``; ``origin``, the record of the first plane's reference,
-        which is the run's time origin; and ``source``, that plane's provenance and
-        reference. None for a launch without a field plane.
+        ``model``, ``"crystal"``; ``origin``, the record of the run's time origin, the
+        delay of the first plane's reference without its phase; and ``source``, that
+        plane's provenance and whole reference. None for a launch without a field plane.
 
     Examples
     --------

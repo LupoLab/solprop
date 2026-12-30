@@ -20,6 +20,7 @@ physics of each piece is qualified by its own module's tests; these check the se
 between them.
 """
 
+import dataclasses
 import math
 from collections.abc import Mapping
 from typing import cast
@@ -217,9 +218,22 @@ def test_a_capillary_exit_into_a_wider_capillary_two_ways(capillary_exit):
     direct_share, gap_share = direct.report.efficiency, through.report.efficiency
     assert direct_share is not None and gap_share is not None
     assert 0.99 < gap_share < direct_share < 1.0
-    # The launched run continues the plane's absolute time and carrier phase.
+    # The launched run continues the plane's absolute time, and holds its carrier phase
+    # in the samples: it starts from the same light with that phase written there.
     entrance = field_plane(received, 0)
-    assert entrance.reference == moved.reference
+    assert entrance.reference == moved.reference.clock()
+    assert moved.reference.phase != 0.0
+    turned = moved.samples * np.exp(1j * moved.reference.phase)
+    level = dataclasses.replace(
+        moved, samples=turned, reference=moved.reference.clock()
+    )
+    # Sums of a few hundred products in another order of rounding.
+    np.testing.assert_allclose(
+        entrance.samples,
+        couple(level, port, model=SCALAR).launch.samples,
+        rtol=0.0,
+        atol=1e-13 * float(np.max(np.abs(entrance.samples))),
+    )
     assert received.metadata is not None
     record = cast("Mapping[str, object]", received.metadata.configuration["coupling"])
     assert record["model"] == "scalar_paraxial"

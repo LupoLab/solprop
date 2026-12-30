@@ -187,38 +187,43 @@ def _relative(given: np.ndarray, reference: np.ndarray) -> float:
 @pytest.mark.medium
 @pytest.mark.parametrize("grid", [GRID, ENVELOPE], ids=["field", "envelope"])
 def test_two_planes_meet_at_their_true_delay_and_phase(grid):
-    # Equal pulses at the centre of their windows, B's written 40 fs and 0.7 rad on
-    # from A's: record time t happened at t + 40 fs, so B arrives 40 fs later than A.
-    # In the kernel's convention, the conjugate of the optics one, a later pulse has the
-    # factor exp(-i omega tau), at the absolute frequency on both grids.
-    later, turned = 40 * FS, 0.7
-    a = _signal(grid=grid)
+    # Equal pulses at the centre of their windows, B's written 40 fs on from A's: record
+    # time t happened at t + 40 fs, so B arrives 40 fs later than A. In the kernel's
+    # convention, the conjugate of the optics one, a later pulse has the factor
+    # exp(-i omega tau), at the absolute frequency on both grids. Of the phases each
+    # takes its own whole one, whichever is first: a crystal's light depends on it.
+    later, turned, first = 40 * FS, 0.7, 0.3
+    a = _signal(reference=PlaneReference(first), grid=grid)
     b = _signal(reference=PlaneReference(turned, later), grid=grid)
+    bare = _launched(_signal(grid=grid), grid=grid)
+    delayed = np.exp(-1j * np.asarray(grid.omega) * later)
     alone = _launched(a, grid=grid)
-    factor = np.exp(-1j * (turned + np.asarray(grid.omega) * later))
+    assert _relative(alone, bare * np.exp(-1j * first)) < ROUNDING
     second = _launched(a, b, grid=grid) - alone
     # The centroid's error is the pulse's tail at the window's end.
     assert _arrival(alone, grid) == pytest.approx(0.0, abs=1e-3 * FS)
     assert _arrival(second, grid) == pytest.approx(later, abs=1e-3 * FS)
     # The subtraction of a state of the same size leaves its rounding.
-    assert _relative(second, alone * factor) < ROUNDING
+    assert _relative(second, bare * np.exp(-1j * turned) * delayed) < ROUNDING
     # B first: it sets the origin, and A is 40 fs earlier.
     second = _launched(b, a, grid=grid) - _launched(b, grid=grid)
     assert _arrival(second, grid) == pytest.approx(-later, abs=1e-3 * FS)
-    assert _relative(second, alone * np.conj(factor)) < ROUNDING
+    assert _relative(second, alone * np.conj(delayed)) < ROUNDING
 
 
 @pytest.mark.medium
 @pytest.mark.parametrize("grid", [GRID, ENVELOPE], ids=["field", "envelope"])
 def test_a_pump_beside_a_late_plane_arrives_with_it(grid):
-    # The run's time origin is the plane's reference, once: a pump requested at t0 = 0
-    # arrives with the plane's own t = 0, and the plane's samples are not moved.
+    # The run's time origin is the plane's delay, once: a pump requested at t0 = 0
+    # arrives with the plane's own t = 0, and the plane's samples are turned, not moved.
     reference = PlaneReference(1.1, 300 * FS)
     late = _signal(reference=reference, grid=grid)
     both = _realise(CrystalLaunch.plane(late) + _pump(), grid=grid)
     alone = _launched(late, grid=grid)
-    np.testing.assert_array_equal(alone, _launched(_signal(grid=grid), grid=grid))
-    assert both.origin == reference
+    bare = _launched(_signal(grid=grid), grid=grid)
+    assert _relative(alone, bare * np.exp(-1.1j)) < ROUNDING
+    origin = PlaneReference(0.0, 300 * FS)
+    assert both.origin == origin
     # The centroid's error is the pulse's tail at the window's end.
     assert _arrival(alone, grid) == pytest.approx(0.0, abs=1e-3 * FS)
     assert _arrival(both.state - alone, grid) == pytest.approx(0.0, abs=1e-3 * FS)
@@ -227,7 +232,7 @@ def test_a_pump_beside_a_late_plane_arrives_with_it(grid):
     assert arrival == pytest.approx(25 * FS, abs=1e-3 * FS)
     # Whatever the order of the members.
     swapped = _realise(_pump(t0=25 * FS) + CrystalLaunch.plane(late), grid=grid)
-    assert swapped.origin == reference
+    assert swapped.origin == origin
     assert _relative(swapped.state, delayed.state) < ROUNDING
 
 
@@ -815,7 +820,7 @@ def _declared(plane: FieldPlane, first: FieldPlane, delay: float) -> FieldPlane:
     return dataclasses.replace(
         plane,
         geometry=dataclasses.replace(first.geometry, held=(0.0, 0.0)),
-        reference=first.reference.plus(PlaneReference(delay=delay)),
+        reference=first.reference.clock().plus(PlaneReference(delay=delay)),
     )
 
 

@@ -617,7 +617,7 @@ def test_the_coupling_record_follows_a_replaced_launch(tmp_path):
         coupling = cast("Any", simulation.metadata().configuration["coupling"])
         member = _spec(simulation).launch.members[0].plane
         assert coupling["model"] == "crystal"
-        assert coupling["origin"] == reference.record()
+        assert coupling["origin"] == reference.clock().record()
         assert coupling["source"] == {
             "plane": member.source,
             "reference": reference.record(),
@@ -627,7 +627,7 @@ def test_the_coupling_record_follows_a_replaced_launch(tmp_path):
         with open_file(path) as file:
             assert file.metadata is not None
             recorded = cast("Any", file.metadata.reference)
-        assert recorded["origin"] == reference.record()
+        assert recorded["origin"] == reference.clock().record()
         assert recorded["parent"]["plane"] == member.source
     pumped = second.with_input(_pump())
     assert "coupling" not in pumped.metadata().configuration
@@ -658,7 +658,8 @@ def test_a_derived_run_resumes_and_refuses_another_launch(tmp_path):
 
 @pytest.mark.medium
 def test_the_exit_of_a_handed_over_run_is_timed():
-    # Each run adds beta1 L of delay in its own frame, and no phase.
+    # Each run adds beta1 L of delay in its own frame. The first plane's phase is in the
+    # samples from the first launch on.
     planes = [_plane()]
     for frame in (FRAME, CrystalFrame.direct(6.1e-9)):
         derived = _parent(frame=frame).with_input(CrystalLaunch.plane(planes[-1]))
@@ -668,7 +669,7 @@ def test_the_exit_of_a_handed_over_run_is_timed():
         expected += rate * LENGTH
         # The rounding of a sum of two terms.
         assert plane.reference.delay == pytest.approx(expected, rel=1e-12)
-        assert plane.reference.phase == pytest.approx(REFERENCE.phase, rel=1e-12)
+        assert plane.reference.phase == 0.0
         assert set(plane.reference.calibrated) == {"phase", "delay"}
     assert planes[2].geometry.z == pytest.approx(2e-3 + 2 * LENGTH, rel=1e-12)
     # The second stage's plane names the run before it.

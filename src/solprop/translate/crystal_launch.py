@@ -116,8 +116,9 @@ the launched energy is the request, under a Fresnel face the request less what i
 reflected. Each member's energies are in its :class:`MemberAccount`.
 
 **A field plane** (SEP 62 section 4.8) is light of another stage in the medium before
-the entrance face. It is launched as given: moved to its true time and position, cut at
-the mask but not at the product box, and carried through the face, never rescaled
+the entrance face. It is launched as given: moved to its true time, carrier phase and
+position, cut at the mask but not at the product box, and carried through the face,
+never rescaled
 (:mod:`solprop.translate.crystal_plane`).
 
 **A sampled field** (SEP 62 section 4.5) lies inside the crystal on the run's own
@@ -272,8 +273,8 @@ class LaunchState(NamedTuple):
         Whether the launch has a field plane, whose light may lie outside the product
         box (SEP 62 section 4.8).
     origin : PlaneReference or None
-        The run's time origin: the reference of the first field plane, or None without
-        one.
+        The run's time origin: the delay of the first field plane's reference, without
+        its phase, which is in the state; or None without a plane.
     axis : PlaneGeometry or None
         The run's transverse axis and laboratory frame: the geometry of the first field
         plane, or None without one. Its held shift is that plane's, not the axis's.
@@ -471,7 +472,7 @@ def crystal_launch_state(
     refuse_planes(launch, grid, space)
     path, mismatch = plane_axis(launch)
     origin = next(
-        (one.plane.plane.reference for one in launch.members if one.plane), None
+        (one.plane.plane.reference.clock() for one in launch.members if one.plane), None
     )
     outside = _entrance_index(launch, entrance, grid)
     refuse_another_medium(launch, entrance)

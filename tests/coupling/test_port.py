@@ -75,16 +75,22 @@ def port_of(grid=None, **changes):
     return InputPort(**arguments)
 
 
-def test_a_same_basis_launch_copies_and_inherits_the_reference():
-    plane = plane_of()
+def test_a_same_basis_launch_copies_the_field_and_inherits_the_delay():
     port = port_of()
+    # The phase the port's frame accounts for is no part of the launch, and the
+    # identity model copies the coefficients: an exact structural contract.
+    level = plane_of(reference=PlaneReference(0.1, 3e-11))
+    assert np.array_equal(same_basis(level, port).samples, level.samples)
+    plane = plane_of()
     launch = same_basis(plane, port)
-    # The identity model copies the coefficients: an exact structural contract.
-    assert np.array_equal(launch.samples, plane.samples)
+    # The rest goes into the samples, one unit factor: rounding of the product.
+    np.testing.assert_allclose(
+        launch.samples, plane.samples * np.exp(1j * (0.4 - 0.1)), rtol=1e-15
+    )
     assert not launch.samples.flags.writeable
-    assert launch.origin == PlaneReference(0.4 - 0.1, 3e-11 - 1e-11)
+    assert launch.origin == PlaneReference(0.0, 3e-11 - 1e-11)
     assert np.array_equal(
-        launch.internal(), spectrum_to_internal(plane.samples, kind="envelope")
+        launch.internal(), spectrum_to_internal(launch.samples, kind="envelope")
     )
     record = launch.record()
     assert record["model"] == "same_basis"
@@ -156,7 +162,8 @@ def test_couple_refuses_light_off_the_plane_s_own_band():
     )
     band = narrow.active_mask
     metric = PlaneMetric("dense", matrix=np.where(band, 1.0 + 0j, 0.0)[None, None])
-    plane = plane_of(wide)
+    # The port's own phase, so that the samples are copied.
+    plane = plane_of(wide, reference=PlaneReference(0.1, 3e-11))
     lit = dataclasses.replace(
         plane,
         grid=narrow,

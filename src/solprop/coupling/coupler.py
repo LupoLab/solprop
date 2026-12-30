@@ -449,8 +449,13 @@ def couple(
     the plane holds its displacement or shows it. The report gives the beam's offset
     from the axis.
 
+    The constant phase of the plane's reference goes into the launched samples, and its
+    delay becomes the run's time origin (:meth:`PlaneReference.clock
+    <solprop.coupling.plane.PlaneReference.clock>`): the run starts from the plane's
+    absolute field, however that is split between samples and reference.
+
     ``same_basis``
-        Exact recovery: a copy for an identical basis; a declared
+        Exact recovery: a copy for an identical basis, up to that phase; a declared
         :class:`~solprop.coupling.models.BasisChange`; or, for a general modal
         plane carrying E/H at the port's own nodes, :math:`a = F^{-1}B`.
     ``scalar_paraxial``
@@ -540,9 +545,13 @@ def couple(
         "plane": placed.provenance.record(),
         "reference": plane.reference.record(),
     }
-    launch = CouplingLaunch(
-        port, samples, plane.reference.minus(port.frame), model.kind, provenance
-    )
+    # The phase the receiving run's own frame does not account for goes into the samples
+    # (PlaneReference.clock). What its frame did remove up to an interior entrance stays
+    # out: only an envelope run whose terms all carry a common phase removes any.
+    origin = plane.reference.minus(port.frame)
+    if origin.phase != 0.0:
+        samples = samples * np.exp(1j * origin.phase)
+    launch = CouplingLaunch(port, samples, origin.clock(), model.kind, provenance)
     return CouplingResult(launch, report)
 
 

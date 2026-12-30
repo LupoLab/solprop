@@ -102,6 +102,7 @@ def test_a_plane_s_description_shows_a_held_shift():
 def test_a_reference_composes_and_keeps_only_shared_calibrations():
     one = PlaneReference(0.5, 2e-12)
     two = PlaneReference(0.25, 1e-12, ("delay",))
+    assert two.clock() == PlaneReference(0.0, 1e-12, ("delay",))
     difference = one.minus(two)
     assert (difference.phase, difference.delay) == (0.25, 1e-12)
     assert difference.calibrated == ("delay",)

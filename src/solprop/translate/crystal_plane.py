@@ -11,7 +11,10 @@ masked and carried through the face, and never resampled or rescaled.
 
 **The run's frame** (SEP 62 section 4.8). The first plane member sets the run's
 transverse axis, the line through its path origin along its normal, its laboratory axes,
-the plane's own, and its time origin, the plane's reference (:func:`plane_axis`).
+the plane's own (:func:`plane_axis`), and its time origin, the delay of the plane's
+reference. The phase of a reference is no part of the origin: light at ``2 omega`` must
+gain twice the phase of light at ``omega``, so a run's quadratic source needs it in the
+samples (:meth:`~solprop.coupling.plane.PlaneReference.clock`).
 
 **One member, in order** (:func:`realise_plane`). In the optics convention a plane's
 absolute spectrum is its samples times ``exp(i (phi + omega tau))``, and the physical
@@ -19,9 +22,10 @@ transverse wavevector is ``kappa = -k^(s)``.
 
 1. The samples become the kernel's: conjugated, with the phase origin at the first time
    sample.
-2. *Time.* The reference less the run's origin, ``(dphi, dtau)``, is applied as
-   ``exp(-i (dphi + omega dtau))``, the conjugate of the optics factor, with ``omega``
-   absolute on field and envelope grids alike: the member arrives ``dtau`` later.
+2. *Time and phase.* The reference less the run's origin, ``(phi, dtau)``, is applied as
+   ``exp(-i (phi + omega dtau))``, the conjugate of the optics factor, with ``omega``
+   absolute on field and envelope grids alike: the member arrives ``dtau`` later. Every
+   plane, the first included, takes its whole ``phi``.
 3. *Position.* The window's centre lies at the held shift plus the offset of the path
    origin from the run's, ``d``. The field is multiplied by ``exp(-i k^(s) . d)``, the
    conjugate of ``exp(-i kappa . d)``: the beam moves by ``+d``.
@@ -109,9 +113,9 @@ _DECLARED = (
     "a beam built on its own, whose path was never carried here, is stated on the "
     "first plane and its clock: dataclasses.replace(plane, "
     "geometry=dataclasses.replace(first.geometry, held=(0.0, 0.0)), "
-    "reference=first.reference.plus(PlaneReference(0, delay))), which puts it on the "
-    "axis of the first plane's path; for a beam that follows the first one where that "
-    "is held aside, keep held=first.geometry.held"
+    "reference=first.reference.clock().plus(PlaneReference(0, delay))), which puts it "
+    "on the axis of the first plane's path; for a beam that follows the first one "
+    "where that is held aside, keep held=first.geometry.held"
 )
 """The way out for a beam that shares no path with the first plane."""
 
@@ -304,7 +308,7 @@ def realise_plane(
     index : numpy.ndarray
         The real index per bin of the medium outside it, positive, shape (n_omega,).
     origin : PlaneReference
-        The run's time origin.
+        The run's time origin, which has no phase.
     axis : PlaneGeometry
         The run's axis (:func:`plane_axis`).
 

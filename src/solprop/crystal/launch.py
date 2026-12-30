@@ -1078,11 +1078,13 @@ class CrystalLaunch(Displayed):
         The run's laboratory frame is the plane's own axes, against which the crystal's
         orientation is stated: a :class:`~solprop.coupling.elements.Mirror` before the
         crystal turns them. The first plane of a launch sets the run's axis, its path
-        origin along its normal, and the run's time origin, its reference. A later plane
-        is launched at its true position and time relative to the first's: moved by its
-        held shift and the offset of its path origin, and delayed by the difference of
-        the references. Every other member lies where it is requested relative to that
-        axis and to the first plane's ``t = 0`` (SEP 62 section 4.8).
+        origin along its normal, and the run's time origin, the delay of its reference.
+        A later plane is launched at its true position and time relative to the first's:
+        moved by its held shift and the offset of its path origin, and delayed by the
+        difference of the delays. The constant phase of each plane's reference is put
+        into its light: the light a crystal makes depends on it. Every other member lies
+        where it is requested relative to that axis and to the first plane's ``t = 0``,
+        with the phase it states (SEP 62 section 4.8).
 
         Build the run on ``dataclasses.replace(plane.grid, length=length)``: a crystal
         is as long as its grid says, and the plane's own grid has the length of the

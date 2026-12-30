@@ -1043,8 +1043,9 @@ class RunMetadata(Displayed):
     reference : collections.abc.Mapping or None
         The plane-reference record (SEP 31): ``carrier``, the
         grid's reference frequency in rad/s; ``origin``, the reference of the run's
-        path origin (phase, delay, calibrated), inherited from a parent plane for a
-        run launched from one; ``parent``, that parent's provenance or ``None``;
+        path origin (phase, delay, calibrated), with the delay of the parent plane for
+        a run launched from one, whose phase is in the run's samples; ``parent``, that
+        parent's provenance or ``None``;
         ``frame``, the frame integral of
         :func:`solprop.translate.coupling.frame_record` (on a crystal run
         :func:`~solprop.translate.coupling.crystal_frame_record`), or ``None`` for an
