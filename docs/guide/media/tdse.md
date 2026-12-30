@@ -369,7 +369,10 @@ is refused. A preset supplies its basis, its atomic step with the time stepper i
 record.
 
 The variants differ in the largest angular momentum of the active electron: 90, or 50 for
-the fast one, which takes about half the time with haCC(5). Both are qualified for an
+the fast one. The standard haCC(5) preset keeps only 40 on the channels whose ion is
+excited (`HaccBasis.excited_order`), which hold little of the freed electron, so it is as
+fast as the fast one: **use the standard variant with haCC(5).** With haCC(1), which has no
+such channels, the fast one takes less time. Both are qualified for an
 800 nm drive below the helium threshold, whole pulses of 5 to 25 fs, up to
 $8\times10^{14}$ W/cm² for the standard variant and $2\times10^{14}$ W/cm² for the fast one.
 **Beyond its limit the fast variant depends on the pulse's shape as well as its

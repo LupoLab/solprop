@@ -165,6 +165,10 @@ def _hacc_surface(provider: _Provider) -> _Native:
     """Return the provider's haCC namespace, refusing a build without it."""
     hacc = getattr(provider, "hacc", None)
     missing = [name for name in _HACC_SURFACE if not hasattr(hacc, name)]
+    # A build without this bound serves another haCC(5) standard preset, and would
+    # take a record's numerics without it.
+    if not missing and not hasattr(hacc.AngularLimit, "excited"):
+        missing = ["AngularLimit.excited"]
     if missing:
         raise BackendError(
             "the installed TDSE provider has no haCC consumer surface "
@@ -219,6 +223,7 @@ def _hacc_fields(  # noqa: PLR0917 - called positionally
         "radial_orders": tuple(basis.radial.orders),
         "angular_limit": limit,
         "angular_order": angular.particle if limit == "particle" else angular.total,
+        "excited_order": angular.excited,
         "scaling_radius": float(scaling.radius),
         "scaling_angle": float(scaling.angle),
         "infinite_order": scaling.infinite_order,
@@ -303,7 +308,7 @@ def _hacc_objects(
         atom = hacc.Argon(basis.thresholds)
     else:
         angular = (
-            hacc.AngularLimit(particle=basis.angular_order)
+            hacc.AngularLimit(particle=basis.angular_order, excited=basis.excited_order)
             if basis.angular_limit == "particle"
             else hacc.AngularLimit(total=basis.angular_order)
         )

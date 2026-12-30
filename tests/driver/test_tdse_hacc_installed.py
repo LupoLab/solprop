@@ -172,7 +172,7 @@ def test_installed_provider_resolves_presets_and_runs_a_tiny_custom_call():
     report = json.loads(completed.stdout.strip().splitlines()[-1])
     presets = report["presets"]
     assert presets["1-standard"]["identity"] == "hacc-helium-1-v2-254fab52fa87802d"
-    assert presets["2-standard"]["identity"] == "hacc-helium-5-v2-e207732c61a81ea0"
+    assert presets["2-standard"]["identity"] == "hacc-helium-5-v2-1e08eb9be2444e51"
     assert presets["1-fast"]["identity"] == "hacc-helium-1-fast-v2-8723f4fcee3607cc"
     assert presets["2-fast"]["identity"] == "hacc-helium-5-fast-v2-b268296e13a2b491"
     assert all(record["equal"] for record in presets.values())
