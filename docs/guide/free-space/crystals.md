@@ -243,7 +243,10 @@ stops at the launch with a `BoundaryError`: the edge-peaked spectrum is long in 
 and 0.535 of the energy lies in the time window's guards. Put
 each member's carrier inside the active band. A pulse in a sum
 ({py:class}`~solprop.pulses.PulseSum`) is refused there if more than half of its energy
-lies outside the band, since its remnant, rescaled, would add to the other colours. The
+lies outside the band, since its remnant, rescaled, would add to the other colours.
+Launched as a member of its own (`launch + launch`) it is not judged so. Measured data are
+judged by their whole record or by what exceeds a tenth of the peak spectral density,
+whichever has the larger share in the band, so a noise floor does not count against a pulse. The
 transverse content off the sample mask or outside the product box is judged: its share of
 the member's in-band norm may not exceed the budget in force, the larger of
 `launch_budget` and the rounding share $8\,n_{\rm columns}n_\omega\epsilon$ the forming
@@ -625,12 +628,15 @@ assert abs(account.given / leaving.transmitted.sum() - 1) < 1e-9
   end in the outer band or the time collar.
 - **It must arrive clear of the absorber.** A pulse late in its window, as one that came through
   plates and gaps can be, starts where the run's temporal absorber removes light. A plane with
-  more than 1e-4 of its energy there is refused, wherever the light was before. Give the first
-  plane a later time origin, `regrid(first, first.grid, delay=first.reference.delay + late,
-  truncate=True)`, which moves every plane earlier in the window by `late` (the message gives the
-  value), or put the planes on a wider window, `regrid(plane, grid, truncate=True)`. A beam from
-  outside keeps its place in the window, so change its `t0` by `-late` too. A field grid run with
-  `absorber=False` removes nothing and takes the plane.
+  more than 1e-4 of its energy there is refused, wherever the light was before. Put every plane
+  on a wider window, `regrid(plane, grid, truncate=True)`, and run the crystal on that grid, with
+  any sampled member made on it too. A plane launched alone can keep its grid and take a later
+  time origin, `regrid(plane, plane.grid, delay=plane.reference.delay + late, truncate=True)`,
+  which puts it earlier in the window by `late` (the message gives the value). Beside other
+  members that is not enough: a later origin of the first plane moves every plane, but not a beam
+  from outside or inside, or a sampled member. Move each of those earlier by `late` as well (a
+  beam's `t0` by `-late`), or their delay to the planes changes; and `late` must keep every member
+  clear of both ends. A field grid run with `absorber=False` removes nothing and takes the plane.
 - **What is cut.** Light off the crystal's sample mask is cut; `cut` in the account is its
   energy, so `given` is the sum of `launched`, `reflected` and `cut`. `removed_share`, which
   `launch_budget` judges, is a share of the field's norm instead, and counts evanescent light,

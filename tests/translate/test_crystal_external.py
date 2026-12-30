@@ -92,6 +92,7 @@ from solprop.translate.crystal_external import (
     outside_group_delay,
     pulse_spectrum,
     refuse_wrap,
+    share_in_band,
 )
 from solprop.translate.crystal_face import (
     column_tiles,
@@ -2803,6 +2804,43 @@ def test_a_colour_off_the_band_is_not_launched_as_another(how, given_as):
     with pytest.raises(TranslationError, match="active band") as refused:
         _into(_aimed(pulses, how))
     assert "pulse 2 of the 2" in refused.value.__notes__[0]
+    assert "a member of its own" in str(refused.value)
+
+
+def _lines(*parts: tuple[float, float, float], floor: float = 0.0) -> DataPulse:
+    """Gaussian lines (peak density, wavelength, 1/e width in rad/s) over a floor."""
+    omega = np.linspace(1.2e15, 4.2e15, 6001)
+    density = np.full(omega.size, floor)
+    for peak, wavelength, width in parts:
+        centre = 2 * math.pi * C / wavelength
+        density += peak * np.exp(-(((omega - centre) / width) ** 2))
+    return DataPulse(omega=omega, spectrum=np.sqrt(density) + 0j, energy=1e-6)
+
+
+def test_the_share_in_the_band_of_measured_light():
+    # The band starts at 600 nm.
+    def share(pulse: DataPulse) -> float:
+        return share_in_band(pulse, pulse.build(TWO_COLOUR_GRID), TWO_COLOUR_GRID)
+
+    # A line at 520 nm hides nothing of a spectrum of a twentieth of its density and
+    # sixty times its width, which has three quarters of the energy.
+    line, broad = (1.0, 520e-9, 5e12), (0.05, 850e-9, 3e14)
+    assert share(_lines(line, broad)) == pytest.approx(0.75, abs=0.01)
+    # A floor does not count against a pulse in the band, nor for one outside it.
+    inside, outside = (1.0, 800e-9, 6e13), (1.0, 500e-9, 6e13)
+    for floor in (0.0, 1e-3, 1e-2):
+        assert share(_lines(inside, floor=floor)) == pytest.approx(1.0, abs=1e-6)
+        assert share(_lines(outside, floor=floor)) < 0.5
+
+
+@pytest.mark.parametrize("how", ["outside", "slow", "fields"])
+def test_a_measured_colour_in_a_sum_is_judged_by_its_whole_light(how):
+    line, broad = (1.0, 520e-9, 5e12), (0.05, 850e-9, 3e14)
+    both = PulseSum((TWO_COLOURS.pulses[0], _lines(line, broad)))
+    assert np.any(_into(_aimed(both, how)).state)
+    noisy = PulseSum((TWO_COLOURS.pulses[0], _lines((1.0, 500e-9, 6e13), floor=1e-2)))
+    with pytest.raises(TranslationError, match="active band"):
+        _into(_aimed(noisy, how))
 
 
 def test_a_colour_that_the_band_clips_is_cut_as_it_is_alone():

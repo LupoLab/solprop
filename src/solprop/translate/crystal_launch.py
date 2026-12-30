@@ -657,7 +657,9 @@ def _refuse_off_band(
             f"a pulse in a sum has only {held:.3e} of its energy in the grid's "
             f"active band, {np.min(edges):.4g} to {np.max(edges):.4g} nm: scaled to "
             "the pulse's request, that remnant would put its energy into other "
-            "colours. Give a grid whose band holds the pulse, or leave it out"
+            "colours. Give a grid whose band holds the pulse, leave it out, or launch "
+            "it as a member of its own (launch + launch), which scales what the band "
+            "holds of it to its request"
         )
         raise TranslationError(msg)
 
