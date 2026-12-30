@@ -202,8 +202,8 @@ class LinearPlate:
     - ``axial_advance``; ``translation_x`` and ``_y``, the exit-face point's; and of the
       reference mode's shift ``held_shift_x``, ``side_shift_x`` (how far the beam moved
       in space, zero when recentred) and ``recentred_x`` (the move that took the shift
-      away, against it, as :class:`Recentre` gives it), each with its ``_y``. On an
-      optic axis the side shift is the modes' mean;
+      away, so against it, as :class:`~solprop.coupling.off_axis.Recentre` gives it),
+      each with its ``_y``. On an optic axis the side shift is the modes' mean;
     - ``face_loss``, ``absorbed`` and ``totally_reflected``, which add up to the
       specified loss; ``out_of_range_energy`` where a medium has no real index or a
       crystal's models do not reach, at most 1e-12 (or `content_floor`) of the

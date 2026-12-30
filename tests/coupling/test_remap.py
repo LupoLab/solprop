@@ -350,8 +350,8 @@ def test_what_a_cut_record_spreads_out_of_the_band_is_counted(centre):
     assert beyond > 1e-4
     with pytest.raises(CouplingError, match="cut at the edge of its time window"):
         regrid(plane, target)
-    for permission in ({"crop_band": True}, {"truncate": True}):
-        moved, report = regrid(plane, target, **permission)
+    for crop in (True, False):
+        moved, report = regrid(plane, target, crop_band=crop, truncate=not crop)
         assert report.band_loss == pytest.approx(beyond, rel=1e-9)
         assert report.window_loss == 0.0
         assert moved.energy() == pytest.approx(
