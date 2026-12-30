@@ -43,7 +43,12 @@ from solprop.coupling._measure import (
     to_field,
     to_spectrum,
 )
-from solprop.coupling.flux import CUTOFF_COSINE, column_flux, transverse_squares
+from solprop.coupling.flux import (
+    CUTOFF_COSINE,
+    column_flux,
+    flux_amplitudes,
+    transverse_squares,
+)
 from solprop.coupling.moves import share_outside_window
 from solprop.coupling.state import ElementReport, ElementResult, SpatialState
 from solprop.exceptions import (
@@ -377,11 +382,16 @@ class FreeSpace:
         weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[band]
 
         def parts(columns: slice) -> tuple[np.ndarray, np.ndarray]:
-            admittance = np.real(flux.admittance(columns))[:, band]
-            measure = space.spectral_weights[columns, None] * weights * admittance
+            measure = space.spectral_weights[columns, None] * weights
             # The stored spectrum is the conjugate of the optics-convention one.
-            amplitudes = np.conj(state.spectrum[columns][:, :, band])
-            amplitudes *= np.sqrt(measure)[:, None, :]
+            amplitudes = flux_amplitudes(
+                np.conj(state.spectrum[columns][:, :, band]),
+                flux.admittance(columns)[:, band],
+                omega,
+                space,
+                columns=columns,
+            )
+            amplitudes = amplitudes * np.sqrt(measure)[:, None, :]
             # A glass can have no real index, square = 0, at a dark end of the band.
             ratio = np.zeros((amplitudes.shape[0], square.size))
             across = np.broadcast_to(transverse[columns, None], ratio.shape)

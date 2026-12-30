@@ -788,6 +788,52 @@ def test_the_delay_share_is_what_a_long_window_finds_outside(name: str):
     assert report.energy_out == pytest.approx(report.energy_in, rel=5e-3)
 
 
+def _steep_mixture(space: LineGrid, scale: float, grid: EnvelopeGrid) -> FieldPlane:
+    """An s beam along the normal, and `scale` times it as p light at 60 degrees."""
+    x = space.x[:, None]
+    spectral = np.exp(-(((grid.omega - grid.omega0) * 24e-15) ** 2)) * grid.active_mask
+    beam = np.exp(-((x / 40e-6) ** 2)) * spectral
+    tilted = scale * beam * np.exp(2j * np.pi * math.sin(math.pi / 3) * x / 800e-9)
+    return FieldPlane.from_samples(
+        np.stack([tilted, beam], axis=1),
+        grid,
+        PlaneGeometry(0.0),
+        space=space,
+        medium=VACUUM,
+        exterior="zero",
+    )
+
+
+@pytest.mark.parametrize(
+    ("scale", "warns"), [(1.0, True), (1.1e-3, True), (6e-4, False)]
+)
+def test_the_delay_share_weighs_steep_p_light_by_its_energy(scale, warns):
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (750e-9, 850e-9), 200e-15)
+    gap = [FreeSpace(1.2 * C * grid.n_t * grid.dt, VACUUM)]
+    plane = _steep_mixture(LineGrid(400e-6, 2048), scale, grid)
+    energies, shares = [], []
+    # On a line the components do not interfere, so the parts' shares add.
+    for part in (0, 1):
+        samples = np.zeros_like(plane.samples)
+        samples[:, part] = plane.samples[:, part]
+        alone = dataclasses.replace(plane, samples=samples)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", WindowDelayWarning)
+            report = transport(alone, gap)[1].elements[0]
+        energies.append(alone.energy())
+        shares.append(report.diagnostics["delay_wrap_share"])
+    assert shares[0] > 0.99 and shares[1] < 1e-12
+    expected = np.dot(energies, shares) / plane.energy()
+    # Twice the energy of its samples' squares: 1 / cos(60 degrees) over 1.
+    assert expected == pytest.approx(2 * scale**2 / (1 + 2 * scale**2), rel=0.02)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        report = transport(plane, gap)[1].elements[0]
+    # The emptiest columns, together below 1e-9 of the energy, are left out.
+    assert report.diagnostics["delay_wrap_share"] == pytest.approx(expected, abs=2e-9)
+    assert [one.category for one in caught] == [WindowDelayWarning] * warns
+
+
 @pytest.mark.parametrize(
     ("space", "distance", "fresnel"),
     [

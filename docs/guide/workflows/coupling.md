@@ -864,7 +864,7 @@ formed.
 light at an angle θ arrives later than light along the axis, by about $L\theta^2/2c$, and
 its arrival is read modulo the time window. A beam at 0.05 rad is 417 fs late after 0.1 m.
 Every gap reports `delay_wrap_share`, the share of the energy that it moves out of the time
-window. Each column's own temporal profile, as it lies in the window at the gap's input, is
+window, each plane wave counted with its axial flux, as in the plane's energy. Each column's own temporal profile, as it lies in the window at the gap's input, is
 moved and dispersed by its delay $L\,dk_z/d\omega$, at fixed transverse wave number, less the
 delay removed, and what falls outside is counted; the Fresnel output takes the delay of its
 own kernel. Above $10^{-6}$ the gap issues a
