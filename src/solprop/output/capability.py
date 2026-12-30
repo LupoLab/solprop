@@ -165,9 +165,10 @@ general modal file these readers are what they always were.
 
 _SPECTRUM_ADVICE: Mapping[str, str] = MappingProxyType(
     {
-        "radial": "use solprop.spatial.spatial_energy_spectrum (J per bin, in the "
-        "measure of the run's stats/energy), the spectral_energy of the plane "
-        "solprop.processing.field_plane reads (which includes the axial field), or "
+        "radial": "use solprop.spatial.spatial_energy_spectrum (J per bin, or J/m per "
+        "bin on a line, in the measure of the run's stats/energy), the "
+        "spectral_energy of the plane solprop.processing.field_plane reads (which "
+        "includes the axial field), or "
         "solprop.spatial.on_axis_spectrum on the axis",
         "planar": "use solprop.spatial.spatial_energy_spectrum (J per bin, summed "
         "over the slab modes and y frequencies)",

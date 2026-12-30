@@ -105,8 +105,8 @@ class FluenceMap:
     Attributes
     ----------
     fluence : numpy.ndarray
-        Signed fluence in J/m^2 (J/m^2 per unit y width on a line), the same quantity
-        as :func:`solprop.spatial.spatial_fluence`: broadband or absorbing fields can
+        Signed fluence in J/m^2, on a line too, the same quantity as
+        :func:`solprop.spatial.spatial_fluence`: broadband or absorbing fields can
         give a negative local value. Its shape is ``(n_r,)``, ``(n_x,)`` or
         ``(n_y, n_x)``, the axes of `axes` in order.
     axes : tuple of numpy.ndarray

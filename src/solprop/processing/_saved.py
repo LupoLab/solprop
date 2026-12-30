@@ -11,8 +11,9 @@ from typing import cast
 import h5py
 import numpy as np
 from jaxtyping import Complex, Float
+from numpy.typing import ArrayLike
 
-from solprop.exceptions import OutputError, ProcessingError
+from solprop.exceptions import OutputError, ProcessingError, SolpropError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, RadialGrid
 from solprop.output.hdf5 import HDF5Output
 from solprop.output.metadata import RunMetadata
@@ -51,15 +52,23 @@ def space_from_record(record: object) -> RadialGrid | FreeGrid:
     return kind(**fields)  # pyright: ignore[reportArgumentType] - the grid's own fields
 
 
-def _not_a_position(z: float) -> str | None:
-    """Return why a position names no plane; None for a finite one.
+def _position(z: ArrayLike | float, error: type[SolpropError]) -> float:
+    """Return a position as a float; refuse with `error` what names no single plane.
 
-    Every distance to a position that is not finite is NaN or infinite, and the least
-    of those is the first plane's.
+    An array of one element is the position it holds. Every distance to a position that
+    is not finite is NaN or infinite, and the least of those is the first plane's.
     """
-    if math.isfinite(z):
-        return None
-    return f"z = {z} is not finite and names no saved plane; give a position in m"
+    values = np.asarray(z)
+    if values.size != 1:
+        msg = (
+            f"z must be one position in m, got {values.size}: read one plane at a time"
+        )
+        raise error(msg)
+    position = float(values.item())
+    if not math.isfinite(position):
+        msg = f"z = {z} is not finite and names no saved plane; give a position in m"
+        raise error(msg)
+    return position
 
 
 def nearest_plane_index(output: Output, z: float) -> int:
@@ -67,13 +76,12 @@ def nearest_plane_index(output: Output, z: float) -> int:
 
     - ``z``: position along the propagation, m, finite.
     """
-    if refusal := _not_a_position(z):
-        raise OutputError(refusal)
+    position = _position(z, OutputError)
     positions = output["z"]
     if positions.size == 0:
         msg = "the output holds no saved plane, so no position can be selected"
         raise OutputError(msg)
-    return int(np.argmin(np.abs(positions - z)))
+    return int(np.argmin(np.abs(positions - position)))
 
 
 def check_plane_or_z(plane: int | None, z: float | None) -> None:
@@ -100,8 +108,7 @@ def selected_plane(
         msg = "the output holds no saved plane"
         raise ProcessingError(msg)
     if z is not None:
-        if refusal := _not_a_position(z):
-            raise ProcessingError(refusal)
+        z = _position(z, ProcessingError)
         distance = np.abs(positions - z)
         index = int(np.argmin(distance))
         if distance[index] > tolerance * max(1.0, abs(z)):
