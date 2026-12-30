@@ -71,7 +71,7 @@ __all__ = [
     "InputPort",
     "band_rounding",
     "check_same_medium",
-    "evaluated_on_band",
+    "evaluated_bins",
     "moved_carrier_refusal",
     "occupied_outside",
     "own_band_refusal",
@@ -137,12 +137,13 @@ def band_rounding(grid: TimeGrid) -> float:
     return (grid.n_omega * float(np.finfo(float).eps)) ** 2
 
 
-def evaluated_on_band(plane: FieldPlane) -> bool:
-    """Return whether a plane holds quantities evaluated on its grid's active band only.
+def evaluated_bins(plane: FieldPlane) -> Bool[np.ndarray, " n_omega"]:
+    """Return the bins in which everything a plane holds is evaluated.
 
-    These are a medium, an admittance or a Gram, the E and H of a guide and the scalar
-    profiles of its modes. All are zero or missing outside the band, where the light
-    they describe is lost or measured wrongly. Bare mode powers need none of them.
+    A medium, the E and H of a guide and the scalar profiles of its modes are zero or
+    missing outside the grid's active band, where the light they describe is lost or
+    measured wrongly. A metric without them may reach further: the identity of mode
+    powers does, and so does an index given in every bin.
 
     Parameters
     ----------
@@ -151,47 +152,48 @@ def evaluated_on_band(plane: FieldPlane) -> bool:
 
     Returns
     -------
-    bool
-        False only for coefficients whose metric is the identity or unknown and that
-        carry no medium, nodal field or profiles.
+    numpy.ndarray
+        True in the grid's active band and where a metric that stands alone is
+        evaluated, shape ``(n_omega,)``.
 
     Examples
     --------
     >>> import numpy as np
     >>> from solprop.coupling import FieldPlane, PlaneBasis, PlaneGeometry
-    >>> from solprop.coupling.port import evaluated_on_band
+    >>> from solprop.coupling.port import evaluated_bins
     >>> from solprop.grid import FieldGrid
     >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15)
     >>> powers = FieldPlane.from_samples(np.ones((1, 1, grid.n_omega), complex), grid,
     ...     PlaneGeometry(0.0), exterior="zero", basis=PlaneBasis("modal", "0" * 64))
-    >>> evaluated_on_band(powers)
-    False
+    >>> bool(np.all(evaluated_bins(powers)))
+    True
     """
-    return plane.metric.kind not in ("identity", "unknown") or any(
-        part is not None for part in (plane.medium, plane.nodal, plane.profiles)
-    )
+    band = np.asarray(plane.grid.active_mask)
+    if any(part is not None for part in (plane.medium, plane.nodal, plane.profiles)):
+        return band
+    measured = plane.metric._measured()
+    if measured is None:
+        return np.ones_like(band)
+    return band | np.any(measured, axis=0)
 
 
-def own_band_refusal(plane: FieldPlane, tolerance: float = 0.0) -> str | None:
+def own_band_refusal(plane: FieldPlane) -> str | None:
     """Return why a plane holds light its own grid cannot measure, or None if not.
 
     Media and guides are evaluated on a grid's active band only, but another grid on
-    the same time samples may hold the light outside it in its own band. Bare mode
-    powers are not refused (:func:`evaluated_on_band`).
+    the same time samples may hold the light outside it in its own band. A plane that is
+    evaluated there too is not refused (:func:`evaluated_bins`).
 
     Parameters
     ----------
     plane : FieldPlane
         The plane.
-    tolerance : float, optional
-        Share to admit, for a reading that may leave so little out. Default 0, for a
-        use of the plane, admits a transform's rounding alone.
 
     Returns
     -------
     str or None
         The share of the plane's squared samples outside its own grid's active band,
-        when it is above rounding and `tolerance`, with the way out.
+        when it is not evaluated there and above rounding, with the way out.
 
     Examples
     --------
@@ -212,11 +214,11 @@ def own_band_refusal(plane: FieldPlane, tolerance: float = 0.0) -> str | None:
     >>> "crop_band=True" in own_band_refusal(everywhere)
     True
     """
-    if not evaluated_on_band(plane):
+    power = np.sum(np.abs(plane.samples) ** 2, axis=(0, 1))
+    beyond = float(np.sum(power, where=~evaluated_bins(plane)))
+    if beyond <= band_rounding(plane.grid) * float(np.sum(power)):
         return None
-    beyond = occupied_outside(plane.samples, plane.grid)
-    if beyond <= max(tolerance, band_rounding(plane.grid)):
-        return None
+    beyond /= float(np.sum(power))
     return (
         f"{beyond:.3e} of the field plane lies outside its own grid's active band, "
         "where its medium or guide is not evaluated: build the plane on "

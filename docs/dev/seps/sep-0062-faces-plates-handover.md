@@ -4110,7 +4110,7 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - A plane that holds light outside its own grid's active band is refused at a hand-over, by `couple` and
     by `regrid`, which with `crop_band=True` removes and counts it. Its energy read zero there, so
     the check of the medium passed, and a crystal run with a wider band launched the light. Bare mode
-    powers, which need no medium, are still admitted. `regrid` evaluates a metric with its
+    powers and a plane with an index given in every bin, which need no medium, are still admitted. `regrid` evaluates a metric with its
     medium again when only the band changes. A table without one (a plane loaded without its medium, a
     guide's Gram) and a modal plane's profiles are kept only where they cover the light of the result:
     a cut in time can spread light beyond them, and the metric is then unknown, with the reason.
@@ -4123,8 +4123,9 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     steep wave could pass in the wrong medium or leave the window unnoticed.
   - A guide's Gram carries where the guide was evaluated. `regrid` read that from its identity rows, and
     so dropped a Gram that is the identity in one lit bin.
-  - The energies of a plane, not only its uses, refuse light outside its own grid's active band, but only
-    above $10^{-10}$ of the squared samples: a smaller share is left out of the number.
+  - The energies of a plane, not only its uses, refuse light where its metric is not evaluated (for a
+    medium or a Gram, outside its own grid's active band), but only above $10^{-10}$ of the squared
+    samples: a smaller share is left out of the number. Mode powers are measured in every bin.
   - `FreeSpace` counts the light whose rays leave the space window, and the numerical error in J that it
     reports for it, by the axial flux, as it does the light that leaves the time window. It took p light too
     low and s light too high, by $\cos\theta$: at 60° it admitted up to $2\times10^{-6}$ of the energy in p

@@ -4,6 +4,7 @@
 
 """The matched outcoupling of a modal plane with both polarisations (SEP 31)."""
 
+import dataclasses
 import math
 
 import numpy as np
@@ -79,6 +80,16 @@ def _he11(grid, pressure=1.0, geometry=None):
         basis=PlaneBasis("modal", "0" * 64, profiles.labels),
         profiles=profiles,
     )
+
+
+def test_light_off_the_band_has_an_energy_but_no_profile():
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (450e-9, 1.6e-6), 200e-15)
+    plane = _he11(grid)
+    everywhere = dataclasses.replace(plane, samples=np.ones_like(plane.samples))
+    bare = dataclasses.replace(everywhere, profiles=None)
+    assert everywhere.energy() == bare.energy() > 0
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        Outcouple(RadialGrid(75e-6, 32)).apply(everywhere)
 
 
 def test_a_guide_s_own_gas_is_taken_after_a_regrid():

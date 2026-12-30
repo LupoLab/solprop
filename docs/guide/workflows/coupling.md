@@ -35,9 +35,11 @@ The plane owns read-only copies of its arrays, so it cannot be changed through a
 alias. `plane.energy()` is the physical energy crossing the plane in joules,
 `plane.spectral_energy()` the energy per bin. A spatial plane's includes the axial field
 component; `plane.component_energy()` leaves it out, as the source run's `stats/energy`
-does. All three refuse a plane with more than $10^{-10}$ of its light outside its own grid's
-active band, where its medium or guide is not evaluated: they would leave that light out.
-`couple` and `transport`, which use the light, refuse any above rounding, and
+does. All three refuse a plane with more than $10^{-10}$ of its light where its metric is not
+evaluated, which they would leave out: a medium and a general guide's Gram are evaluated on the
+active band of the plane's own grid only. Mode powers and an `index=` given in every bin measure
+all the light. `couple` and `transport`, which use the plane's medium, profiles and nodal fields
+too, refuse any light above rounding where one of these is not evaluated, and
 [`regrid`](#moving-a-plane-between-grids) with `crop_band=True` removes it and says how much
 it was.
 
@@ -196,7 +198,8 @@ window only with `truncate=True`, each with its share in the
 {py:class}`~solprop.coupling.remap.RegridReport`. Light outside the band of the plane's own
 grid, where its medium or guide is not evaluated, is treated as light outside the target's:
 `crop_band=True` removes and counts it, and `couple` refuses it. Only a modal plane of bare
-mode powers, without profiles or nodal fields, keeps it. A pulse that its time window cuts
+mode powers, without profiles or nodal fields, and a plane with an `index=` given in every bin
+keep it. A pulse that its time window cuts
 has a spectrum far beyond the band between its own bins, where a grid of another carrier or
 window reads it: that share is in `band_loss` too, and refused unless `crop_band=True` or
 `truncate=True` allows it. A record whose edges carry light, or whose

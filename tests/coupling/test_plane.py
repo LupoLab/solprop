@@ -619,6 +619,41 @@ def test_an_energy_is_read_where_the_light_left_out_is_negligible(beyond, refuse
         transport(plane, [FreeSpace(1e-6, SpatialMedium("Ar", 1.0))])
 
 
+@pytest.mark.parametrize("carrier", [340e-9, 4e-6])
+def test_an_index_given_in_every_bin_measures_light_off_the_band(carrier):
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (410e-9, 1.778e-6), 200e-15)
+
+    def plane(at, index):
+        def beam(r, omega):
+            spectrum = np.exp(-(((omega - 2 * np.pi * C / at) * 18e-15) ** 2) / 2)
+            return np.exp(-((r / 50e-6) ** 2))[:, None] * spectrum
+
+        return FieldPlane.from_analytic(
+            grid, PlaneGeometry(0.0), beam, space=RadialGrid(300e-6, 64), index=index
+        )
+
+    given = np.where(grid.omega > 0, 1.0003, 0.0)
+    off = plane(carrier, given)
+    # The same field spectrum, moved along the band, with one index.
+    assert off.energy() == pytest.approx(plane(800e-9, given).energy(), rel=1e-6)
+    assert np.sum(off.spectral_energy()) == off.energy()
+    assert off.component_energy() == pytest.approx(off.energy(), rel=1e-3)
+    # A conversion on the same samples in time keeps it, and what measures it.
+    wide = dataclasses.replace(
+        grid,
+        omega_collar=FieldGrid.from_limits(
+            1e-3, 800e-9, (300e-9, 6e-6), 200e-15
+        ).omega_collar,
+    )
+    moved, report = regrid(off, wide, tolerance=1e-6)
+    assert report.band_loss < 1e-6
+    assert moved.energy() == pytest.approx(off.energy(), rel=1e-6)
+    # An index given in the band alone leaves the light out, and says so.
+    banded = plane(carrier, np.where(grid.active_mask, given, 0.0))
+    with pytest.raises(CouplingError, match="metric is not evaluated"):
+        banded.energy()
+
+
 def test_bare_mode_powers_are_measured_in_every_bin():
     plane = modal_plane()
     everywhere = dataclasses.replace(plane, samples=np.ones_like(plane.samples))
