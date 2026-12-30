@@ -7,7 +7,5 @@ moves a Cartesian or line field by the shift into the port's window, so a displa
 couples alike whether the plane holds its displacement or shows it, warns
 (`OffAxisWarning`) where such a beam lies off a guide's axis, and refuses a shift held by
 a radial or modal plane. `CouplingReport` gains `offset` and `radius`, the beam's distance
-from the port's axis and its rms radius, and prints them; the report is part of the record of
-a run made with `from_waveguide(incident=...)`, so such a run saved before does not resume
-(SEP 62 sections 4.7 and 4.8). An element of your own can move the plane on by reporting
-`axial_advance` in its diagnostics.
+from the port's axis and its rms radius, and prints them (SEP 62 sections 4.7 and 4.8). An
+element of your own can move the plane on by reporting `axial_advance` in its diagnostics.
