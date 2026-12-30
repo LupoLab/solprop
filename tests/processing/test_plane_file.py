@@ -171,9 +171,40 @@ def test_a_general_plane_keeps_its_nodal_fields(tmp_path):
 def test_a_dense_metric_comes_back(tmp_path):
     plane = _bare_plane()
     n_omega = plane.grid.n_omega
-    dense = PlaneMetric("dense", matrix=np.ones((1, 1, n_omega), dtype=complex))
-    with_dense = dataclasses.replace(plane, metric=dense)
-    assert_same_plane(round_trip(with_dense, tmp_path), with_dense)
+    matrix = np.ones((1, 1, n_omega), dtype=complex)
+    for name, covered in (("stated", None), ("guide", plane.grid.active_mask[None])):
+        dense = PlaneMetric("dense", matrix=matrix, covered=covered)
+        with_dense = dataclasses.replace(plane, metric=dense)
+        folder = tmp_path / name
+        folder.mkdir()
+        assert_same_plane(round_trip(with_dense, folder), with_dense)
+
+
+def test_an_older_file_s_gram_is_read_as_a_guide_s(tmp_path):
+    # Written before a Gram recorded where it was evaluated: the identity's row is a
+    # filling, unless a channel has it in every bin.
+    plane = _bare_plane()
+    n_omega = plane.grid.n_omega
+    samples = np.repeat(plane.samples, 2, axis=0)
+    band = plane.grid.active_mask
+    overlapping = np.repeat(np.eye(2, dtype=complex)[:, :, None], n_omega, axis=2)
+    stated = overlapping.copy()
+    overlapping[0, 1, band] = overlapping[1, 0, band] = 0.1
+    for name, matrix, expected in (
+        ("guide", overlapping, np.repeat(band[None], 2, axis=0)),
+        ("stated", stated, None),
+    ):
+        metric = PlaneMetric("dense", matrix=matrix)
+        path = tmp_path / name
+        save_field_plane(
+            dataclasses.replace(plane, samples=samples, metric=metric), path
+        )
+        with h5py.File(path, "r+") as file:
+            group = file["metric"]
+            scalars = json.loads(str(group.attrs["scalars"]))
+            del scalars["covered"]
+            group.attrs["scalars"] = json.dumps(scalars)
+        assert equal(load_field_plane(path).metric.covered, expected)
 
 
 def test_a_loaded_plane_launches_as_the_original_does(tmp_path):

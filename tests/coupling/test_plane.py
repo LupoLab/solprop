@@ -515,3 +515,16 @@ def test_a_modal_plane_holds_any_number_of_components():
     assert dataclasses.replace(plane, samples=three).energy() == pytest.approx(
         3 * plane.energy(), rel=1e-14
     )
+
+
+def test_a_gram_s_coverage_is_a_mask_of_its_channels_and_bins():
+    matrix = np.ones((2, 2, 5), complex)
+    mask = np.ones((2, 5), bool)
+    covered = PlaneMetric("dense", matrix=matrix, covered=mask).covered
+    assert covered is not None and not covered.flags.writeable
+    mask[:] = False
+    assert np.all(covered)
+    with pytest.raises(CouplingError, match="covered marks the channels"):
+        PlaneMetric("dense", matrix=matrix, covered=np.ones((2, 4), bool))
+    with pytest.raises(CouplingError, match="covered marks the channels"):
+        PlaneMetric("identity", covered=mask)

@@ -231,7 +231,7 @@ def _within_tables(plane: FieldPlane) -> FieldPlane:
 
     The direct sum of a cut record puts light in bins that were dark, and a metric or
     profiles kept from the source grid may never have been evaluated there. What a table
-    covers is read from the table, so that it holds after several conversions or a file.
+    covers is part of it, so that it holds after several conversions or a file.
     """
     metric, profiles = plane.metric, plane.profiles
     light = _column_weights(plane)[:, None] * np.sum(np.abs(plane.samples) ** 2, axis=1)
@@ -257,23 +257,15 @@ def _within_tables(plane: FieldPlane) -> FieldPlane:
 
 
 def _covered(metric: PlaneMetric) -> np.ndarray | None:
-    """Return where a tabulated metric was evaluated; None for one without a table.
+    """Return where a tabulated metric was evaluated; None for everywhere.
 
     - Returns: a boolean per bin of all columns, shape ``(1, n_omega)``, for an
-      admittance, and per channel and bin for a Gram.
+      admittance, and per channel and bin for a Gram, as it records it.
     """
     if metric.admittance is not None:
         # A column alone may be zero where it does not propagate, but not all of them.
         return np.any(metric.admittance != 0.0, axis=0)[None]
-    if metric.matrix is None:
-        return None
-    # A guide's Gram has the identity's row for a channel where it is not evaluated
-    # (solprop.translate.modal_tables.band_metric). In every bin, it is a statement.
-    matrix = metric.matrix
-    empty = np.all(matrix == 0.0, axis=1)
-    filled = np.all(matrix == np.eye(matrix.shape[0])[:, :, None], axis=1)
-    filled &= ~np.all(filled, axis=1, keepdims=True)
-    return ~(empty | filled)
+    return metric.covered
 
 
 def _beyond_reason(metric: PlaneMetric, share: float) -> str:

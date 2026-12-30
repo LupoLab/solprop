@@ -4044,6 +4044,8 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     share of the light's energy in either medium, and `FreeSpace` counts the light that leaves the time
     window by its axial flux. They weighed p light too low, by $\cos\theta$ and $\cos^2\theta$: a
     steep wave could pass in the wrong medium or leave the window unnoticed.
+  - A guide's Gram carries where the guide was evaluated. `regrid` read that from its identity rows, and
+    so dropped a Gram that is the identity in one lit bin.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     [#1085](https://github.com/LupoLab/solprop/issues/1085).

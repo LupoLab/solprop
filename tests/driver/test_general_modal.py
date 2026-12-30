@@ -88,6 +88,7 @@ from solprop.pulses import GaussianPulse, PlanarPulse, SpatialPulse
 from solprop.stats import StatsSpec, analytic_field, energy, physical_energy
 from solprop.stepper import FixedSchedule, Multistep
 from solprop.translate.coupled import metric_at
+from solprop.translate.coupling import port_metric
 from solprop.translate.general import (
     general_modal_route,
     interpolated_gram,
@@ -625,6 +626,35 @@ def account(simulation) -> CouplingReport:
     report = simulation.configuration["launch"]
     assert isinstance(report, CouplingReport)
     return report
+
+
+@INCIDENT_FILTER
+def test_a_port_s_gram_says_where_the_guide_was_evaluated(incident_circular, grid):
+    problem = launched(incident_circular, grid, incident_beam(3e-6)).translate()
+    metric = port_metric(problem, grid, 0.0)
+    low, high = incident_circular.sampling.omega_span
+    band = (grid.omega >= low) & (grid.omega <= high)
+    assert metric.matrix is not None and metric.covered is not None
+    assert 0 < np.count_nonzero(band) < grid.n_omega
+    assert np.array_equal(metric.covered, [band, band])
+    assert np.array_equal(
+        metric.matrix[:, :, ~band],
+        np.repeat(np.eye(2)[:, :, None], np.count_nonzero(~band), axis=2),
+    )
+    # A channel absent below its limit is left out there alone.
+    tables = problem.transform.modal_tables
+    assert tables is not None
+    limit = float(np.median(grid.omega[band]))
+    valid = np.array(tables.valid)
+    valid[:, 1] &= tables.omega_fine >= limit
+    transform = dataclasses.replace(
+        problem.transform, modal_tables=dataclasses.replace(tables, valid=valid)
+    )
+    route = dataclasses.replace(problem.route, transform=transform)
+    absent = dataclasses.replace(problem, route=route)
+    partial = port_metric(absent, grid, 0.0).covered
+    assert partial is not None
+    assert np.array_equal(partial, [band, band & (grid.omega >= limit)])
 
 
 @INCIDENT_FILTER

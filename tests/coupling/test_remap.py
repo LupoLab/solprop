@@ -552,18 +552,24 @@ def _guided(grid, kind):
         # The identity where the guide was not evaluated, off its band.
         gram = np.repeat(np.eye(2, dtype=complex)[:, :, None], grid.n_omega, axis=2)
         gram[0, 1, band] = gram[1, 0, band] = 0.1
-        return dataclasses.replace(plane, metric=PlaneMetric("dense", matrix=gram))
+        covered = np.repeat(band[None], 2, axis=0)
+        metric = PlaneMetric("dense", matrix=gram, covered=covered)
+        return dataclasses.replace(plane, metric=metric)
     modes = [MarcatiliMode(75e-6, "Ar", 1.0, m=m) for m in (1, 2)]
     return dataclasses.replace(plane, profiles=ScalarModeBasis.from_modes(modes, grid))
 
 
-@pytest.mark.parametrize("widened", [False, True])
-def test_a_guide_s_tables_are_not_kept_for_light_beyond_them(widened):
+@pytest.mark.parametrize("way", ["at once", "widened", "from a file"])
+def test_a_guide_s_tables_are_not_kept_for_light_beyond_them(way, tmp_path):
     narrow, wide = _two_bands()
     gram, profiled = (_at_the_edge(_guided(narrow, k)) for k in ("gram", "profiles"))
-    if widened:
+    if way != "at once":
         gram, profiled = (regrid(plane, wide)[0] for plane in (gram, profiled))
         assert gram.metric.kind == "dense" and profiled.profiles is not None
+    if way == "from a file":
+        for name, plane in (("gram", gram), ("profiles", profiled)):
+            save_field_plane(plane, tmp_path / name)
+        gram, profiled = (load_field_plane(tmp_path / k) for k in ("gram", "profiles"))
     moved, report = _half_cut(gram, wide)
     assert moved.metric.kind == "unknown" and report.energy_out is None
     with pytest.raises(CouplingError, match="Gram"):
@@ -574,8 +580,23 @@ def test_a_guide_s_tables_are_not_kept_for_light_beyond_them(widened):
     assert "profiles left out" in moved.provenance.history[-1]
 
 
+@pytest.mark.parametrize("record", ["evaluated", "stated"])
+def test_a_gram_that_is_the_identity_in_one_bin_is_kept(record):
+    # Two modes may be orthogonal at one frequency and overlap at the others.
+    narrow, _ = _two_bands()
+    plane = _at_the_edge(_guided(narrow, "gram"))
+    lit = int(np.flatnonzero(np.any(plane.samples, axis=(0, 1)))[0])
+    matrix = np.array(plane.metric.matrix)
+    matrix[:, :, lit] = np.eye(2)
+    covered = plane.metric.covered if record == "evaluated" else None
+    metric = PlaneMetric("dense", matrix=matrix, covered=covered)
+    plane = dataclasses.replace(plane, metric=metric)
+    moved, report = regrid(plane, narrow, phase=0.2)
+    assert report.method == "direct" and moved.metric is metric
+    assert report.energy_out == pytest.approx(plane.energy(), rel=1e-12)
+
+
 def test_a_stated_gram_covers_every_bin():
-    # The identity in every bin is a statement, not a filling.
     narrow, wide = _two_bands()
     ones = PlaneMetric("dense", matrix=np.ones((1, 1, narrow.n_omega), complex))
     plane = _at_the_edge(plane_of(gaussian(), narrow, metric=ones))

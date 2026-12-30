@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Literal, cast
 
 import numpy as np
-from jaxtyping import Complex, Float, Inexact
+from jaxtyping import Bool, Complex, Float, Inexact
 
 from solprop import fourier
 from solprop._identity import canonical_digest
@@ -723,12 +723,17 @@ class PlaneMetric:
     space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or None, optional
         The transverse grid of the columns, whose wave vectors give the axial field;
         exactly for ``admittance``.
+    covered : numpy.ndarray or None, optional
+        Where a ``dense`` metric's guide was evaluated, boolean, shape ``(n_modes,
+        n_omega)``. Elsewhere `matrix` holds a filling, the identity's row
+        (:func:`~solprop.translate.modal_tables.band_metric`), and measures nothing.
+        None, the default, for a matrix that is stated in every bin.
 
     Raises
     ------
     CouplingError
-        If the parts present are not the ones `kind` names, or an unknown metric
-        gives no reason.
+        If the parts present are not the ones `kind` names, an unknown metric gives no
+        reason, or `covered` is not a mask of the matrix's channels and bins.
     """
 
     kind: MetricKind
@@ -739,6 +744,7 @@ class PlaneMetric:
     flux: SpatialFlux | None = None
     reason: str = ""
     space: RadialGrid | FreeGrid | None = None
+    covered: Bool[np.ndarray, "n_modes_covered n_omega_covered"] | None = None
 
     def __post_init__(self) -> None:
         """Own the arrays and check the parts are the ones the kind names."""
@@ -767,6 +773,17 @@ class PlaneMetric:
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, finite_copy(value, dtype, name))
+        if self.covered is None:
+            return
+        covered = np.array(self.covered, dtype=bool)
+        if self.matrix is None or covered.shape != self.matrix.shape[1:]:
+            msg = (
+                "covered marks the channels and bins of a dense metric's matrix, got "
+                f"shape {covered.shape} for a {self.kind} metric"
+            )
+            raise CouplingError(msg)
+        covered.setflags(write=False)
+        object.__setattr__(self, "covered", covered)
 
     @classmethod
     def from_flux(cls, flux: SpatialFlux) -> "PlaneMetric":

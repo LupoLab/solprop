@@ -168,7 +168,9 @@ energy metric evaluated again there, from its medium. Without the medium, as in 
 loaded from a file, the metric is a table, as a guide's Gram and a modal plane's profiles always
 are. On the same time samples a table is kept if it covers all the light of the result. A cut in
 time can spread light to colours it does not cover: the metric is then `unknown`, which refuses
-an energy and says why, or the profiles are left out.
+an energy and says why, or the profiles are left out. A guide's Gram carries the channels and
+bins where the guide was evaluated, `plane.metric.covered`, also through a file; one you state
+yourself, `PlaneMetric("dense", matrix=...)`, covers every bin unless you say otherwise.
 
 ```python
 from solprop.coupling import regrid

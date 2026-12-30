@@ -56,6 +56,7 @@ __all__ = [
     "frame_record",
     "guide_contrast",
     "input_port",
+    "modal_plane_metric",
     "port_metric",
     "step_index_frequency",
 ]
@@ -163,6 +164,36 @@ def _antiderivative(values: PiecewiseChebyshev) -> dict[str, object]:
     }
 
 
+def modal_plane_metric(problem: PropagationProblem, z: float) -> PlaneMetric:
+    """Return the metric of a translated modal problem's coefficients at a plane.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated problem.
+    z : float
+        The plane's position, m.
+
+    Returns
+    -------
+    solprop.coupling.PlaneMetric
+        The optics-convention Gram ``conj(W)`` of a basis that declares one, with the
+        channels and bins where the guide's table was evaluated, and the identity for
+        true-power coefficients otherwise.
+    """
+    matrix = metric_at(problem.linear.modal_metric, z)
+    if matrix is None:
+        return PlaneMetric("identity")
+    tables = problem.transform.modal_tables
+    covered = None
+    if tables is not None:
+        # Tabulated on the fine grid. Off it the Gram is filled with the identity.
+        covered = np.all(tables.valid, axis=0)[:, problem.grids.crop_index]
+    # The state is internal-convention; a plane's samples are optics-convention, a
+    # conjugation away, so the same quadratic form takes conj(W).
+    return PlaneMetric("dense", matrix=np.conj(matrix), covered=covered)
+
+
 def port_metric(
     problem: PropagationProblem,
     grid: TimeGrid,
@@ -204,12 +235,7 @@ def port_metric(
             scale=0.5 * EPS0 * C,
             space=space,
         )
-    matrix = metric_at(problem.linear.modal_metric, z)
-    if matrix is None:
-        return PlaneMetric("identity")
-    # The state is internal-convention; a plane's samples are optics-convention, a
-    # conjugation away, so the same quadratic form takes conj(W).
-    return PlaneMetric("dense", matrix=np.conj(matrix))
+    return modal_plane_metric(problem, z)
 
 
 def input_port(
