@@ -442,8 +442,9 @@ def test_light_off_the_plane_s_own_band_is_refused_or_counted(target):
     narrow, _ = _two_bands()
     lit = _between()
     plane = _spatial(narrow, lit)
-    # The plane has no medium there, and does not see the light it holds.
-    assert plane.energy() == _spatial(narrow).energy()
+    # The plane has no medium there, and says so rather than leave the light out.
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        plane.energy()
     with pytest.raises(CouplingError, match="the plane's own active band"):
         regrid(plane, target)
     moved, report = regrid(plane, target, crop_band=True)
@@ -452,7 +453,10 @@ def test_light_off_the_plane_s_own_band_is_refused_or_counted(target):
     assert_allclose(
         moved.samples, clean.samples, rtol=0, atol=reference_budget(plane, target)
     )
-    assert report.energy_out == pytest.approx(plane.energy(), rel=1e-10)
+    inside = _spatial(narrow).energy()
+    assert (report.energy_in, report.energy_out) == pytest.approx(
+        (inside, inside), rel=1e-10
+    )
     weights = plane.metric.weights
     assert weights is not None
     power = np.einsum("j,jpk->k", weights, np.abs(plane.samples) ** 2)

@@ -515,7 +515,13 @@ def regrid(
     )
     # A copy adds no light, so a table that covered the source's covers it still.
     moved = moved if report_method == "copy" else _within_tables(moved)
-    energy_in = None if plane.metric.kind == "unknown" else plane.energy()
+    # The metric's own sum: the plane refuses one that leaves out light off its band,
+    # which is counted here as removed.
+    energy_in = (
+        None
+        if plane.metric.kind == "unknown"
+        else float(np.sum(plane.metric.spectral_energy(plane.samples, source_grid)))
+    )
     energy_out = None if moved.metric.kind == "unknown" else moved.energy()
     report = RegridReport(
         report_method,

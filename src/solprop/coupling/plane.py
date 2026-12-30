@@ -1534,6 +1534,15 @@ class FieldPlane:
             raise CouplingError(msg)
         return self.samples * self.reference.factor(self.omega)[None, None, :]
 
+    def _refuse_unmeasured(self) -> None:
+        """Refuse an energy that would leave out light outside the plane's own band."""
+        # The rule of couple and transport; its module imports this one.
+        from solprop.coupling.port import own_band_refusal  # noqa: PLC0415 - as said
+
+        refusal = own_band_refusal(self)
+        if refusal is not None:
+            raise CouplingError(refusal)
+
     def spectral_energy(self) -> Float[np.ndarray, " n_omega"]:
         """Return the energy each bin carries through the plane, J.
 
@@ -1542,7 +1551,15 @@ class FieldPlane:
         numpy.ndarray
             :meth:`PlaneMetric.spectral_energy` of the samples, shape
             ``(n_omega,)``.
+
+        Raises
+        ------
+        CouplingError
+            If the plane's metric is unknown, or the plane holds light outside its
+            grid's active band, where its medium or guide is not evaluated and which
+            the energy would leave out.
         """
+        self._refuse_unmeasured()
         return self.metric.spectral_energy(self.samples, self.grid)
 
     def energy(self) -> float:
@@ -1555,6 +1572,11 @@ class FieldPlane:
         -------
         float
             The sum of :meth:`spectral_energy`; J per metre of y on a line.
+
+        Raises
+        ------
+        CouplingError
+            As :meth:`spectral_energy`.
         """
         return float(np.sum(self.spectral_energy()))
 
@@ -1570,10 +1592,16 @@ class FieldPlane:
         -------
         float
             The per-component energy; J per metre of y on a line.
+
+        Raises
+        ------
+        CouplingError
+            As :meth:`spectral_energy`.
         """
         admittance = self.metric.admittance
         if admittance is None:
             return self.energy()
+        self._refuse_unmeasured()
         return float(
             np.sum(self.metric._component_energy(self.samples, self.grid, admittance))
         )

@@ -24,6 +24,7 @@ from solprop.coupling import (
     lattice_identity,
     modal_basis_identity,
     reference_at,
+    regrid,
     space_record,
 )
 from solprop.coupling.plane import finite_copy, light_in_another_medium
@@ -553,3 +554,37 @@ def test_a_gram_s_coverage_is_a_mask_of_its_channels_and_bins():
         PlaneMetric("dense", matrix=matrix, covered=np.ones((2, 4), bool))
     with pytest.raises(CouplingError, match="covered marks the channels"):
         PlaneMetric("identity", covered=mask)
+
+
+@pytest.mark.parametrize("carrier", [340e-9, 800e-9, 4e-6])
+def test_an_energy_does_not_leave_out_light_off_the_plane_s_own_band(carrier):
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (410e-9, 1.778e-6), 200e-15)
+
+    def beam(r, omega):
+        width = 30e-15 / (2 * np.sqrt(np.log(2)))
+        spectrum = np.exp(-(((omega - 2 * np.pi * C / carrier) * width) ** 2) / 2)
+        return np.exp(-((r / 50e-6) ** 2))[:, None] * spectrum
+
+    plane = FieldPlane.from_analytic(
+        grid,
+        PlaneGeometry(0.0),
+        beam,
+        space=RadialGrid(300e-6, 64),
+        medium=SpatialMedium("Ar", 1.0),
+    )
+    kept, report = regrid(plane, grid, crop_band=True)
+    if carrier == 800e-9:
+        assert plane.energy() == pytest.approx(kept.energy(), rel=1e-9)
+        return
+    for read in (plane.energy, plane.spectral_energy, plane.component_energy):
+        with pytest.raises(CouplingError, match="its own grid's active band"):
+            read()
+    # What a conversion measures is the light in the band, and it says what it removes.
+    assert report.energy_in == pytest.approx(kept.energy(), rel=1e-12)
+    assert report.band_loss > 0.1
+
+
+def test_bare_mode_powers_are_measured_in_every_bin():
+    plane = modal_plane()
+    everywhere = dataclasses.replace(plane, samples=np.ones_like(plane.samples))
+    assert everywhere.energy() > 0
