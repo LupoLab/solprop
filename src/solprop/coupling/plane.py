@@ -808,6 +808,22 @@ class PlaneMetric:
         covered.setflags(write=False)
         object.__setattr__(self, "covered", covered)
 
+    def _measured(self) -> Bool[np.ndarray, "n_rows n_omega"] | None:
+        """Return where the metric was evaluated; None for everywhere.
+
+        A table that is zero for every column says nothing of the light there, while one
+        column alone may carry no energy.
+
+        - Returns: per bin of all columns, shape ``(1, n_omega)``, for an admittance,
+          and per channel and bin for a Gram.
+        """
+        if self.admittance is not None:
+            return np.any(self.admittance != 0.0, axis=0)[None]
+        if self.matrix is None:
+            return None
+        lit = np.any(self.matrix != 0.0, axis=0)
+        return lit if self.covered is None else lit & self.covered
+
     @classmethod
     def from_flux(cls, flux: SpatialFlux) -> "PlaneMetric":
         """Return the admittance metric of a resolved spatial measure.
@@ -1558,14 +1574,26 @@ class FieldPlane:
         return self.samples * self.reference.factor(self.omega)[None, None, :]
 
     def _refuse_unmeasured(self) -> None:
-        """Refuse an energy that would leave out light outside the plane's own band."""
-        # Both modules import this one.
-        from solprop.coupling.port import own_band_refusal  # noqa: PLC0415 - as said
+        """Refuse an energy that would leave out light where there is no measure."""
+        # The module imports this one.
         from solprop.coupling.remap import DEFAULT_TOLERANCE  # noqa: PLC0415 - as said
 
-        refusal = own_band_refusal(self, DEFAULT_TOLERANCE)
-        if refusal is not None:
-            raise CouplingError(refusal)
+        measured = self.metric._measured()
+        if measured is None:
+            return
+        power = np.sum(np.abs(self.samples) ** 2, axis=1)
+        total = float(np.sum(power))
+        beyond = float(np.sum(power, where=~measured))
+        if beyond > DEFAULT_TOLERANCE * total:
+            msg = (
+                f"{beyond / total:.3e} of the field plane lies where its metric is "
+                "not evaluated, and its energy would leave that light out: "
+                "a medium or a guide is evaluated on its own grid's active band only. "
+                "Build the plane on a grid whose band holds the light, or remove it "
+                "and see how much it was, "
+                "solprop.coupling.regrid(plane, grid, crop_band=True)"
+            )
+            raise CouplingError(msg)
 
     def spectral_energy(self) -> Float[np.ndarray, " n_omega"]:
         """Return the energy each bin carries through the plane, J.
@@ -1581,9 +1609,10 @@ class FieldPlane:
         CouplingError
             If the plane's metric is unknown, or more than
             :data:`~solprop.coupling.remap.DEFAULT_TOLERANCE` (1e-10) of the plane's
-            squared samples lies outside its grid's active band, where its medium or
-            guide is not evaluated. The energy leaves that light out, so that a
-            smaller share is only missing from it.
+            squared samples lies where the metric is not evaluated: outside its grid's
+            active band for one from a medium or a guide. A smaller share is only
+            missing from the energy. An index given in every bin, and the identity of
+            mode powers, leave nothing out.
         """
         self._refuse_unmeasured()
         return self.metric.spectral_energy(self.samples, self.grid)

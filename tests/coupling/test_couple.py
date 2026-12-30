@@ -917,6 +917,36 @@ def test_a_weakly_guiding_fibre_pair_is_admitted_within_its_envelope():
         )
 
 
+def test_a_beam_given_with_its_index_is_coupled_beyond_its_own_grid_s_band(port):
+    # The port's index is given in the port's band; the plane's own ends at 790 nm.
+    wide = port.grid
+    collar = dataclasses.replace(
+        wide.omega_collar,
+        one_high=2 * math.pi * C / 800e-9,
+        zero_high=2 * math.pi * C / 790e-9,
+    )
+    narrow = dataclasses.replace(wide, omega_collar=collar)
+    planes = [
+        FieldPlane.from_analytic(
+            grid,
+            PlaneGeometry(0.0),
+            radial_beam(wide, 48e-6),
+            space=RadialGrid(400e-6, 256),
+            index=np.asarray(port.reference_index),
+        )
+        for grid in (narrow, wide)
+    ]
+    dark = ~narrow.active_mask & wide.active_mask
+    assert np.sum(np.abs(planes[0].samples[..., dark]) ** 2) > 0.1 * np.sum(
+        np.abs(planes[0].samples) ** 2
+    )
+    model = CouplingModel("scalar_paraxial", model_error=0.1)
+    ours, theirs = (couple(plane, port, model=model) for plane in planes)
+    assert np.array_equal(ours.launch.samples, theirs.launch.samples)
+    assert ours.report.efficiency == theirs.report.efficiency
+    assert planes[0].energy() == planes[1].energy()
+
+
 def test_a_beam_into_a_weakly_guiding_fibre_is_admitted_within_its_envelope():
     """A Gaussian beam into a step-index fibre: the LP01 overlap and its envelope.
 

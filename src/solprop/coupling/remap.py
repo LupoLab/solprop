@@ -42,7 +42,7 @@ from solprop.coupling.plane import (
     PlaneReference,
     lattice_identity,
 )
-from solprop.coupling.port import evaluated_on_band
+from solprop.coupling.port import evaluated_bins
 from solprop.exceptions import CouplingError
 from solprop.grid import LineGrid, TimeGrid
 from solprop.spatial import SpatialFlux
@@ -89,9 +89,10 @@ class RegridReport(Displayed):
         Share of the record norm outside the target window after the shift.
     band_loss : float
         Share of the record norm outside the target's active band, with what a record
-        cut at its window's edge spreads there, or, unless the plane holds bare mode
-        powers, outside its own. An admittance or Gram metric counts none of the latter
-        in `energy_in`.
+        cut at its window's edge spreads there, or where the plane's medium, guide or
+        metric is not evaluated: outside its own band, but for bare mode powers and an
+        index given in every bin. `energy_in` counts the light that the metric measures:
+        none of the latter for a medium or a Gram, all of it for mode powers.
     edge_share : float
         Share of the record norm inside the source's temporal collar.
     truncated : bool
@@ -239,7 +240,7 @@ def _within_tables(plane: FieldPlane) -> FieldPlane:
     light = _column_weights(plane)[:, None] * np.sum(np.abs(plane.samples) ** 2, axis=1)
     allowed = DEFAULT_TOLERANCE * float(np.sum(light))
     live = metric.flux is not None and metric.flux.medium is not None
-    covered = None if live else _covered(metric)
+    covered = None if live else metric._measured()
     if covered is not None:
         beyond = float(np.sum(light, where=~covered))
         if beyond > allowed:
@@ -256,18 +257,6 @@ def _within_tables(plane: FieldPlane) -> FieldPlane:
     return dataclasses.replace(
         plane, metric=metric, profiles=profiles, provenance=provenance
     )
-
-
-def _covered(metric: PlaneMetric) -> np.ndarray | None:
-    """Return where a tabulated metric was evaluated; None for everywhere.
-
-    - Returns: a boolean per bin of all columns, shape ``(1, n_omega)``, for an
-      admittance, and per channel and bin for a Gram, as it records it.
-    """
-    if metric.admittance is not None:
-        # A column alone may be zero where it does not propagate, but not all of them.
-        return np.any(metric.admittance != 0.0, axis=0)[None]
-    return metric.covered
 
 
 def _check_options(tolerance: float, method: str) -> None:
@@ -442,11 +431,7 @@ def regrid(
     # Parseval on the source lattice: sum_j |a_j|^2 dt = (dt/N) sum_k |q s|^2.
     record_norm = total_bins * source_grid.dt / source_grid.n_t
     in_target = _within_band(grid, source_grid.omega)
-    measured = (
-        _within_band(source_grid, source_grid.omega)
-        if evaluated_on_band(plane)
-        else np.ones(source_grid.n_omega, dtype=bool)
-    )
+    measured = evaluated_bins(plane)
     band_loss, off_target, unmeasured = (
         0.0 if total_bins == 0.0 else float(np.sum(per_bin[~kept]) / total_bins)
         for kept in (in_target & measured, in_target, measured)
@@ -530,8 +515,8 @@ def regrid(
     )
     # A copy adds no light, so a table that covered the source's covers it still.
     moved = moved if report_method == "copy" else _within_tables(moved)
-    # The metric's own sum: the plane refuses one that leaves out light off its band,
-    # which is counted here as removed.
+    # The metric's own sum: the plane refuses one that leaves light out, which is
+    # counted here as removed.
     energy_in = (
         None
         if plane.metric.kind == "unknown"

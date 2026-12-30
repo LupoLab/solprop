@@ -188,9 +188,12 @@ def _spectral_values(
 def _real_spectral_values(
     values: float | _SpectralFunction, omega: Float[np.ndarray, " n_band"], name: str
 ) -> Float[np.ndarray, " n_band"]:
-    """Evaluate a real quantity on the band, as :func:`_spectral_values` does."""
+    """Evaluate a real quantity on the band, as :func:`_spectral_values` does.
+
+    The product of an amplitude and its conjugate has an imaginary part of rounding.
+    """
     array = _spectral_values(values, omega, name)
-    if np.any(np.imag(array) != 0):
+    if np.any(np.abs(np.imag(array)) > 8 * np.finfo(float).eps * np.abs(array)):
         msg = f"{name} must be real"
         raise CouplingError(msg)
     return np.real(array)
@@ -473,7 +476,9 @@ class ThinLens:
     ----------
     focal_length : float or callable
         Focal length in m, finite and nonzero (negative diverges), or a function of
-        positive angular frequency in rad/s returning it per band bin.
+        positive angular frequency in rad/s returning it per band bin. The real part
+        of a complex value is taken, so that a function may use a glass's complex
+        index; the glass's absorption is not applied.
     model_error : float
         Required thin-screen budget in (0, 1).
     axis : {'x', 'y'} or None
@@ -528,7 +533,8 @@ class ThinLens:
         at = _window_centre(state, self.centre, "lens")
         band = band_mask(state.grid)
         omega = state.grid.omega[band]
-        focal = _real_spectral_values(self.focal_length, omega, "focal_length")
+        # An index of a glass that absorbs is complex, and so is a focal length from it.
+        focal = np.real(_spectral_values(self.focal_length, omega, "focal_length"))
         if np.any(focal == 0):
             msg = "a thin lens needs a nonzero focal length on every band bin"
             raise CouplingError(msg)
