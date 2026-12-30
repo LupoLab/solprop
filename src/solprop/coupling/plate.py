@@ -218,8 +218,9 @@ class LinearPlate:
     - ``wrap_share_space``, the input that the modes' shifts at the beam's centre carry
       past the window's edge; ``delay_wrap_share`` and ``shift_wrap_share_x`` and
       ``_y``, the energy that leaves the window when every wave moves by its own delay
-      and shift, by its split into the two modes on entry: with Fresnel faces wrong by
-      about the relative difference of their transmittances; ``edge_share`` of the
+      and shift, by its split into the two modes on entry and without the faces' own
+      losses: with Fresnel faces wrong by about the relative difference of their
+      transmittances; ``edge_share`` of the
       output; and ``solved_samples``;
     - on a radial plane only, ``radial_error_estimate``, the rms relative field error,
       the ``radial_azimuths`` a ring behind it, and ``walkoff_over_radius_slow`` and
@@ -324,7 +325,8 @@ class LinearPlate:
             more than 1e-4 of the energy is light that the plate cannot carry; or if
             the output fills the window's outer band.
         CrystalError
-            If the plate does not carry the central wave at the carrier; if `reference`
+            If the plate has no index at the grid's reference wavelength, or does not
+            carry the central wave there; if `reference`
             names no mode there; or if a medium has no index where there is light.
 
         Warns
@@ -338,7 +340,7 @@ class LinearPlate:
         """
         self._check_plane(state)
         space, omega0 = state.space, float(state.grid.omega0)
-        frame = self._frame(self._solver.centre(omega0), omega0, space)
+        frame = self._frame(self._centre(omega0), omega0, space)
         light = _Light.of(state)
         solvable = self._solvable(light)
         self._check_losses(light, solvable.bins)
@@ -463,6 +465,24 @@ class LinearPlate:
             if self.displacement == "window" or max(map(abs, moved)) <= _UNMOVED
             else moved,
         )
+
+    def _centre(self, omega0: float) -> PlateCentre:
+        """Return the plate's modes at the carrier; refuse one outside its models."""
+        wavelength = 2 * np.pi * C / omega0
+        if isinstance(self.medium, CrystalMedium):
+            for model in self.medium.permittivity:
+                shortest, longest = model.wavelength_range
+                if not shortest <= wavelength <= longest:
+                    msg = (
+                        f"{self.label}: the grid's reference wavelength, "
+                        f"{1e9 * wavelength:.4g} nm, is outside the range of "
+                        f"{model.name}, {1e9 * shortest:.4g} to "
+                        f"{1e9 * longest:.4g} nm. The plate's delay and shift are "
+                        "given there, whether or not there is light: build the "
+                        "plane on a grid referred to a wavelength inside that range"
+                    )
+                    raise CrystalError(msg)
+        return self._solver.centre(omega0)
 
     def _check_losses(self, light: "_Light", bins: np.ndarray) -> None:
         """Refuse absorption that the faces, which take real indices, do not model.
@@ -859,6 +879,8 @@ class LinearPlate:
         if self.displacement == "recentre":
             # This moves the beam; the other two store one light in two ways.
             parts.append("displacement=recentre")
+        if self.content_floor > 0:  # it removes light
+            parts.append(f"content_floor={self.content_floor:g}")
         return f"LinearPlate({', '.join(parts)})"
 
 
@@ -1224,7 +1246,11 @@ class _Waves:
         )
         passed *= energy / size
         axes = (waves.transverse @ optics[..., None])[..., 0] / np.sqrt(size)[:, None]
-        moves.field[column, :, at] = axes * np.sqrt(passed)[:, None]
+        # As if the faces let all the light in and out. Behind a Fresnel exit the two
+        # modes need not be orthogonal: `passed` then beats with frequency at their
+        # delay, and its root would write echoes into the record that no field has.
+        carried = waves.live * waves.attenuation[:, 0] * np.sqrt(energy)
+        moves.field[column, :, at] = axes * carried[:, None]
         moves.direction[column, at] = waves.direction
         moves.retardance[column, at] = waves.phase[:, 0] - waves.phase[:, 1]
         assert waves.delay is not None and waves.shift is not None
