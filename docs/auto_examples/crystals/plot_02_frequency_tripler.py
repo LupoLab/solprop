@@ -459,13 +459,13 @@ def estimated_width(plane, length):
     """Return the 266 nm duration that the group delays alone would give, s."""
     fine = np.linspace(-200e-15, 200e-15, 4001)
     exponent = np.zeros((201, fine.size))
-    ahead = np.linspace(0.0, length, 201)[:, None]  # the crystal still to come
+    crossed = np.linspace(0.0, length, 201)[:, None]  # from the entrance
     for name, late, delay in (
         ("800 nm", 0.0, tripling.group_delay[0]),
         ("400 nm", delay_of_400(plane), tripling.group_delay[1]),
     ):
         duration = width(plane.grid.t, power(plane, name).sum(axis=0))
-        slip = (tripling.group_delay[2] - delay) * ahead
+        slip = (tripling.group_delay[2] - delay) * crossed
         exponent += 2 * math.log(2) * ((fine - late + slip) / duration) ** 2
     return width(fine, np.exp(-exponent).sum(axis=0) ** 2)
 
