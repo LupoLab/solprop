@@ -1,1 +1,0 @@
-`FreeSpace` measures the light whose rays leave the space window by its energy, in `wrap_share`, in the refusal above `sampling_tolerance` and in the report's `numerical_error`. It weighed light at an angle θ too low by cos θ if polarised in its plane of incidence, and too high by as much if polarised across it. At small angles nothing changes.
