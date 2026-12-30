@@ -43,6 +43,7 @@ from solprop.exceptions import (
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.optics import GratingPair, TaylorPhase, littrow_angle
+from solprop.physdata import fused_silica
 from solprop.processing import field_plane
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium, aperture_profile
@@ -584,7 +585,6 @@ def test_a_gap_s_phase_needs_its_delay(small):
     [
         (Aperture(-1e-4, 0.5), "half-width must be finite and positive"),
         (Aperture(float("nan"), 0.5), "half-width must be finite and positive"),
-        (ThinLens(lambda _: 1 + 1j, 0.5), "focal_length must be real"),
         (
             SpectralTransfer(
                 TaylorPhase((0.0, 0.0, 1e-29), 800e-9), efficiency=lambda _: 0.5 + 0.4j
@@ -597,6 +597,34 @@ def test_a_gap_s_phase_needs_its_delay(small):
 def test_an_element_refuses_a_value_of_the_wrong_kind(small, element, said):
     with pytest.raises(CouplingError, match=said):
         transport(small, [element])
+
+
+def test_a_lens_takes_its_focal_length_from_a_glass_s_complex_index(small):
+    # f = R / (n - 1); silica's n has its absorption as imaginary part.
+    glass = fused_silica()
+
+    def focal(omega):
+        return 0.0458 / (glass.index(omega) - 1)
+
+    assert np.any(np.imag(focal(small.grid.omega[small.grid.active_mask])) != 0)
+    lensed, plain = (
+        transport(small, [ThinLens(one, 0.5)])[0]
+        for one in (focal, lambda omega: np.real(focal(omega)))
+    )
+    assert np.array_equal(lensed.samples, plain.samples)
+
+
+def test_an_efficiency_formed_from_an_amplitude_is_real_to_rounding(small):
+    def amplitude(omega):
+        return 0.9 * np.exp(1j * omega * 1e-15)
+
+    def power(omega):
+        # The rounding of t conj(t), whether or not this machine leaves one.
+        return np.abs(amplitude(omega)) ** 2 * (1 + 1e-16j)
+
+    shape = TaylorPhase((0.0, 0.0, 1e-29), 800e-9)
+    after, _ = transport(small, [SpectralTransfer(shape, efficiency=power)])
+    assert after.energy() == pytest.approx(0.81 * small.energy(), rel=1e-12)
 
 
 def test_a_mask_keeps_its_own_samples(small):
