@@ -10,8 +10,9 @@ through ``tdcis_preset`` and compares it with the records the fake-provider test
 use, and it evaluates one call of the tiny argon basis through the binding and again
 directly on the provider, with the rows and the plan the binding asked for, for the
 cubic replacement and for the complement, and it measures the tiny basis's Kerr
-coefficient through the binding and directly. It qualifies nothing about the atomic
-physics.
+coefficient through the binding and directly. The two evaluations are compared within
+a rounding bound: the binding's worker takes the run's thread budget and the direct
+call one thread. It qualifies nothing about the atomic physics.
 """
 
 import json
@@ -19,7 +20,12 @@ import subprocess
 import sys
 
 import pytest
-from tests.driver.test_tdse_hacc_installed import _environment, _provider_installed
+from tests.bounds import fft_bound
+from tests.driver.test_tdse_hacc_installed import (
+    _environment,
+    _march_bound,
+    _provider_installed,
+)
 from tests.hacc_cases import (
     ARGON_MAX_PEAK_INTENSITY,
     ARGON_NUMERICS,
@@ -68,6 +74,11 @@ provider = _pyroraptor._load_provider()
 atom, native, gauge = _pyroraptor._hacc_objects(provider, hacc, basis)
 
 
+def departure(actual, expected):
+    # The largest difference as a fraction of the reference's peak.
+    return float(np.max(np.abs(actual - expected)) / np.max(np.abs(expected)))
+
+
 def call(order, **changes):
     # One call of the binding and the same rows on the provider itself.
     response = argon_response(
@@ -97,13 +108,13 @@ def call(order, **changes):
             direct = plan.evaluate(drive)
     orders = direct.shadow_total_current
     currents = [result.total_current, result.first_order_current]
-    same = [
-        np.array_equal(currents[0][:, span], direct.total_current),
-        np.array_equal(currents[1][:, span], orders[:, 0]),
+    apart = [
+        departure(currents[0][:, span], direct.total_current),
+        departure(currents[1][:, span], orders[:, 0]),
     ]
     if order == 3:
         currents.append(result.third_order_current)
-        same.append(np.array_equal(currents[2][:, span], orders[:, 1]))
+        apart.append(departure(currents[2][:, span], orders[:, 1]))
     outside = np.ones(fields.shape[1], dtype=bool)
     outside[span] = False
     return {
@@ -115,7 +126,8 @@ def call(order, **changes):
         "routes": sorted({str(one.get("shadow_route")) for one in plans.values()}),
         "peaks": [float(np.max(np.abs(one))) for one in currents],
         "outside": float(max(np.max(np.abs(one[:, outside])) for one in currents)),
-        "same": [bool(one) for one in same],
+        "apart": apart,
+        "steps": max(int(one["steps"]) for one in plans.values()),
     }
 
 
@@ -135,12 +147,14 @@ def kerr():
         )
     protocol = json.loads(json.dumps(dataclasses.asdict(direct.protocol)))
     return {
-        "same": [
-            record["gamma_au"] == float(direct.gamma_au),
-            record["alpha_au"] == float(direct.alpha_au),
-            record["residual"] == float(direct.residual),
-            record["protocol"] == protocol,
+        "apart": [
+            abs(record["gamma_au"] / float(direct.gamma_au) - 1.0),
+            abs(record["alpha_au"] / float(direct.alpha_au) - 1.0),
+            abs(record["residual"] - float(direct.residual)),
         ],
+        "same_protocol": record["protocol"] == protocol,
+        "samples": int(direct.protocol.samples),
+        "steps": int(np.ceil((direct.protocol.samples - 1) / direct.protocol.step_au)),
         "keys": sorted(record),
         "protocol": sorted(record["protocol"]),
         "wavelength": record["protocol"]["wavelength"],
@@ -194,15 +208,25 @@ def test_installed_provider_serves_the_argon_preset_and_both_policies_calls():
         assert record["closure"] is True and record["closed"] and all(record["closed"])
         assert all(peak > 0 for peak in record["peaks"]) and record["outside"] == 0.0
         # The binding hands the provider the gated rows of the window and returns
-        # what the provider returns: the path is the same, so the comparison is of
-        # bits.
-        assert all(record["same"]) and len(record["same"]) == (3 if order == 3 else 2)
+        # what the provider returns: the same march evaluated twice, on thread
+        # counts that may differ, so the currents agree within the march's
+        # rounding (check 2 of SEP 56).
+        assert len(record["apart"]) == (3 if order == 3 else 2)
+        assert max(record["apart"]) <= _march_bound(record["steps"])
     assert report["cubic"]["routes"] == ["reduced"]
     # Check 17's provider call: the binding returns the provider's own record, as
     # plain data, for one charged diagnostic call. The numbers of a tiny basis mean
-    # nothing; the comparison is of bits.
+    # nothing. The protocol is copied metadata and is equal; the coefficients are two
+    # evaluations of the same march and fit, so they agree within the rounding of
+    # the march, at every atomic unit of time over the record, and of the transform
+    # of the record. The residual is a ratio of norms of the third-order current, so
+    # the same bound holds for it, enlarged by one plus its own size.
     record = report["kerr"]
-    assert all(record["same"]) and len(record["same"]) == 4
+    assert record["same_protocol"] is True
+    bound = _march_bound(record["steps"]) + fft_bound(record["samples"])
+    gamma, alpha, residual = record["apart"]
+    assert max(gamma, alpha) <= bound
+    assert residual <= bound * (1.0 + record["residual"])
     assert record["keys"] == ["alpha_au", "gamma_au", "protocol", "residual"]
     assert {"wavelength", "step_au", "angular", "samples"} <= set(record["protocol"])
     assert record["wavelength"] == 800e-9
