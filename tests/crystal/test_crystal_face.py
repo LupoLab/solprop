@@ -240,6 +240,15 @@ def test_outside_vectors_refuse_a_negative_index_or_frequency(name, bad):
         outside_vectors(index, omega, np.zeros(1), np.zeros(1))
 
 
+def test_nothing_propagates_where_the_index_is_zero():
+    index, omega = np.array([0.0, 1.5]), np.full(2, OMEGA)
+    for q in (0.0, 1e5):
+        psi, eta, live = outside_vectors(index, omega, np.full(2, q), np.zeros(2))
+        assert live.tolist() == [False, True]
+        assert eta[0] == 0.0 and not np.any(psi[0])
+        assert np.all(np.isfinite(psi)) and np.any(psi[1])
+
+
 def test_vectors_and_maps_vanish_where_the_outside_is_evanescent():
     # Section 4.2: an evanescent column has no equal-flux outside basis. Its vectors
     # and maps are exact zeros, never NaN, while the medium inside (n = 2) propagates.

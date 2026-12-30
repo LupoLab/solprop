@@ -313,7 +313,8 @@ def outside_vectors(
     propagating = np.asarray(k_z_squared > (CUTOFF_COSINE * wavenumber) ** 2)
     k_z = np.sqrt(np.where(propagating, k_z_squared, 1.0))
     eta = np.where(propagating, C * k_z / omega, 0.0)
-    cos_theta = np.where(propagating, k_z / wavenumber, 0.0)
+    # An index of 0 propagates nothing, and is not divided by.
+    cos_theta = np.where(propagating, k_z, 0.0) / np.where(propagating, wavenumber, 1.0)
     s_hat, q_hat = sp_frame(q_x, q_y)
     root = np.sqrt(np.where(propagating, eta, 1.0))
     sign = float(direction)
