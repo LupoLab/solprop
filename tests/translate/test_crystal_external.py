@@ -88,6 +88,7 @@ from solprop.translate.crystal_external import (
     _node_fluence,
     beam_axes,
     central_polarisation,
+    measured_shares_in_band,
     outside_amplitudes,
     outside_group_delay,
     pulse_spectrum,
@@ -2807,9 +2808,14 @@ def test_a_colour_off_the_band_is_not_launched_as_another(how, given_as):
     assert "a member of its own" in str(refused.value)
 
 
-def _lines(*parts: tuple[float, float, float], floor: float = 0.0) -> DataPulse:
-    """Gaussian lines (peak density, wavelength, 1/e width in rad/s) over a floor."""
-    omega = np.linspace(1.2e15, 4.2e15, 6001)
+def _lines(
+    *parts: tuple[float, float, float], floor: float = 0.0, top: float = 4.2e15
+) -> DataPulse:
+    """Gaussian lines (peak density, wavelength, 1/e width in rad/s) over a floor.
+
+    The record ends at `top`, rad/s.
+    """
+    omega = np.arange(1.2e15, top, 5e11)
     density = np.full(omega.size, floor)
     for peak, wavelength, width in parts:
         centre = 2 * math.pi * C / wavelength
@@ -2841,6 +2847,78 @@ def test_a_measured_colour_in_a_sum_is_judged_by_its_whole_light(how):
     noisy = PulseSum((TWO_COLOURS.pulses[0], _lines((1.0, 500e-9, 6e13), floor=1e-2)))
     with pytest.raises(TranslationError, match="active band"):
         _into(_aimed(noisy, how))
+
+
+THIN_PEAK = (1.0, 800e-9, 1e13)
+WIDE_PEAK = (1.0, 800e-9, 6e13)
+STRADDLING = {
+    # Pulse, its two shares, whether its faint light was taken as noise.
+    "faint colour outside": (
+        _lines(THIN_PEAK, (0.09, 500e-9, 3e14)),
+        (1.0, 0.32),
+        True,
+    ),
+    "faint colour inside": (
+        _lines((1.0, 520e-9, 5e12), (0.05, 850e-9, 3e14)),
+        (0.0, 0.75),
+        False,
+    ),
+    # A floor up to 157 nm, most of which lies outside the band.
+    "wide floor": (_lines(WIDE_PEAK, floor=2e-2, top=1.2e16), (1.0, 0.47), True),
+}
+
+
+def _faint(caplog, pulse, how: str) -> list[str]:
+    """The warnings of a pulse's faint light, launched beside 800 nm in a sum."""
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=LAUNCH_LOGGER):
+        _into(_aimed(pulse, how))
+    messages = [one.getMessage() for one in caplog.records]
+    return [one for one in messages if "a tenth of its peak spectral" in one]
+
+
+@pytest.mark.parametrize("how", ["outside", "slow", "fields"])
+@pytest.mark.parametrize("name", STRADDLING)
+def test_faint_light_that_decides_is_warned_about_once(caplog, name, how):
+    pulse, shares, as_noise = STRADDLING[name]
+    found = measured_shares_in_band(pulse, TWO_COLOUR_GRID)
+    assert found is not None
+    # The band's edge falls between two bins.
+    assert found == pytest.approx(shares, abs=0.01)
+    blue = TWO_COLOURS.pulses[0]
+    # Twice in one sum, and one warning.
+    (message,) = _faint(caplog, PulseSum((blue, pulse, pulse)), how)
+    for share in found:
+        assert f"{share:.2g} " in message
+    assert ("taken as noise" in message) == as_noise
+    assert ("taken as part of the pulse" in message) != as_noise
+    assert "whose band holds it" in message and "subtract it" in message
+    # Alone it is scaled as it is, and not judged.
+    assert _faint(caplog, pulse, how) == []
+
+
+@pytest.mark.parametrize("how", ["outside", "slow", "fields"])
+def test_a_pulse_over_a_floor_is_launched_in_silence(caplog, how):
+    blue = TWO_COLOURS.pulses[0]
+    for pulse in (
+        _lines(WIDE_PEAK),
+        _lines(WIDE_PEAK, floor=1e-2),
+        _lines(WIDE_PEAK, floor=1e-2, top=1.2e16),
+    ):
+        shares = measured_shares_in_band(pulse, TWO_COLOUR_GRID)
+        assert shares is not None and min(shares) > 0.5
+        assert _faint(caplog, PulseSum((blue, pulse)), how) == []
+
+
+def test_a_second_colour_above_a_tenth_of_the_peak_is_refused():
+    pulse = _lines(THIN_PEAK, (0.11, 500e-9, 3e14))
+    shares = measured_shares_in_band(pulse, TWO_COLOUR_GRID)
+    assert shares == pytest.approx((0.47, 0.29), abs=0.01)
+    with pytest.raises(TranslationError, match="active band"):
+        _into(_aimed(PulseSum((TWO_COLOURS.pulses[0], pulse)), "outside"))
+    # On a band that holds the colour nothing is left to judge.
+    wide = FieldGrid.from_limits(1e-3, 800e-9, (440e-9, 3.2e-6), 600e-15)
+    assert measured_shares_in_band(pulse, wide) == pytest.approx((1.0, 1.0), abs=1e-6)
 
 
 def test_a_colour_that_the_band_clips_is_cut_as_it_is_alone():

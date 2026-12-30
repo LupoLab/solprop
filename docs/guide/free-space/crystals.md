@@ -246,7 +246,10 @@ each member's carrier inside the active band. A pulse in a sum
 lies outside the band, since its remnant, rescaled, would add to the other colours.
 Launched as a member of its own (`launch + launch`) it is not judged so. Measured data are
 judged by their whole record or by what exceeds a tenth of the peak spectral density,
-whichever has the larger share in the band, so a noise floor does not count against a pulse. The
+whichever has the larger share in the band, so a noise floor does not count against a pulse.
+A faint, broad colour outside the band looks the same as a floor and is taken as one. When the
+two shares lie on either side of one half, the launch logs a warning with both: give a grid whose
+band holds the colour if it is real, or subtract the floor or cut the record if it is noise. The
 transverse content off the sample mask or outside the product box is judged: its share of
 the member's in-band norm may not exceed the budget in force, the larger of
 `launch_budget` and the rounding share $8\,n_{\rm columns}n_\omega\epsilon$ the forming

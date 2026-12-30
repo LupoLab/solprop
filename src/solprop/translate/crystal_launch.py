@@ -211,6 +211,7 @@ from solprop.translate.crystal import (
     product_box,
 )
 from solprop.translate.crystal_external import (
+    measured_shares_in_band,
     outside_amplitudes,
     outside_group_delay,
     pulse_spectrum,
@@ -250,6 +251,9 @@ _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
 
 logger = logging.getLogger(__name__)
+
+_IN_BAND = 0.5
+"""The least share of its energy that a pulse of a sum has in the active band."""
 
 _WRAPPED_SHARE = 1e-4
 """The share of a measured pulse's energy beyond the time window that is warned about.
@@ -378,7 +382,10 @@ def crystal_launch_state(
         The crystal's entrance face, which every member from outside and every field
         plane crosses and no other member does. None (the default) refuses both. A
         warning is logged, once, when more than 1e-4 of the energy of a measured pulse
-        launched through it lies beyond the time window.
+        launched through it lies beyond the time window. Whatever the entrance, another
+        is logged, once, when a measured pulse of a sum has more than half of its energy
+        in the active band only by its light above a tenth of its peak spectral density,
+        or only by its whole record.
     branches : BranchTables or None, optional
         The branch tables of this very run, from an earlier launch into it
         (:func:`~solprop.translate.crystal_assembly.problem_branches`), used and
@@ -567,6 +574,7 @@ def crystal_launch_state(
             "the window",
             latest,
         )
+    _warn_of_faint_light(beams, grid)
     removed = max(account.removed_share for account in accounts)
     realised = LaunchState(
         state,
@@ -651,7 +659,7 @@ def _refuse_off_band(
     A pulse with no light at all is refused later, for that.
     """
     held = share_in_band(_temporal(member), spectrum, run.grid)
-    if held < 0.5:
+    if held < _IN_BAND:
         edges = 2e9 * math.pi * C / np.asarray(run.grid.omega)[run.band]
         msg = (
             f"a pulse in a sum has only {held:.3e} of its energy in the grid's "
@@ -662,6 +670,48 @@ def _refuse_off_band(
             "holds of it to its request"
         )
         raise TranslationError(msg)
+
+
+def _warn_of_faint_light(beams: tuple[LaunchMember, ...], grid: TimeGrid) -> None:
+    """Warn, once, of a measured pulse whose faint light decides that it is in the band.
+
+    Of the pulses of the launch's sums, all admitted: the one whose two shares
+    (:func:`~solprop.translate.crystal_external.measured_shares_in_band`) lie furthest
+    apart, of those with one share below one half.
+    """
+    pulses = (_flattened(_temporal(member)) for member in beams)
+    shares = [
+        measured_shares_in_band(one, grid)
+        for parts in pulses
+        if len(parts) > 1
+        for one in parts
+    ]
+    split = [one for one in shares if one is not None and min(one) < _IN_BAND]
+    if not split:
+        return
+    bright, whole = max(split, key=lambda one: abs(one[0] - one[1]))
+    if whole < bright:
+        taken = (
+            "The light below that tenth was taken as noise. If it is a real colour, "
+            "give a grid whose band holds it; if it is a noise floor, subtract it, or "
+            "cut the record to the pulse"
+        )
+    else:
+        taken = (
+            "The light below that tenth was taken as part of the pulse, and the "
+            "brighter light outside the band is left out. If that is a real colour, "
+            "give a grid whose band holds it; if the faint light is a noise floor, "
+            "subtract it, or cut the record to the pulse, which then lies outside the "
+            "band"
+        )
+    logger.warning(
+        "a measured pulse in a sum has %.2g of its energy in the grid's active band by "
+        "what exceeds a tenth of its peak spectral density, and %.2g by its whole "
+        "record. It was launched with its full requested energy in the band. %s",
+        bright,
+        whole,
+        taken,
+    )
 
 
 def _sum_energy(

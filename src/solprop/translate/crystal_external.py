@@ -80,6 +80,7 @@ from solprop.translate.crystal_face import (
 __all__ = [
     "beam_axes",
     "central_polarisation",
+    "measured_shares_in_band",
     "outside_amplitudes",
     "outside_group_delay",
     "pulse_spectrum",
@@ -400,19 +401,79 @@ def pulse_spectrum(pulse: Pulse, grid: TimeGrid) -> Complex[np.ndarray, " n_omeg
     return spectrum[0, 0]
 
 
+def measured_shares_in_band(pulse: Pulse, grid: TimeGrid) -> tuple[float, float] | None:
+    """Return the two shares of a measured pulse's energy in a grid's active band.
+
+    Read from the data, which are cut to the band as they are built. The first is of
+    what exceeds a tenth of the peak spectral density, so that a noise floor across all
+    frequencies does not count; the second is of the whole record, so that no faint,
+    broad spectrum is left out. The data do not tell a floor from such a spectrum:
+    where the two shares differ much, only their owner can.
+
+    Parameters
+    ----------
+    pulse : Pulse
+        A temporal pulse, not a sum.
+    grid : TimeGrid
+        The run's temporal grid.
+
+    Returns
+    -------
+    tuple of float or None
+        The two shares, in [0, 1]; None for a pulse that is not measured data
+        (:class:`~solprop.pulses.DataPulse`, :class:`~solprop.pulses.TimeDataPulse`).
+
+    Examples
+    --------
+    A narrow line at 800 nm and a fainter, broad one at 500 nm, on a band from 600 nm:
+
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.pulses import DataPulse
+    >>> from solprop.translate.crystal_external import measured_shares_in_band
+    >>> omega = np.linspace(1.2e15, 4.2e15, 6001)
+    >>> line, broad = (
+    ...     np.exp(-(((omega - 2 * np.pi * C / wavelength) / width) ** 2))
+    ...     for wavelength, width in ((800e-9, 1e13), (500e-9, 3e14)))
+    >>> pulse = DataPulse(
+    ...     omega=omega, spectrum=np.sqrt(line + 0.09 * broad) + 0j, energy=1e-6)
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 3.2e-6), 600e-15)
+    >>> [round(share, 2) for share in measured_shares_in_band(pulse, grid)]
+    [1.0, 0.32]
+    """
+    if isinstance(pulse, DataPulse):
+        omega = np.asarray(pulse.omega, dtype=np.float64)
+        density = np.abs(pulse.spectrum) ** 2
+        power = density * np.gradient(omega)
+    elif isinstance(pulse, TimeDataPulse):
+        step = float(pulse.t[-1] - pulse.t[0]) / (pulse.t.size - 1)
+        # A field exp(-i omega t) lies at minus omega in the transform.
+        omega = -2.0 * math.pi * np.fft.fftfreq(pulse.t.size, step)
+        density = np.abs(np.fft.fft(pulse.field - np.mean(pulse.field))) ** 2
+        density = np.where(omega > 0.0, density, 0.0)
+        power = density
+    else:
+        return None
+    active = np.asarray(grid.omega)[grid.active_mask]
+    held = (omega >= np.min(active)) & (omega <= np.max(active))
+    bright = np.where(density > _MEASURED_PULSE * np.max(density), power, 0.0)
+    return (
+        float(np.sum(bright[held]) / np.sum(bright)),
+        float(np.sum(power[held]) / np.sum(power)),
+    )
+
+
 def share_in_band(
     pulse: Pulse, spectrum: Complex[np.ndarray, "..."], grid: TimeGrid
 ) -> float:
     """Return the share of a pulse's energy in a grid's active band.
 
-    Of its built spectrum, except for measured data
-    (:class:`~solprop.pulses.DataPulse`, :class:`~solprop.pulses.TimeDataPulse`), which
-    are cut to the band as they are built: theirs is read from the data, as the larger
-    of two shares. That of what exceeds a tenth of the peak spectral density keeps a
-    noise floor across all frequencies from counting against a pulse in the band. That
-    of the whole record keeps a narrow line outside the band from hiding a broad,
-    fainter spectrum inside it. A floor with more energy in the band than all the light
-    outside it reads as such a spectrum.
+    Of its built spectrum, except for measured data: theirs is the larger of the two
+    shares of :func:`measured_shares_in_band`. So neither a noise floor nor a narrow
+    line outside the band counts against light in it, and a faint, broad spectrum
+    outside the band is taken as noise. A sum's launch warns where the two shares lie on
+    either side of one half.
 
     Parameters
     ----------
@@ -440,26 +501,13 @@ def share_in_band(
     1.0
     0.0
     """
-    active = np.asarray(grid.omega)[grid.active_mask]
-    if isinstance(pulse, DataPulse):
-        omega = np.asarray(pulse.omega, dtype=np.float64)
-        power = np.abs(pulse.spectrum) ** 2 * np.gradient(omega)
-        density = np.abs(pulse.spectrum) ** 2
-    elif isinstance(pulse, TimeDataPulse):
-        step = float(pulse.t[-1] - pulse.t[0]) / (pulse.t.size - 1)
-        # A field exp(-i omega t) lies at minus omega in the transform.
-        omega = -2.0 * math.pi * np.fft.fftfreq(pulse.t.size, step)
-        density = np.abs(np.fft.fft(pulse.field - np.mean(pulse.field))) ** 2
-        density = np.where(omega > 0.0, density, 0.0)
-        power = density
-    else:
-        weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
-        power = weights * np.abs(spectrum) ** 2
-        whole = float(np.sum(power))
-        return float(np.sum(power[..., grid.active_mask])) / whole if whole else 1.0
-    pulse_only = np.where(density > _MEASURED_PULSE * np.max(density), power, 0.0)
-    held = (omega >= np.min(active)) & (omega <= np.max(active))
-    return max(float(np.sum(one[held]) / np.sum(one)) for one in (pulse_only, power))
+    measured = measured_shares_in_band(pulse, grid)
+    if measured is not None:
+        return max(measured)
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    power = weights * np.abs(spectrum) ** 2
+    whole = float(np.sum(power))
+    return float(np.sum(power[..., grid.active_mask])) / whole if whole else 1.0
 
 
 def outside_amplitudes(  # noqa: PLR0917 - called positionally

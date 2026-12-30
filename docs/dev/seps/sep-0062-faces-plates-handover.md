@@ -4060,7 +4060,10 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - *Phase 1: the pulses of a sum are no longer judged and scaled together.* Each is held to the launch
     budget, the columns, the windows and the divergence rule by its own energy, and scaled to its own
     request, from outside and inside the crystal; a pulse of a sum with more than half of its energy
-    outside the active band is refused. The lost share of the 800 nm pulse beside the 2400 nm one is
+    outside the active band is refused. Measured data are held to the larger of two shares, that of what
+    exceeds a tenth of the peak spectral density and that of the whole record, since a noise floor and a
+    faint, broad colour cannot be told apart; where the two lie on either side of one half, the launch
+    warns with both. The lost share of the 800 nm pulse beside the 2400 nm one is
     therefore 0.99 at 0.28 rad and 1.00 from 0.29 to 0.32 rad, not half of that, the divergence is read
     at each pulse's own strongest bin, and next to grazing two pulses of a sum trade no energy (the
     bins of one pulse still may, within the budget).
