@@ -540,12 +540,12 @@ The doubling crystal is not run again: its exit plane serves every thickness.
 
     plate 0.00 mm: 400 nm after 800 nm by  108.1 fs, 266 nm   0.00 uJ
     plate 0.35 mm: 400 nm after 800 nm by   45.5 fs, 266 nm   0.76 uJ
-    plate 0.45 mm: 400 nm after 800 nm by   27.6 fs, 266 nm   6.40 uJ
+    plate 0.45 mm: 400 nm after 800 nm by   27.6 fs, 266 nm   6.39 uJ
     plate 0.55 mm: 400 nm after 800 nm by    9.7 fs, 266 nm  23.89 uJ
-    plate 0.60 mm: 400 nm after 800 nm by    0.8 fs, 266 nm  34.52 uJ
+    plate 0.60 mm: 400 nm after 800 nm by    0.8 fs, 266 nm  34.57 uJ
     plate 0.65 mm: 400 nm after 800 nm by   -8.2 fs, 266 nm  41.20 uJ
-    plate 0.70 mm: 400 nm after 800 nm by  -17.1 fs, 266 nm  40.77 uJ
-    plate 0.80 mm: 400 nm after 800 nm by  -35.0 fs, 266 nm  23.43 uJ
+    plate 0.70 mm: 400 nm after 800 nm by  -17.1 fs, 266 nm  40.82 uJ
+    plate 0.80 mm: 400 nm after 800 nm by  -35.0 fs, 266 nm  23.44 uJ
     plate 0.95 mm: 400 nm after 800 nm by  -61.9 fs, 266 nm   3.21 uJ
 
 
@@ -842,7 +842,7 @@ Related reading
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (6 minutes 59.974 seconds)
+   **Total running time of the script:** (4 minutes 42.490 seconds)
 
 
 .. _sphx_glr_download_auto_examples_crystals_plot_02_frequency_tripler.py:
