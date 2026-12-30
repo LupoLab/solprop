@@ -618,6 +618,14 @@ assert abs(account.given / leaving.transmitted.sum() - 1) < 1e-9
   leave the window on one side and come back in on the other is refused. At most 1e-4 of its
   energy may cross the window's edge or end, and at most 1e-4, or what was there already, may
   end in the outer band or the time collar.
+- **It must arrive clear of the absorber.** A pulse late in its window, as one that came through
+  plates and gaps can be, starts where the run's temporal absorber removes light. A plane with
+  more than 1e-4 of its energy there is refused, wherever the light was before. Give the first
+  plane a later time origin, `regrid(first, first.grid, delay=first.reference.delay + late,
+  truncate=True)`, which moves every plane earlier in the window by `late` (the message gives the
+  value), or put the planes on a wider window, `regrid(plane, grid, truncate=True)`. A beam from
+  outside keeps its place in the window, so change its `t0` by `-late` too. A field grid run with
+  `absorber=False` removes nothing and takes the plane.
 - **What is cut.** Light off the crystal's sample mask is cut; `cut` in the account is its
   energy, so `given` is the sum of `launched`, `reflected` and `cut`. `removed_share`, which
   `launch_budget` judges, is a share of the field's norm instead, and counts evanescent light,
@@ -1190,7 +1198,8 @@ shares, which the warning reads, are unaffected.
   dropped ones; otherwise it says only that no boundary monitor runs.
 - **Boundary monitor.** None runs: the default `boundary_check` is accepted and any
   other is refused, so nothing watches the time window's edges during the run. Read the
-  energy statistics instead.
+  energy statistics instead. Only the start of a field plane is judged
+  ([above](#launching-from-an-earlier-stage)).
 - **The file.** Its capability statement admits `energy` among the reductions that read
   statistics.
 

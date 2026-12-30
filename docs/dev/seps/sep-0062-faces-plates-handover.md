@@ -3691,6 +3691,30 @@ run of this code; what is inferred is said to be.*
     second crystal, but 800 and 400 nm light do, and weak processes between them depend on
     $\phi$. Its 266 nm energies change by at most 0.13 %. V11, V13, V26 and V30 have no such
     phase in a nonlinear run and stand.
+- **Addition, 2026-12-30: a plane that arrives in the run's temporal absorber is refused.**
+  *Written by Claude (Opus 5.6), an AI.*
+  - *The gap.* §4.8 judges what a plane's own delay carries to the ends of the window, and admits
+    what lay there before. A pulse late in its record, launched alone, was therefore not judged.
+    The absorber then removed it, and an envelope grid runs no monitor to say so. A 37 fs pulse in
+    a window of 400 fs (absorber beyond $\pm200$ fs), through 20 µm of quartz, lost 28 % centred at
+    200 fs, 91 % at 230 fs and 99.9 % at 260 fs, without a warning. On a field grid the monitor
+    stopped the run.
+  - *The rule.* At most $10^{-4}$ of a plane's energy, the budget of §4.8, may lie at time samples
+    where the run's absorber has a rate, wherever the plane's delay puts it. Light already there
+    has no allowance. The driver judges it when the run is built, given a new input or given
+    another absorber, on both kinds of grid. A run without a temporal absorber removes nothing and
+    is not judged.
+  - *It is stricter than the loss.* The absorber is weak near its inner edge: centred at 150 fs
+    the same pulse has $4\times10^{-4}$ of its energy there and lost $9\times10^{-5}$. It is refused.
+  - *Tests:* `tests/driver/test_plane_near_window_end.py`, with both ways out run.
+  - *What it refuses among the tests:* one run, V17's plane under an in-stage absorber, made with
+    half of its energy in the absorber. That case now launches the plane at the centre and, beside
+    it, a beam made inside that lies there. Its bound is still $1.25\times10^{-11}$ of the peak field, the departures keep
+    their powers of ten, and without the absorber the final state moves by $8\times10^8$ bounds.
+    The planes of the frequency tripler, for delay plates of 0 to 1.2 mm, have at most
+    $3\times10^{-9}$ in the absorber.
+  - *What it does not judge:* a beam made inside the crystal, or sampled amplitudes, are launched
+    at the time they state, and may still start in the absorber; an envelope grid does not say so.
 - **Decisions:** by the author on 2026-12-28.
   - *Q8 is settled.* The cone rule stays the only limit on tilted light in the paraxial models.
     The neglect of $E_z$ costs an energy error of $1/\cos\theta-1$ to first order, which is an
@@ -3837,7 +3861,7 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   | A first crystal's exit plane, held aside by 20 µm, beside a beam from outside | line, 64 | $6.47\times10^{-12}$ | $10^{-5}$ | $10^{-4}$ |
   | $3.4\times10^{-3}$ of the energy outside the product box | line, 64 | $6.47\times10^{-12}$ | $10^{-5}$ | $10^{-4}$ |
   | $4.0\times10^{-3}$ of the energy outside the product box | 24 × 20 | $8.06\times10^{-12}$ | $10^{-4}$ | $10^{-3}$ |
-  | A plane under an in-stage temporal absorber, the pulse close to it | line, 64 | $1.25\times10^{-11}$ | $10^{-5}$ | $10^{-4}$ |
+  | A plane under an in-stage temporal absorber, a beam made inside on its ramp | line, 64 | $1.25\times10^{-11}$ | $10^{-5}$ | $10^{-4}$ |
   | One branch alone, the other exactly zero at the launch | line, 64 | $6.47\times10^{-12}$ | $10^{-5}$ | $10^{-4}$ |
 
   - The measured share changes from run to run and with the threads. Five runs of a separate
