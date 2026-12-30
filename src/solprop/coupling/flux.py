@@ -30,9 +30,9 @@ from jaxtyping import Complex, Float, Inexact
 
 from solprop.constants import C
 from solprop.grid import FreeGrid, RadialGrid
+from solprop.spatial import CUTOFF_COSINE
 
 __all__ = [
-    "CUTOFF_COSINE",
     "column_flux",
     "equal_flux_frame",
     "flux_amplitudes",
@@ -41,10 +41,6 @@ __all__ = [
     "polarised_weights",
     "transverse_squares",
 ]
-
-
-CUTOFF_COSINE = 1e-6
-"""Cosine to the axis below which a column lies at cutoff and carries no flux."""
 
 
 def transverse_squares(space: RadialGrid | FreeGrid) -> Float[np.ndarray, " n_modes"]:
@@ -80,12 +76,9 @@ def _forward(
 ) -> tuple[Float[np.ndarray, "n_modes n_omega"], Float[np.ndarray, "n_modes n_omega"]]:
     r"""Return ``Re(Y)`` and ``1 / |k_z|^2``, both zero in a column without flux.
 
-    A column whose cosine to the axis is below `CUTOFF_COSINE` counts as evanescent. On
-    a window of a whole number of half wavelengths a column lies on :math:`q=k` itself,
-    where :math:`k_z=0` and rounding leaves a cosine of some 1e-8: a p wave there would
-    weigh 1e8 times its content. The limit is far above that rounding and far below the
-    smallest cosine a column off cutoff has, 3e-3 on windows of some hundred
-    wavelengths. The admittance itself is left alone, since a run's statistics use it.
+    A column at cutoff (:data:`~solprop.spatial.CUTOFF_COSINE`) counts as evanescent: a
+    p wave there would weigh 1e8 times its content. The admittance itself is left
+    alone, since a run's statistics use it.
     """
     size = (np.abs(admittance) * omega / C) ** 2
     # At cutoff q = |k|, so |k_z| / q is the cosine.

@@ -144,7 +144,13 @@ class ExternalBeam:
     polarisation : str or tuple of complex
         "s" or "p" of the beam's central plane of incidence, or an optics-convention
         Jones vector in the beam's own transverse axes: the laboratory ``x`` and
-        ``y`` carried by the least rotation that takes ``z`` to the beam's axis.
+        ``y`` carried by the least rotation that takes ``z`` to the beam's axis. With
+        ``u`` the beam's axis, "s" is the field along ``z x u / |z x u|`` and "p" along
+        ``s x u``: in the x-z plane ``+y`` and nearly ``+x`` for a positive tilt, and
+        ``-y`` and nearly ``-x`` for a negative one. Both change sign as a tilt passes
+        through zero, so two beams crossed about the normal, both "s", meet in
+        antiphase. Where the relative sign of two beams matters, give Jones vectors,
+        whose axes turn smoothly through normal incidence.
     azimuth : float or None, optional
         The azimuth of the plane of incidence in rad, from ``x`` towards ``y``, for
         "s" or "p" at normal incidence, where the tilts name no plane. None
@@ -460,8 +466,9 @@ class PlaneLaunch:
         if plane.medium is None:
             msg = (
                 "the plane has no medium, which must be the one outside the entrance "
-                "face. A saved plane leaves it out: give it back with "
-                "load_field_plane(path, medium=...)"
+                "face. A plane read from a file leaves it out: give it back with "
+                "load_field_plane(path, medium=...). For one from a waveguide, state "
+                "it at the exit, Outcouple(space, medium=...)"
             )
             raise CrystalError(msg)
         samples = np.asarray(plane.samples, dtype=np.complex128)
@@ -562,6 +569,7 @@ class LaunchMember:
     def __post_init__(self) -> None:
         """Refuse a beam, label or polarisation the launch cannot carry."""
         beam = self.beam
+        _refuse_other_records(self)
         if self.plane is not None or self.sampled is not None:
             _refuse_beside_samples(self)
             return
@@ -932,13 +940,14 @@ class CrystalLaunch(Displayed):
             its axis. Light at the grid's reference frequency crosses the face at the
             pulse's `t0`; another colour arrives
             ``propz (1 / v_g(carrier) - 1 / v_g(reference))`` away from it, in the
-            outside medium (17.8 fs for 515 nm against 800 nm over 0.5 m of air).
+            outside medium (17.7 fs for 515 nm against 800 nm over 0.5 m of air).
         angle : float or tuple of float
             The external direction in rad: two tilts ``(theta_x, theta_y)``, or one
             angle from ``z`` in ``[0, pi/2)`` with `azimuth`.
         polarisation : str or tuple of complex
-            "s", "p" or a Jones vector in the beam's own transverse axes
-            (:class:`ExternalBeam`).
+            "s", "p" or a Jones vector in the beam's own transverse axes, with the
+            signs :class:`ExternalBeam` states: "s" and "p" flip through normal
+            incidence, a Jones vector does not.
         azimuth : float or None, optional
             The azimuth of the plane of incidence in rad, from ``x`` towards ``y``:
             required with one `angle`, refused with two tilts. Default None.
@@ -1243,6 +1252,16 @@ def _too_steep(tilts: tuple[float, ...]) -> bool:
 def _no_direction(tilts: tuple[float, ...]) -> bool:
     """Return whether the two tilts' sines leave no axial component."""
     return sum(math.sin(value) ** 2 for value in tilts) >= 1.0
+
+
+def _refuse_other_records(member: LaunchMember) -> None:
+    """Refuse an `external` or a `sampled` that is not the record it stands for."""
+    if not isinstance(member.external, ExternalBeam | None):
+        msg = f"external must be an ExternalBeam, got {type(member.external).__name__}"
+        raise CrystalError(msg)
+    if not isinstance(member.sampled, SampledLaunch | None):
+        msg = f"sampled must be a SampledLaunch, got {type(member.sampled).__name__}"
+        raise CrystalError(msg)
 
 
 def _refuse_beside_samples(member: LaunchMember) -> None:

@@ -852,6 +852,9 @@ def test_planes_that_cannot_be_launched_are_refused(tmp_path):
     save_field_plane(_signal(), path)
     with pytest.raises(CrystalError, match=r"load_field_plane\(path, medium="):
         CrystalLaunch.plane(load_field_plane(path))
+    # A plane out of a waveguide has none either, unless its exit states it.
+    with pytest.raises(CrystalError, match=r"Outcouple\(space, medium="):
+        CrystalLaunch.plane(dataclasses.replace(_signal(), medium=None))
     given_back = load_field_plane(path, medium=AIR)
     np.testing.assert_array_equal(
         _realise(CrystalLaunch.plane(given_back)).state,

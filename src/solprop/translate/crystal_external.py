@@ -38,7 +38,7 @@ gains ``exp(i (k'_z - beta_a omega) propz)`` in the optics convention, conjugate
 ``beta_a`` the outside medium's inverse group velocity at the grid's reference
 frequency. A carrier at that reference then still crosses the face at the pulse's own
 time ``t0``; another colour arrives
-``propz (1 / v_g(carrier) - 1 / v_g(reference))`` away from it: 17.8 fs for 515 nm
+``propz (1 / v_g(carrier) - 1 / v_g(reference))`` away from it: 17.7 fs for 515 nm
 against 800 nm over 0.5 m of air.
 """
 
@@ -57,18 +57,18 @@ from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.crystal.face import sp_frame
 from solprop.crystal.launch import ExternalBeam, LaunchMember
-from solprop.exceptions import TranslationError
+from solprop.exceptions import MaterialError, TranslationError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.optics import taylor_phase
 from solprop.pulses import (
     DataPulse,
     Pulse,
-    PulseSum,
     ShapedPulse,
     SpatialPulse,
     TimeDataPulse,
     reaches_window_edge,
 )
+from solprop.spatial import CUTOFF_COSINE, SpatialMedium
 from solprop.translate.crystal import TILE_SAMPLES, crystal_columns
 from solprop.translate.crystal_face import (
     active_bins,
@@ -81,8 +81,11 @@ __all__ = [
     "beam_axes",
     "central_polarisation",
     "outside_amplitudes",
+    "outside_group_delay",
+    "pulse_spectrum",
     "refuse_window_edge",
     "refuse_wrap",
+    "share_in_band",
     "share_on_no_column",
 ]
 
@@ -93,7 +96,7 @@ _DIVERGED_SHARE = 1e-6
 """The share of a beam's energy left beyond the angle its divergence is read at."""
 
 _ARRIVAL_SHARE = 1e-6
-"""The share of a member's energy that may lie beyond its pulse's reach in time."""
+"""The share of a pulse's energy that may lie beyond its reach in time."""
 
 _MEASURED_PULSE = 0.1
 """The share of its peak power above which measured light counts as the pulse."""
@@ -263,7 +266,8 @@ class _BeamFrame(NamedTuple):
     """The wavevectors of a tile's samples about a beam's axis, rad/m.
 
     Shape (n_columns, n_active) each. `live`: whether the outside medium propagates
-    the sample and it goes forwards along the axis; elsewhere the roots hold 1.
+    the sample, not at cutoff (:data:`~solprop.spatial.CUTOFF_COSINE`), and it goes
+    forwards along the axis; elsewhere the roots hold 1.
     """
 
     kappa_1: Float[np.ndarray, "n_columns n_active"]
@@ -282,7 +286,7 @@ class _BeamFrame(NamedTuple):
     ) -> "_BeamFrame":
         """Turn each sample's laboratory wavevector to the beam's axes."""
         k_z_squared = wavenumber**2 - q_x**2 - q_y**2
-        propagating = k_z_squared > 0.0
+        propagating = k_z_squared > (CUTOFF_COSINE * wavenumber) ** 2
         k_z = np.sqrt(np.where(propagating, k_z_squared, 1.0))
         kappa_1, kappa_2, along = (
             axis[0] * q_x + axis[1] * q_y + axis[2] * k_z for axis in axes
@@ -295,11 +299,173 @@ class _BeamFrame(NamedTuple):
         return np.where(self.live, np.hypot(self.kappa_1, self.kappa_2), 0.0)
 
 
-def outside_amplitudes(
+def outside_group_delay(medium: SpatialMedium, grid: TimeGrid) -> float:
+    """Return a medium's group delay per length at a grid's reference frequency, s/m.
+
+    ``(n + omega0 dn/domega) / c`` from the medium's own index and derivative, as
+    :class:`~solprop.coupling.elements.FreeSpace` takes its frame, so that a beam from
+    outside keeps the same time and phase through a gap, whichever of the two carries
+    it. The grid's reference may lie outside its active band.
+
+    Parameters
+    ----------
+    medium : SpatialMedium
+        The homogeneous medium before the entrance face.
+    grid : TimeGrid
+        The run's temporal grid.
+
+    Returns
+    -------
+    float
+        ``dk / d omega`` at ``grid.omega0``, s/m.
+
+    Raises
+    ------
+    TranslationError
+        If the medium has no positive real index and finite derivative there.
+
+    Examples
+    --------
+    >>> from solprop.constants import C
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.spatial import SpatialMedium
+    >>> from solprop.translate.crystal_external import outside_group_delay
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 1.6e-6), 300e-15)
+    >>> outside_group_delay(SpatialMedium(material=1.5 + 0j), grid) * C
+    1.5
+    """
+    reference = np.array([grid.omega0])
+    try:
+        index = float(np.real(medium.index(reference))[0])
+        slope = float(np.real(medium.dindex_domega(reference))[0])
+        cause = None
+    except MaterialError as error:
+        index, slope, cause = math.nan, math.nan, error
+    if not (index > 0.0 and math.isfinite(slope)):
+        msg = (
+            "propz of a beam from outside is counted in a frame that moves at the "
+            "outside medium's group velocity at the grid's reference, and the medium "
+            f"has no positive index there, at {2e9 * math.pi * C / grid.omega0:.4g} "
+            "nm: choose a reference wavelength at which it has one, or launch with "
+            "propz=0"
+        )
+        raise TranslationError(msg) from cause
+    return (index + grid.omega0 * slope) / C
+
+
+def pulse_spectrum(pulse: Pulse, grid: TimeGrid) -> Complex[np.ndarray, " n_omega"]:
+    """Return a temporal pulse's one scalar spectrum, kernel convention.
+
+    Parameters
+    ----------
+    pulse : Pulse
+        The temporal pulse of a beam from outside.
+    grid : TimeGrid
+        The run's temporal grid.
+
+    Returns
+    -------
+    numpy.ndarray
+        The spectrum as the pulse builds it, shape (n_omega,).
+
+    Raises
+    ------
+    TranslationError
+        If it is not one scalar spectrum, or not finite.
+
+    Examples
+    --------
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.pulses import GaussianPulse
+    >>> from solprop.translate.crystal_external import pulse_spectrum
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 1.6e-6), 300e-15)
+    >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
+    >>> pulse_spectrum(pulse, grid).shape == (grid.n_omega,)
+    True
+    """
+    spectrum = np.asarray(pulse.build(grid), dtype=np.complex128)
+    if spectrum.shape != (1, 1, grid.n_omega):
+        msg = (
+            "a member launched from outside takes one scalar temporal spectrum, its "
+            f"polarisation from the launch: the pulse built shape {spectrum.shape}, "
+            f"not (1, 1, {grid.n_omega})"
+        )
+        raise TranslationError(msg)
+    if not np.all(np.isfinite(spectrum)):
+        msg = (
+            f"the {type(pulse).__name__} of a member launched from outside built a "
+            "spectrum that is not finite"
+        )
+        raise TranslationError(msg)
+    return spectrum[0, 0]
+
+
+def share_in_band(
+    pulse: Pulse, spectrum: Complex[np.ndarray, "..."], grid: TimeGrid
+) -> float:
+    """Return the share of a pulse's energy in a grid's active band.
+
+    Of its built spectrum, except for measured data
+    (:class:`~solprop.pulses.DataPulse`, :class:`~solprop.pulses.TimeDataPulse`), which
+    are cut to the band as they are built: theirs is read from the data, on what
+    exceeds a tenth of the peak spectral density, so that a noise floor across all
+    frequencies does not count.
+
+    Parameters
+    ----------
+    pulse : Pulse
+        A temporal pulse, not a sum.
+    spectrum : numpy.ndarray
+        The spectrum it builds on `grid`, shape (..., n_omega).
+    grid : TimeGrid
+        The run's temporal grid.
+
+    Returns
+    -------
+    float
+        The share, in [0, 1]; 1.0 for a pulse with no light.
+
+    Examples
+    --------
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.pulses import GaussianPulse
+    >>> from solprop.translate.crystal_external import share_in_band
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 1.6e-6), 300e-15)
+    >>> for wavelength in (800e-9, 400e-9):
+    ...     pulse = GaussianPulse(wavelength=wavelength, fwhm=50e-15, energy=1e-6)
+    ...     print(round(share_in_band(pulse, pulse.build(grid), grid), 3))
+    1.0
+    0.0
+    """
+    active = np.asarray(grid.omega)[grid.active_mask]
+    if isinstance(pulse, DataPulse):
+        omega = np.asarray(pulse.omega, dtype=np.float64)
+        power = np.abs(pulse.spectrum) ** 2 * np.gradient(omega)
+        density = np.abs(pulse.spectrum) ** 2
+    elif isinstance(pulse, TimeDataPulse):
+        step = float(pulse.t[-1] - pulse.t[0]) / (pulse.t.size - 1)
+        # A field exp(-i omega t) lies at minus omega in the transform.
+        omega = -2.0 * math.pi * np.fft.fftfreq(pulse.t.size, step)
+        density = np.abs(np.fft.fft(pulse.field - np.mean(pulse.field))) ** 2
+        density = np.where(omega > 0.0, density, 0.0)
+        power = density
+    else:
+        weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+        power = weights * np.abs(spectrum) ** 2
+        whole = float(np.sum(power))
+        return float(np.sum(power[..., grid.active_mask])) / whole if whole else 1.0
+    power = np.where(density > _MEASURED_PULSE * np.max(density), power, 0.0)
+    held = (omega >= np.min(active)) & (omega <= np.max(active))
+    return float(np.sum(power[held]) / np.sum(power))
+
+
+def outside_amplitudes(  # noqa: PLR0917 - called positionally
     member: LaunchMember,
     grid: TimeGrid,
     space: PlaneWaveGrid | FreeGrid,
     index: Float[np.ndarray, " n_omega"],
+    beta1: float,
+    spectrum: Complex[np.ndarray, " n_omega"] | None = None,
 ) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
     """Return an outside member's equal-flux ``(b_s, b_p)`` on every column, unscaled.
 
@@ -320,6 +486,12 @@ def outside_amplitudes(
     index : numpy.ndarray
         The outside medium's real index per bin
         (:func:`~solprop.translate.crystal_face.outside_index`), shape (n_omega,).
+    beta1 : float
+        The outside medium's group delay per length at the grid's reference, s/m
+        (:func:`outside_group_delay`); it counts with a `propz` only.
+    spectrum : numpy.ndarray or None, optional
+        The member's :func:`pulse_spectrum`, from a caller that has it. None (the
+        default) builds it.
 
     Returns
     -------
@@ -336,6 +508,7 @@ def outside_amplitudes(
     Examples
     --------
     >>> import numpy as np
+    >>> from solprop.constants import C
     >>> from solprop.crystal import CrystalLaunch
     >>> from solprop.grid import FieldGrid, LineGrid
     >>> from solprop.pulses import GaussianPulse, SpatialPulse
@@ -345,7 +518,8 @@ def outside_amplitudes(
     >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
     >>> launch = CrystalLaunch.external(
     ...     SpatialPulse(pulse, 30e-6), angle=(0.05, 0.0), polarisation="s")
-    >>> b = outside_amplitudes(launch.members[0], grid, space, np.ones(grid.n_omega))
+    >>> b = outside_amplitudes(
+    ...     launch.members[0], grid, space, np.ones(grid.n_omega), 1 / C)
     >>> column, component, _ = np.unravel_index(np.argmax(np.abs(b)), b.shape)
     >>> bool(space.k_x[column] < 0), int(component)
     (True, 0)
@@ -354,17 +528,15 @@ def outside_amplitudes(
     beam = member.beam if isinstance(member.beam, SpatialPulse) else None
     _refuse_geometry(external, beam, space)
     active = active_bins(grid)
-    spectrum = _temporal_spectrum(member, grid)[active]
+    spectrum = _spectrum(member, grid, spectrum)[active]
     omega = np.asarray(grid.omega, dtype=np.float64)[active]
     wavenumber = index[active] * omega / C
     axes = beam_axes(external.angle)
     jones = central_polarisation(external)
     phase = _origin_phase(space, beam)
-    delay = 0.0
     if beam is not None:
         # A scalar beam's one component sets its phase.
         jones = jones * (beam.jones[0] / abs(beam.jones[0]))
-        delay = _inverse_group_velocity(omega, wavenumber, grid.omega0)
     jones = fourier.to_internal(jones)
     q_x, q_y = crystal_columns(space)
     tiles = list(column_tiles(grid, q_x.size))
@@ -392,7 +564,7 @@ def outside_amplitudes(
         if beam is not None and profile is not None:
             scale = scale * profile(frame.radius() * beam.waist)
             if beam.propz != 0.0:
-                carried = (frame.along - delay * omega) * beam.propz
+                carried = (frame.along - beta1 * omega) * beam.propz
                 scale = scale * np.exp(-1j * carried)
         out[tile][..., active] = scale[:, None, :] * _projected(
             frame, axes, jones, wavenumber, q_x[tile, None], q_y[tile, None]
@@ -447,21 +619,19 @@ def _refuse_geometry(
         raise TranslationError(msg)
 
 
-def _temporal_spectrum(
-    member: LaunchMember, grid: TimeGrid
-) -> Complex[np.ndarray, " n_omega"]:
-    """Return the member's temporal spectrum, kernel convention."""
+def _pulse(member: LaunchMember) -> Pulse:
+    """Return the temporal pulse of a member's beam."""
     beam = member.beam
-    temporal = beam.temporal if isinstance(beam, SpatialPulse) else beam
-    spectrum = np.asarray(cast("Pulse", temporal).build(grid), dtype=np.complex128)
-    if spectrum.shape != (1, 1, grid.n_omega):
-        msg = (
-            "a member launched from outside takes one scalar temporal spectrum, its "
-            f"polarisation from the launch: the pulse built shape {spectrum.shape}, "
-            f"not (1, 1, {grid.n_omega})"
-        )
-        raise TranslationError(msg)
-    return spectrum[0, 0]
+    return cast("Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam)
+
+
+def _spectrum(
+    member: LaunchMember,
+    grid: TimeGrid,
+    spectrum: Complex[np.ndarray, " n_omega"] | None,
+) -> Complex[np.ndarray, " n_omega"]:
+    """Return the member's temporal spectrum: the one a caller has, or a built one."""
+    return pulse_spectrum(_pulse(member), grid) if spectrum is None else spectrum
 
 
 def _origin_phase(
@@ -479,36 +649,23 @@ def _origin_phase(
     return phase.reshape(-1)
 
 
-def _inverse_group_velocity(
-    omega: Float[np.ndarray, " n_active"],
-    wavenumber: Float[np.ndarray, " n_active"],
-    reference: float,
-) -> float:
-    """Return ``dk/d omega`` of the outside medium at a frequency, s/m.
-
-    By central differences on the grid: it sets when the pulse arrives, not its shape,
-    so their error, of second order in the bin, moves it by far less than one sample.
-    """
-    order = np.argsort(omega)
-    slope = np.gradient(wavenumber[order], omega[order])
-    return float(np.interp(reference, omega[order], slope))
-
-
 def share_on_no_column(  # noqa: PLR0917 - called positionally
     member: LaunchMember,
     formed: Complex[np.ndarray, "n_modes 2 n_omega"],
     grid: TimeGrid,
     space: PlaneWaveGrid | FreeGrid,
     index: Float[np.ndarray, " n_omega"],
+    beta1: float,
     budget: float,
+    spectrum: Complex[np.ndarray, " n_omega"] | None = None,
 ) -> tuple[float, float]:
-    """Return the shares of an outside beam's energy that are lost, or refuse the beam.
+    """Return the shares of one pulse's energy that are lost outside, or refuse it.
 
     That on no column of the grid, and that of measured data beyond the time window.
 
     :func:`outside_amplitudes` samples the beam on the grid's columns, so the plane
     waves beyond the outermost columns, and those a steep beam sends away from the face,
-    appear nowhere in it: a colour wholly off the grid leaves no trace. Their energy is
+    appear nowhere in it: a beam wholly off the grid leaves no trace. Their energy is
     integrated in the beam's own frame, summed over the active bins. Three refusals, in
     this order:
 
@@ -525,7 +682,8 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
     Parameters
     ----------
     member : LaunchMember
-        A member launched from outside.
+        A member launched from outside, of one pulse: the pulses of a sum are each a
+        beam of their own, with their own energy, and are judged one by one.
     formed : numpy.ndarray
         Its amplitudes as :func:`outside_amplitudes` returns them, unscaled.
     grid : TimeGrid
@@ -534,8 +692,13 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
         The run's transverse grid; the plane wave loses nothing.
     index : numpy.ndarray
         The outside medium's real index per bin, shape (n_omega,).
+    beta1 : float
+        The outside medium's group delay per length at the grid's reference, s/m.
     budget : float
         The launch budget in force, a share of the energy.
+    spectrum : numpy.ndarray or None, optional
+        The member's :func:`pulse_spectrum`, from a caller that has it. None (the
+        default) builds it.
 
     Returns
     -------
@@ -551,30 +714,32 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
 
     Examples
     --------
-    A beam of two colours at 0.3 rad on a spacing of 1.5 um, whose columns end at
-    0.27 rad for 800 nm: only 2400 nm is on the grid.
+    A beam at 0.3 rad on a spacing of 1.5 um, whose columns end at 0.27 rad for its
+    800 nm: none of it is on the grid.
 
+    >>> from solprop.constants import C
     >>> from solprop.crystal import CrystalLaunch
     >>> from solprop.grid import FieldGrid, LineGrid
-    >>> from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
     >>> from solprop.spatial import SpatialMedium
     >>> from solprop.translate.crystal_external import (
     ...     outside_amplitudes, share_on_no_column)
     >>> from solprop.translate.crystal_face import outside_index
-    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 3.2e-6), 600e-15)
-    >>> pulses = PulseSum(tuple(
-    ...     GaussianPulse(wavelength=wavelength, fwhm=80e-15, energy=1e-6)
-    ...     for wavelength in (800e-9, 2400e-9)))
-    >>> member = CrystalLaunch.external(SpatialPulse(pulses, 40e-6),
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 600e-15)
+    >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=80e-15, energy=1e-6)
+    >>> member = CrystalLaunch.external(SpatialPulse(pulse, 40e-6),
     ...     angle=(0.3, 0.0), polarisation="s").members[0]
-    >>> run = grid, LineGrid(300e-6, 400), outside_index(SpatialMedium(), grid)
+    >>> run = grid, LineGrid(300e-6, 400), outside_index(SpatialMedium(), grid), 1 / C
     >>> formed = outside_amplitudes(member, *run)
-    >>> f"{share_on_no_column(member, formed, *run, budget=0.6)[0]:.3f}"
-    '0.500'
+    >>> share_on_no_column(member, formed, *run, budget=0.6)
+    Traceback (most recent call last):
+        ...
+    solprop.exceptions.TranslationError: the launch member from outside has 1.000e+00...
     """
-    energy = _beam_energy(member, grid, space, index)
+    spectrum = _spectrum(member, grid, spectrum)
+    energy = _beam_energy(member, grid, space, index, spectrum)
     if energy is None:
-        return 0.0, refuse_wrap(member, formed, grid, space, index)
+        return 0.0, refuse_wrap(member, formed, grid, space, index, beta1, spectrum)
     band, grazing = energy.unreached
     share = band + grazing
     if share > budget:
@@ -597,7 +762,7 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
             f"{budget:.3e}, most of it {where}: {remedy}"
         )
         raise TranslationError(msg)
-    late = refuse_wrap(member, formed, grid, space, index)
+    late = refuse_wrap(member, formed, grid, space, index, beta1, spectrum)
     error = _column_error(energy, formed, grid, space)
     allowed = max(budget, _COLUMN_ERROR)
     if error > allowed:
@@ -645,6 +810,7 @@ def _beam_energy(
     grid: TimeGrid,
     space: PlaneWaveGrid | FreeGrid,
     index: Float[np.ndarray, " n_omega"],
+    spectrum: Complex[np.ndarray, " n_omega"],
 ) -> _BeamEnergy | None:
     """Return an outside beam's energy per bin, integrated in its own frame.
 
@@ -682,7 +848,7 @@ def _beam_energy(
     if not line:
         area *= float(space.k_y[1] - space.k_y[0]) * beam.waist
     scale = 0.5 * EPS0 * C * float(space.spectral_weights[0]) / area
-    flux = np.abs(_temporal_spectrum(member, grid)[active]) ** 2 * weights
+    flux = np.abs(spectrum[active]) ** 2 * weights
     flux = scale * flux * index[active]
     whole, lost = np.zeros(active.size), np.zeros((active.size, 2))
     for at in np.flatnonzero(flux):
@@ -861,14 +1027,16 @@ class _Rays(NamedTuple):
         return np.array([np.sum(energy[band]), np.sum(energy[grazing])])
 
 
-def refuse_wrap(
+def refuse_wrap(  # noqa: PLR0917 - called positionally
     member: LaunchMember,
     formed: Complex[np.ndarray, "n_modes 2 n_omega"],
     grid: TimeGrid,
     space: PlaneWaveGrid | FreeGrid,
     index: Float[np.ndarray, " n_omega"],
+    beta1: float,
+    spectrum: Complex[np.ndarray, " n_omega"] | None = None,
 ) -> float:
-    """Refuse an outside beam that would wrap round the time or the space window.
+    """Refuse one pulse from outside that would wrap round the time or space window.
 
     The beam is written in closed form on the columns and bins of periodic windows, so
     nothing else reports a part that leaves one. In order (SEP 62 section 4.5): its
@@ -894,7 +1062,7 @@ def refuse_wrap(
     factor of two.
 
     The last rule, which section 4.5 does not have, is ``T + L + C`` at most half the
-    window. ``T`` is the furthest the member's pulse reaches from the window's centre:
+    window. ``T`` is the furthest the pulse reaches from the window's centre:
     the reach of the pulse without its delay and phases, beyond which 1e-6 of the
     energy lies, plus the largest group delay that they and the outside medium over
     `propz` together give a bin holding light (all but 1e-6 of the energy). The group
@@ -912,9 +1080,7 @@ def refuse_wrap(
     beyond the window is returned, over the footprint and with the delay of its tilt,
     but not that of the divergence. To take a noise floor away, cut a record to the
     pulse, or subtract the noise floor and taper the dark part of a spectrum to zero. A
-    spike of noise above a tenth of the peak counts as the pulse. Each measured part of
-    a sum is read on its own peak: a faint, late one is refused however little of the
-    sum's energy it holds.
+    spike of noise above a tenth of the peak counts as the pulse.
 
     A delay inside a pulse class of the caller's own, or inside the shape of a
     :class:`~solprop.pulses.CustomPulse`, is not known, and does not count as moving
@@ -924,7 +1090,8 @@ def refuse_wrap(
     Parameters
     ----------
     member : LaunchMember
-        A member launched from outside.
+        A member launched from outside, of one pulse: the pulses of a sum are judged
+        one by one, each by its own energy.
     formed : numpy.ndarray
         Its amplitudes (:func:`outside_amplitudes`), any scale.
     grid : TimeGrid
@@ -934,12 +1101,17 @@ def refuse_wrap(
         its pulse's arrival is held.
     index : numpy.ndarray
         The outside medium's real index per bin, shape (n_omega,).
+    beta1 : float
+        The outside medium's group delay per length at the grid's reference, s/m.
+    spectrum : numpy.ndarray or None, optional
+        The member's :func:`pulse_spectrum`, from a caller that has it. None (the
+        default) builds it.
 
     Returns
     -------
     float
-        The share of a measured pulse's energy beyond the time window, the largest of
-        the member's pulses; 0.0 for a member with none.
+        The share of a measured pulse's energy beyond the time window; 0.0 for a pulse
+        that is not measured data.
 
     Raises
     ------
@@ -949,6 +1121,7 @@ def refuse_wrap(
     Examples
     --------
     >>> import numpy as np
+    >>> from solprop.constants import C
     >>> from solprop.crystal import CrystalLaunch
     >>> from solprop.grid import FieldGrid, LineGrid
     >>> from solprop.pulses import GaussianPulse, SpatialPulse
@@ -958,16 +1131,17 @@ def refuse_wrap(
     >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
     >>> member = CrystalLaunch.external(SpatialPulse(pulse, 100e-6),
     ...     angle=(0.0, 0.0), polarisation="s").members[0]
-    >>> formed = outside_amplitudes(member, grid, space, index)
-    >>> refuse_wrap(member, formed, grid, space, index)
+    >>> formed = outside_amplitudes(member, grid, space, index, 1 / C)
+    >>> refuse_wrap(member, formed, grid, space, index, 1 / C)
     Traceback (most recent call last):
         ...
     solprop.exceptions.TranslationError: the beam from outside, displaced by ...
     """
     beam = member.beam
+    spectrum = _spectrum(member, grid, spectrum)
     if isinstance(space, PlaneWaveGrid) or not isinstance(beam, SpatialPulse):
         front = _Front(0.0, 0.0, np.zeros(1), np.ones(1))
-        return _refuse_late_arrival(member, front, index, grid)
+        return _refuse_late_arrival(member, front, index, grid, beta1, spectrum)
     external = cast("ExternalBeam", member.external)
     d_x, d_y = beam.displacement
     # A line has no window in y, and takes no displacement along it.
@@ -1006,7 +1180,7 @@ def refuse_wrap(
             f"widen the window, or use {remedy}"
         )
         raise TranslationError(msg)
-    return _refuse_late_arrival(member, front, index, grid)
+    return _refuse_late_arrival(member, front, index, grid, beta1, spectrum)
 
 
 class _Front(NamedTuple):
@@ -1022,23 +1196,24 @@ class _Front(NamedTuple):
     fluence: Float[np.ndarray, " n_inside"]
 
 
-def _refuse_late_arrival(
+def _refuse_late_arrival(  # noqa: PLR0917 - called positionally
     member: LaunchMember,
     front: _Front,
     index: Float[np.ndarray, " n_omega"],
     grid: TimeGrid,
+    beta1: float,
+    spectrum: Complex[np.ndarray, " n_omega"],
 ) -> float:
     """Refuse a pulse that its delay, phases or `propz` carry past the window's end.
 
-    Return the largest share of a measured pulse's energy beyond the window.
+    Return the share of a measured pulse's energy beyond the window.
     """
     span = float(grid.t[-1] - grid.t[0])
-    arrivals = _arrivals(member, grid, index, front)
-    arrival = max(arrivals, key=lambda one: one.reach)
+    arrival = _arrival(member, grid, index, front, beta1, spectrum)
     tilt, divergence = front.tilt, front.divergence
     reach = arrival.reach + tilt + divergence
     if reach <= span / 2.0:
-        return max(one.beyond for one in arrivals)
+        return arrival.beyond
     beam = member.beam
     propz = beam.propz if isinstance(beam, SpatialPulse) else 0.0
     angle = cast("ExternalBeam", member.external).angle
@@ -1095,13 +1270,15 @@ class _Arrival(NamedTuple):
     beyond: float = 0.0
 
 
-def _arrivals(
+def _arrival(  # noqa: PLR0917 - called positionally
     member: LaunchMember,
     grid: TimeGrid,
     index: Float[np.ndarray, " n_omega"],
     front: _Front,
-) -> list[_Arrival]:
-    """Return the reach of each of a member's pulses, zero for one that is not moved."""
+    beta1: float,
+    spectrum: Complex[np.ndarray, " n_omega"],
+) -> _Arrival:
+    """Return the reach of a member's pulse, zero for one that is not moved."""
     active = active_bins(grid)
     active = active[np.argsort(np.asarray(grid.omega)[active])]
     omega = np.asarray(grid.omega, dtype=np.float64)[active]
@@ -1109,25 +1286,12 @@ def _arrivals(
     outside = _Outside(active, omega, np.zeros(omega.size), 0.0)
     if isinstance(beam, SpatialPulse):
         wavenumber = index[active] * omega / C
-        reference = _inverse_group_velocity(omega, wavenumber, grid.omega0)
-        carried = beam.propz * (np.gradient(wavenumber, omega) - reference)
+        carried = beam.propz * (np.gradient(wavenumber, omega) - beta1)
         outside = _Outside(active, omega, carried, beam.propz)
-    pulses = _single_pulses(
-        cast("Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam)
-    )
-    spectra = [
-        np.asarray(pulse.build(grid), dtype=np.complex128)[0, 0] for pulse in pulses
-    ]
-    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
-    allowed = _ARRIVAL_SHARE * float(
-        np.sum([weights * np.abs(spectrum) ** 2 for spectrum in spectra])
-    )
-    return [
-        _measured_arrival(pulse, grid, outside, front)
-        if isinstance(pulse, DataPulse | TimeDataPulse)
-        else _stated_arrival(pulse, spectrum, grid, outside, allowed)
-        for pulse, spectrum in zip(pulses, spectra, strict=True)
-    ]
+    pulse = _pulse(member)
+    if isinstance(pulse, DataPulse | TimeDataPulse):
+        return _measured_arrival(pulse, grid, outside, front)
+    return _stated_arrival(pulse, spectrum, grid, outside)
 
 
 class _Outside(NamedTuple):
@@ -1140,13 +1304,6 @@ class _Outside(NamedTuple):
     omega: Float[np.ndarray, " n_active"]
     delay: Float[np.ndarray, " n_active"]
     propz: float
-
-
-def _single_pulses(pulse: Pulse) -> list[Pulse]:
-    """Return the pulses a sum is made of, or the pulse itself."""
-    if isinstance(pulse, PulseSum):
-        return [one for part in pulse.pulses for one in _single_pulses(part)]
-    return [pulse]
 
 
 def _stated_phase(
@@ -1164,7 +1321,6 @@ def _stated_arrival(
     spectrum: Complex[np.ndarray, " n_omega"],
     grid: TimeGrid,
     outside: _Outside,
-    allowed: float,
 ) -> _Arrival:
     """Return the reach of a pulse whose whole delay is stated.
 
@@ -1175,7 +1331,9 @@ def _stated_arrival(
     if isinstance(pulse, ShapedPulse):
         phase = _stated_phase(pulse, np.asarray(grid.omega), pulse.wavelength)
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
-    power = (weights * np.abs(spectrum) ** 2)[outside.active]
+    power = weights * np.abs(spectrum) ** 2
+    allowed = _ARRIVAL_SHARE * float(np.sum(power))
+    power = power[outside.active]
     faintest = np.argsort(power)
     holds = np.zeros(power.size, dtype=bool)
     holds[faintest] = np.cumsum(power[faintest]) > allowed

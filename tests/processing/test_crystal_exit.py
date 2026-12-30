@@ -87,7 +87,12 @@ from solprop.spatial import SpatialMedium
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate import crystal_face
 from solprop.translate.crystal import BranchTables, branch_tiles, crystal_columns
-from solprop.translate.crystal_face import active_bins, apply_exit
+from solprop.translate.crystal_face import (
+    active_bins,
+    apply_exit,
+    sp_to_transverse,
+    transverse_to_sp,
+)
 from translate.test_crystal_external import _stepped
 
 AIR = SpatialMedium(material=1.0 + 0j)
@@ -336,6 +341,57 @@ def test_a_grazing_exit_is_reported_and_refused():
         _, fluxes = apply_exit(bare, tables, _steep_state(share), GRID, STEEP)
         # Under Fresnel the steeper wave crosses less well, so its share falls.
         assert 0.5 * share < fluxes.grazing_share < share
+
+
+CUTOFF_GRID = FieldGrid.from_limits(1e-5, 800e-9, (600e-9, 1.2e-6), 200e-15)
+CUTOFF_LINE = LineGrid(60e-6, 512)
+"""150 wavelengths of 800 nm: column 150 has q = omega / c there, to rounding."""
+
+
+def _cutoff_state(share: float) -> tuple[BranchTables, np.ndarray, int]:
+    """An axial wave at 800 nm, with `share` of its energy on the column at cutoff."""
+    at = int(np.argmin(np.abs(CUTOFF_GRID.omega - 2 * math.pi * C / 800e-9)))
+    squared = 1 - (float(CUTOFF_LINE.k_x[150]) * C / float(CUTOFF_GRID.omega[at])) ** 2
+    # What rounding leaves of cos^2(theta) decides nothing, but it is above zero here.
+    assert 0.0 < squared < 1e-14
+    tables = branch_tiles(
+        *UNIAXIAL,
+        CUTOFF_GRID,
+        CUTOFF_LINE,
+        frame=CrystalFrame.branch("slow", wavelength=800e-9),
+        thresholds=WIDE,
+    )
+    state = np.zeros((CUTOFF_LINE.n_columns, 2, CUTOFF_GRID.n_omega), dtype=complex)
+    state[0, 1, at], state[150, 1, at] = 1.0, math.sqrt(share)
+    return tables, state, at
+
+
+@pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
+def test_a_wave_at_cutoff_is_totally_reflected(model):
+    # Its field at unit flux grows as 1 / sqrt(cos(theta)): 1e-8 of the energy left
+    # with two thirds of the axial wave's field.
+    tables, state, at = _cutoff_state(1e-8)
+    amplitudes, fluxes = apply_exit(
+        Face(AIR, model), tables, state, CUTOFF_GRID, CUTOFF_LINE
+    )
+    field = sp_to_transverse(amplitudes, fluxes.index, CUTOFF_GRID, CUTOFF_LINE)
+    assert np.any(field[0, :, at])
+    assert not np.any(amplitudes[150]) and not np.any(field[150])
+    trapped = np.sum(fluxes.totally_reflected) / np.sum(fluxes.inside)
+    assert trapped == pytest.approx(1e-8, rel=1e-6)  # of 1 + 1e-8
+    assert fluxes.grazing_share == 0.0
+    # The field that is read back carries what left, the same waves counted.
+    back, _ = transverse_to_sp(field, fluxes.index, CUTOFF_GRID, CUTOFF_LINE)
+    np.testing.assert_allclose(back, amplitudes, rtol=0, atol=1e-14)
+
+
+def test_a_wave_at_cutoff_does_not_weigh_the_outside_loss():
+    # Weighed by 1 / cos^2(theta), the 1e-13 of the light that crosses there would
+    # count some hundred times, and the axial wave's loss of 1e-5 be refused.
+    tables, state, _ = _cutoff_state(1e-6)
+    face = Face(SpatialMedium(material=1.0 + 1e-5j), "fresnel")
+    _, fluxes = apply_exit(face, tables, state, CUTOFF_GRID, CUTOFF_LINE)
+    assert np.sum(fluxes.transmitted) > 0.9 * np.sum(fluxes.inside)
 
 
 def test_an_absorbing_medium_is_judged_on_the_light_that_leaves():
@@ -824,6 +880,8 @@ def test_an_exit_is_stated_on_a_crystal_run_and_no_other():
         crystal_exit(example_crystal_output(), face)
     with pytest.raises(ProcessingError, match="no plane is stored"):
         crystal_exit(crystal, face, z=0.4 * LENGTH)
+    with pytest.raises(ProcessingError, match="integer index, got True"):
+        crystal_exit(crystal, face, plane=True)
     for wrong in ("fresnel", AIR):
         given = f"must be a Face .* got {type(wrong).__name__}: "
         with pytest.raises(ProcessingError, match=f"^exit {given}"):
@@ -832,17 +890,28 @@ def test_an_exit_is_stated_on_a_crystal_run_and_no_other():
             unchecked(crystal_exit)(crystal, wrong)
 
 
-@pytest.mark.parametrize(("kind", "space"), [("cartesian", SQUARE), ("line", LINE)])
-def test_a_file_s_exit_is_the_live_run_s(tmp_path, kind, space):
+@pytest.mark.parametrize(
+    ("kind", "grid", "space"),
+    [
+        ("cartesian", FIELD, SQUARE),
+        ("line", FIELD, LINE),
+        ("envelope", ENVELOPE, LINE),
+    ],
+)
+def test_a_file_s_exit_is_the_live_run_s(tmp_path, kind, grid, space):
     # Read from HDF5, and kept as a plane file: the same samples, place and history.
     path = tmp_path / "crystal.h5"
     with HDF5Output(path) as handler:
-        _run(space=space, handler=handler)
+        _run(grid, space, handler=handler)
     face = Face(AIR, "fresnel")
-    live, _ = crystal_exit(_output(kind), face)
+    live, expected_report = crystal_exit(_output(kind), face)
     with open_file(path) as stored:
-        plane, _ = crystal_exit(stored, face, z=LENGTH)
+        plane, report = crystal_exit(stored, face, z=LENGTH)
     np.testing.assert_array_equal(plane.samples, live.samples)
+    # Every number of the report, per bin where it is one per bin.
+    assert np.sum(report.transmitted) > 0.0
+    for name, one in dataclasses.asdict(expected_report).items():
+        np.testing.assert_array_equal(getattr(report, name), one, err_msg=name)
     assert plane.reference == live.reference
     save_field_plane(plane, tmp_path / "plane.h5")
     kept = load_field_plane(tmp_path / "plane.h5", medium=AIR)

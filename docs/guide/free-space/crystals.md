@@ -241,7 +241,9 @@ its full requested energy, as a spectrum peaked at the band's edge, and
 `launch_removed_share` does not show it. A run with the default boundary check then
 stops at the launch with a `BoundaryError`: the edge-peaked spectrum is long in time,
 and 0.535 of the energy lies in the time window's guards. Put
-each member's carrier inside the active band. The
+each member's carrier inside the active band. A pulse in a sum
+({py:class}`~solprop.pulses.PulseSum`) is refused there if more than half of its energy
+lies outside the band, since its remnant, rescaled, would add to the other colours. The
 transverse content off the sample mask or outside the product box is judged: its share of
 the member's in-band norm may not exceed the budget in force, the larger of
 `launch_budget` and the rounding share $8\,n_{\rm columns}n_\omega\epsilon$ the forming
@@ -250,7 +252,10 @@ allowance). The default, `launch_budget=0.0`, admits that rounding only; a membe
 the budget is refused, with a remedy that names the transverse sampling or the mask, and
 a larger budget may be stated. The
 [construction report](#the-construction-report) gives the largest share as
-`launch_removed_share`, and the budget in force. For a Gaussian, if the share of its
+`launch_removed_share`, and the budget in force. Each pulse of a sum is judged and
+rescaled by its own energy, as if it were a member of its own, so a weak colour is held
+to the same limits as a strong one and every colour arrives with the energy it asked for.
+For a Gaussian, if the share of its
 squared norm beyond the box, and beyond the window, is $\operatorname{erfc}(a)$ on each
 axis, the grid needs about $2a^2/(f\pi)$ samples per axis at product margin $f$: for
 example about 32 at $f=0.5$ for a share of 1e-12. On a 16-sample line no Gaussian fits

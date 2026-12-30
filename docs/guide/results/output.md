@@ -464,7 +464,7 @@ the launch's order ([the account](../free-space/faces-and-plates.md#which-energy
 | `reflected` | `(n_members,)` | the energy the face reflected |
 | `launched` | `(n_members, 2, n_omega)` | its energy in the crystal per branch (slow, fast) and bin, the member alone |
 | `component_energy` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
-| `removed_share` | `(n_members,)` | the share of the member that the run does not hold |
+| `removed_share` | `(n_members,)` | the share of the member that the run does not hold; for a sum of pulses the largest of their own shares |
 | `cut` | `(n_members,)` | the energy of a field plane that the sample mask cut; NaN for other members |
 | `outside_box` | `(n_members,)` | the share of a field plane launched outside `product_box`; NaN for other members |
 

@@ -32,10 +32,11 @@ BEAM = SpatialPulse(PULSE, 60e-6)
 VECTOR_BEAM = SpatialPulse(PULSE, 60e-6, jones=(0.6, 0.8j))
 
 
-def _member(beam, label, jones=None) -> None:
+def _member(beam, label, jones=None, **others) -> None:
     """A member built past the test session's annotation check, as production builds
     it: the check would refuse a value of the wrong type before the member's own."""
-    unchecked(LaunchMember.__init__)(object.__new__(LaunchMember), beam, label, jones)
+    member = object.__new__(LaunchMember)
+    unchecked(LaunchMember.__init__)(member, beam, label, jones, **others)
 
 
 def _launch(members) -> None:
@@ -57,6 +58,14 @@ def _launch(members) -> None:
             "PlanarPulse launches into a planar guide",
         ),
         (lambda: _member(1.0, "ordinary"), "SpatialPulse or a temporal Pulse, got"),
+        (
+            lambda: _member(BEAM, None, external=(0.1, 0.0)),
+            "external must be an ExternalBeam, got tuple",
+        ),
+        (
+            lambda: _member(None, None, sampled=np.ones(3)),
+            "sampled must be a SampledLaunch, got ndarray",
+        ),
         (lambda: CrystalLaunch.ordinary(VECTOR_BEAM), "one component .a phase."),
         (lambda: LaunchMember(BEAM, "slow", (1.0, 0.0)), "jones must be None, got"),
         (lambda: _member(BEAM, "sideways"), "label must be one of"),

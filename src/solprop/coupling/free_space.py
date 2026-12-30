@@ -43,12 +43,7 @@ from solprop.coupling._measure import (
     to_field,
     to_spectrum,
 )
-from solprop.coupling.flux import (
-    CUTOFF_COSINE,
-    column_flux,
-    flux_amplitudes,
-    transverse_squares,
-)
+from solprop.coupling.flux import column_flux, flux_amplitudes, transverse_squares
 from solprop.coupling.moves import share_outside_window
 from solprop.coupling.state import ElementReport, ElementResult, SpatialState
 from solprop.exceptions import (
@@ -58,7 +53,7 @@ from solprop.exceptions import (
     WindowDelayWarning,
 )
 from solprop.grid import FreeGrid, LineGrid, RadialGrid
-from solprop.spatial import SpatialFlux, SpatialMedium
+from solprop.spatial import CUTOFF_COSINE, SpatialFlux, SpatialMedium
 
 __all__ = ["FreeSpace"]
 

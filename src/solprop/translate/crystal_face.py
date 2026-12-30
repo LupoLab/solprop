@@ -42,7 +42,6 @@ from jaxtyping import Bool, Complex, Float, Int
 
 from solprop import fourier
 from solprop.constants import EPS0, C
-from solprop.coupling.flux import CUTOFF_COSINE
 from solprop.crystal.face import (
     GRAZING_COSINE,
     LARGEST_GRAZING,
@@ -57,7 +56,7 @@ from solprop.crystal.face import (
 )
 from solprop.exceptions import TranslationError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
-from solprop.spatial import SpatialMedium
+from solprop.spatial import CUTOFF_COSINE, SpatialMedium
 from solprop.translate.crystal import TILE_SAMPLES, BranchTables, crystal_columns
 
 __all__ = [
@@ -295,9 +294,9 @@ def _slant(
     grid: TimeGrid,
     size: Float[np.ndarray, " n_tile"],
 ) -> Float[np.ndarray, "n_tile n_omega"]:
-    """Return ``1 / cos^2(theta)`` outside; 0 where the wave does not propagate."""
+    """Return ``1 / cos^2(theta)`` outside; 0 for an evanescent wave or at cutoff."""
     squared = _squared_cosine(index, grid, size)
-    propagating = squared > 0.0
+    propagating = squared > CUTOFF_COSINE**2
     return propagating / np.where(propagating, squared, 1.0)
 
 
@@ -586,7 +585,7 @@ def transverse_to_sp(
     The inverse of :func:`sp_to_transverse`: ``b_s = sqrt(eta) s_hat . E_perp`` and
     ``b_p = sqrt(eta) q_hat . E_perp / cos(theta)`` with ``eta = n cos(theta)``, whose
     squares are the axial flux, the axial field's share included (SEP 62 section 4.2). A
-    column within 1e-6 of grazing in ``cos(theta)`` carries no flux, as in
+    column at cutoff (:data:`~solprop.spatial.CUTOFF_COSINE`) carries no flux, as in
     :func:`~solprop.coupling.flux.column_flux`.
 
     Parameters
@@ -632,10 +631,9 @@ def transverse_to_sp(
         vectors, forward, _ = outside_vectors(
             index[active], omega, q_x[tile, None], q_y[tile, None]
         )
-        live = forward > CUTOFF_COSINE * index[active]
         # The electric rows are orthogonal, s_hat / sqrt(eta) and
         # cos(theta) q_hat / sqrt(eta): each amplitude is a projection on its own.
-        electric = np.where(live[..., None, None], vectors[..., :2, :], 0.0)
+        electric = vectors[..., :2, :]
         square = np.sum(electric**2, axis=-2, keepdims=True)
         inverse = np.divide(
             electric, square, out=np.zeros_like(electric), where=square > 0.0
@@ -643,7 +641,7 @@ def transverse_to_sp(
         amplitudes[tile][..., active] = np.einsum(
             "cwij,ciw->cjw", inverse, field[tile][..., active]
         )
-        eta[tile][..., active] = np.where(live, forward, 0.0)
+        eta[tile][..., active] = forward
     return amplitudes, eta
 
 
@@ -731,7 +729,8 @@ class ExitFluxes:
         Fresnel face's reflection, and zero to rounding, of either sign, for a
         reflectionless one.
     totally_reflected : numpy.ndarray
-        The energy of the waves that are evanescent outside, shape (n_omega,).
+        The energy of the waves that are evanescent outside or at cutoff there
+        (:data:`~solprop.spatial.CUTOFF_COSINE`), shape (n_omega,).
     grazing_share : float
         The share of the transmitted energy at ``cos(theta) < 0.1`` outside, within 5.7
         degrees of grazing; 0 if nothing leaves.
@@ -758,7 +757,8 @@ def apply_exit(
     """Carry a crystal state out through a face, and account for its energy.
 
     ``b = T_out a`` per column and bin (SEP 62 section 4.6). A wave that is evanescent
-    outside is totally reflected: it transmits nothing under either model.
+    outside, or at cutoff there (:data:`~solprop.spatial.CUTOFF_COSINE`), is totally
+    reflected: it transmits nothing under either model.
 
     Parameters
     ----------

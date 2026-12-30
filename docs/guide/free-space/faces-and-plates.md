@@ -256,13 +256,19 @@ towards $+x$ with `psi=math.pi`.
 - **`polarisation`** is `"s"`, `"p"`, or two complex components $(x', y')$ in the beam's own
   transverse axes, which are $x$ and $y$ turned with the beam, in the optics convention
   ($e^{-i\omega t}$). Only their ratio matters: the energy is the beam's. At normal
-  incidence s is along $y$ and p along $x$, unless `azimuth` says otherwise. With the optic
+  incidence s is along $y$ and p along $x$, unless `azimuth` says otherwise. For a tilt in
+  $x$, s points along $+y$ and p towards $+x$ when $\theta_x>0$, and along $-y$ and towards
+  $-x$ when $\theta_x<0$: in general s is along $\hat z\times\hat u$ and p along
+  $\hat s\times\hat u$, with $\hat u$ the beam's axis. Both signs flip as a tilt passes through
+  zero, so two beams crossed about $z$, both `"s"`, meet in antiphase. Where the relative
+  phase of two beams matters, give two components, whose axes do not flip. With the optic
   axis in the plane of incidence, s light becomes the ordinary wave and p light the
   extraordinary one. With the axis out of that plane each feeds both waves, and the account says
   in what shares.
 - **The energy** is that in front of the face, in the unit of the grid. What the grid cannot carry is
   cut first, within the [launch budget](crystals.md#the-launch), the share that may be lost. The rest
-  is scaled to the energy asked for, and the face then takes its share.
+  is scaled to the energy asked for, and the face then takes its share. In a sum of pulses each pulse
+  is scaled to its own energy.
 - **The waist** is the beam's own, measured across its axis, not across the face. `propz` is
   the distance from the waist to the face along the axis (negative for a waist beyond the
   face, as if the outside medium went on), and `displacement` is the point where the axis
@@ -271,7 +277,8 @@ towards $+x$ with `psi=math.pi`.
 - **The arrival time**, the pulse's delay `t0`, is its timing at the waist, positive for later
   arrival. Over `propz` the run takes off the
   group delay of light at the grid's reference wavelength, as for every
-  {py:class}`~solprop.pulses.SpatialPulse`. A pulse of another colour therefore reaches the
+  {py:class}`~solprop.pulses.SpatialPulse`, so the outside medium needs an index at that wavelength
+  too when `propz` is not zero. A pulse of another colour therefore reaches the
   face later than `t0` by
 
   $$\Delta t=\mathtt{propz}\left(\frac{1}{v_g(\lambda)}-\frac{1}{v_g(\lambda_\text{ref})}\right),$$
@@ -306,8 +313,8 @@ with $\lambda_s$ the short wavelength at which the spectrum has fallen to about 
 its peak: a Gaussian beam has about 1e-10 of its energy beyond the transverse wavenumber
 $2\pi/w$. For the example $\lambda_s$ is 987 nm and the bound 2.12 µm; the beam is
 admitted at 2.21 µm and refused at 2.22 µm. A super-Gaussian has wider wings and needs a finer
-grid. In a pulse of several colours each is judged: one that the grid cannot hold is not made up
-from the others.
+grid. In a sum of pulses each is judged alone, as a share of its own energy: one that the grid cannot
+hold is refused, however weak it is beside the others.
 
 **Light the crystal makes can leave the box, and nothing warns of it.** The rule covers the light
 you launch. Products of light outside the box can fold back onto the grid at a wrong angle. Ask for the
@@ -356,6 +363,9 @@ least twice that, besides holding the pulse itself. For the example it is 106 fs
 `simulation.grid.t[-1] - simulation.grid.t[0]`: `from_limits` may make them longer
 than the one asked for (640 fs for the example's 500 fs).
 
+Each pulse of a sum is held to these limits, and to those below, alone: its own peak and its own
+energy count, and the message says which pulse it is.
+
 A pulse that does not arrive at the centre of the time window needs more. In the rest of this
 section "the window" is the time window. For a pulse whose
 delay and phases you state, such as a `GaussianPulse`: when its `t0`, its spectral phases
@@ -401,8 +411,9 @@ the width of the space window, so only another width moves one off grazing, and 
 wavelength is enough; on a Cartesian grid change the width along the tilt. More points in
 the same space window change nothing. A waist of a few wavelengths at a steep angle may be
 refused at any width: it needs a smaller angle, a wider waist or a larger launch budget.
-With a budget above 1e-6, colours may trade energy up to the budget, and `removed_share`
-does not show it.
+With a budget above 1e-6, the frequencies of a pulse may trade energy up to the budget, and
+`removed_share` does not show it. A column on grazing itself, its cosine to the axis below 1e-6, holds
+no light.
 
 ## Leaving the crystal
 
@@ -772,12 +783,12 @@ beam in the launch's order. Energies are in the grid's unit:
 
 | field | what it is |
 |---|---|
-| `given` | the energy in front of the face, as requested |
+| `given` | the energy in front of the face, as requested; for a sum of pulses that of the summed field |
 | `reflected` | the energy the face reflects; zero to rounding for a reflectionless face |
 | `launched` | the energy in the crystal per branch (slow, fast) and frequency bin; summed, it is `given` less `reflected` |
 | `component_energy` | the energy in front of the face, without the axial field |
 | `directions` | the unit wave normal of the beam's axis inside, per carrier and branch; NaN at a carrier the run does not hold |
-| `removed_share` | the share of the beam cut before it was scaled to `given` |
+| `removed_share` | the share of the beam cut before it was scaled to `given`; for a sum the largest of its pulses' own shares |
 
 A field plane has two more, `cut` and `outside_box`
 ([an earlier stage](crystals.md#launching-from-an-earlier-stage)). For a member launched inside the
@@ -795,7 +806,7 @@ rows are arrays over frequency:
 | `inside` | the energy in the crystal just before the face, the sum of the next three |
 | `transmitted` | what leaves; its sum is `outside.energy()` |
 | `reflected` | what a Fresnel face reflects; zero to rounding for a reflectionless one |
-| `totally_reflected` | what lies beyond the critical angle, all of which stays inside |
+| `totally_reflected` | what lies beyond the critical angle, or leaves along the face itself, all of which stays inside |
 | `component_energy` | the transmitted energy, without the axial field |
 | `grazing_share` | the share of the transmitted energy within 5.7° of grazing |
 | `round_trip`, `duration` | the time to the front face and back, slow and fast, and the pulse's length: twice the rms width of its power, 0.85 of the full width at half maximum of a Gaussian |

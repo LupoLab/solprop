@@ -52,7 +52,7 @@ def space_from_record(record: object) -> RadialGrid | FreeGrid:
     return kind(**fields)  # pyright: ignore[reportArgumentType] - the grid's own fields
 
 
-def _position(z: ArrayLike | float, error: type[SolpropError]) -> float:
+def one_position(z: ArrayLike | float, error: type[SolpropError]) -> float:
     """Return a position as a float; refuse with `error` what names no single plane.
 
     An array of one element is the position it holds. Every distance to a position that
@@ -76,7 +76,7 @@ def nearest_plane_index(output: Output, z: float) -> int:
 
     - ``z``: position along the propagation, m, finite.
     """
-    position = _position(z, OutputError)
+    position = one_position(z, OutputError)
     positions = output["z"]
     if positions.size == 0:
         msg = "the output holds no saved plane, so no position can be selected"
@@ -108,7 +108,7 @@ def selected_plane(
         msg = "the output holds no saved plane"
         raise ProcessingError(msg)
     if z is not None:
-        z = _position(z, ProcessingError)
+        z = one_position(z, ProcessingError)
         distance = np.abs(positions - z)
         index = int(np.argmin(distance))
         if distance[index] > tolerance * max(1.0, abs(z)):
@@ -119,6 +119,9 @@ def selected_plane(
             raise ProcessingError(msg)
         return index, float(positions[index])
     plane = -1 if plane is None else plane
+    if isinstance(plane, bool):
+        msg = f"plane must be an integer index, got {plane!r}"
+        raise ProcessingError(msg)
     index = plane + positions.size if plane < 0 else plane
     if not 0 <= index < positions.size:
         msg = f"plane {plane} is out of range for {positions.size} saved planes"

@@ -62,7 +62,7 @@ from solprop.constants import EPS0, C
 from solprop.crystal.branches import FLUX_FORM
 from solprop.crystal.poynting import magnetic_map
 from solprop.exceptions import CrystalError
-from solprop.spatial import SpatialMedium
+from solprop.spatial import CUTOFF_COSINE, SpatialMedium
 
 __all__ = [
     "GRAZING_COSINE",
@@ -249,12 +249,15 @@ def outside_vectors(
 
     ``Psi = [psi_s psi_p]`` with ``psi = (E_x, E_y, H_x, H_y)`` of unit equal-flux
     amplitude (module docstring): ``psi^H G psi / 4 = direction eps0 c / 2``.
-    Zero on a sample that is not propagating, ``|q| >= n omega / c``.
+    Zero on a sample that does not propagate, ``|q| >= n omega / c``, or is at cutoff
+    (:data:`~solprop.spatial.CUTOFF_COSINE`): ``k_z`` is then the rounding of zero, and
+    the field of a wave of unit flux, which grows as ``k_z^(-1/2)``, has no meaning.
 
     Parameters
     ----------
     index : numpy.ndarray
-        The real, positive refractive index, shape (...), finite.
+        The real refractive index, shape (...), finite and not negative; nothing
+        propagates where it is 0.
     omega : numpy.ndarray
         The angular frequency, rad/s, positive, shape (...), finite.
     q_x, q_y : numpy.ndarray
@@ -270,12 +273,13 @@ def outside_vectors(
     eta : numpy.ndarray
         ``c k_z / omega = n cos(theta)``, shape (...); zero off the mask.
     propagating : numpy.ndarray
-        Whether ``|q| < n omega / c``, shape (...).
+        Whether the sample propagates and is not at cutoff, shape (...).
 
     Raises
     ------
     CrystalError
-        If an argument is complex or has a non-finite entry.
+        If an argument is complex or has a non-finite entry, an index is negative or a
+        frequency is not positive.
 
     Examples
     --------
@@ -297,10 +301,16 @@ def outside_vectors(
         real_finite(q_x, "q_x", CrystalError),
         real_finite(q_y, "q_y", CrystalError),
     )
+    if np.any(index < 0.0):
+        msg = f"index must not be negative, got {float(np.min(index))!r}"
+        raise CrystalError(msg)
+    if np.any(omega <= 0.0):
+        msg = f"omega must be positive, got {float(np.min(omega))!r} rad/s"
+        raise CrystalError(msg)
     wavenumber = index * omega / C
     q_squared = q_x**2 + q_y**2
     k_z_squared = wavenumber**2 - q_squared
-    propagating = np.asarray(k_z_squared > 0.0)
+    propagating = np.asarray(k_z_squared > (CUTOFF_COSINE * wavenumber) ** 2)
     k_z = np.sqrt(np.where(propagating, k_z_squared, 1.0))
     eta = np.where(propagating, C * k_z / omega, 0.0)
     cos_theta = np.where(propagating, k_z / wavenumber, 0.0)
@@ -376,8 +386,8 @@ def branch_vectors(
 
 
 def overlap(
-    outside: Inexact[np.ndarray, "... 4 2"], inside: Inexact[np.ndarray, "... 4 2"]
-) -> Inexact[np.ndarray, "... 2 2"]:
+    outside: Float[np.ndarray, "... 4 2"], inside: Float[np.ndarray, "... 4 2"]
+) -> Float[np.ndarray, "... 2 2"]:
     """Return the overlap ``C = Psi_+^H G V_+ / (2 eps0 c)`` of two forward pairs.
 
     ``b = C a`` relates the outside equal-flux amplitudes to the inside ones across
@@ -386,10 +396,10 @@ def overlap(
     Parameters
     ----------
     outside : numpy.ndarray
-        ``Psi_+`` of :func:`outside_vectors`, shape (..., 4, 2).
+        ``Psi_+`` of :func:`outside_vectors`, real, shape (..., 4, 2).
     inside : numpy.ndarray
-        ``V_+``: :func:`branch_vectors`, or :func:`outside_vectors` of an isotropic
-        inside medium, shape (..., 4, 2).
+        ``V_+``, real: :func:`branch_vectors`, or :func:`outside_vectors` of an
+        isotropic inside medium, shape (..., 4, 2).
 
     Returns
     -------

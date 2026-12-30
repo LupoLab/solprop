@@ -37,7 +37,7 @@ from solprop.crystal.face import (
 )
 from solprop.exceptions import CrystalError
 from solprop.physdata import OptmatGlass
-from solprop.spatial import SpatialMedium
+from solprop.spatial import CUTOFF_COSINE, SpatialMedium
 
 OMEGA = 2.0 * math.pi * C / 800e-9
 """The test frequency, rad/s."""
@@ -221,6 +221,25 @@ def test_face_maps_refuse_a_live_sample_without_a_forward_pair(model):
         assert not np.any(maps.entrance[1]) and not np.any(maps.exit[1])
 
 
+@pytest.mark.parametrize("cosine", [2e-8, 0.9e-6, 1.1e-6, 1e-3])
+def test_a_wave_at_cutoff_carries_no_flux(cosine):
+    # One limit, 1e-6 in cos(theta), for the vectors here and the flux of a plane.
+    q = np.array([OMEGA / C * math.sqrt(1 - cosine**2)])
+    zero, omega = np.zeros(1), np.array([OMEGA])
+    psi, eta, live = outside_vectors(np.ones(1), omega, q, zero)
+    assert live[0] == (cosine > CUTOFF_COSINE)
+    assert bool(eta[0]) == np.any(psi) == live[0]
+
+
+@pytest.mark.parametrize(("name", "bad"), [("index", -1.5), ("omega", -1.0)])
+def test_outside_vectors_refuse_a_negative_index_or_frequency(name, bad):
+    # Each gave a "propagating" wave: a p wave of the wrong sign, or NaN.
+    given = {"index": 1.0, "omega": OMEGA, name: bad}
+    index, omega = (np.array([given[key]]) for key in ("index", "omega"))
+    with pytest.raises(CrystalError, match=f"^{name} must "):
+        outside_vectors(index, omega, np.zeros(1), np.zeros(1))
+
+
 def test_vectors_and_maps_vanish_where_the_outside_is_evanescent():
     # Section 4.2: an evanescent column has no equal-flux outside basis. Its vectors
     # and maps are exact zeros, never NaN, while the medium inside (n = 2) propagates.
@@ -390,7 +409,8 @@ def test_face_against_the_four_by_four_solve(crystal, n_a):
     assert np.all(np.linalg.svd(fresnel.overlap, compute_uv=False) >= 1.0 - ROUNDING)
     # The 4 x 4 forward pair spans the package's one: C from either differs by a
     # unitary on the right (the gauge), so the singular values agree.
-    reference = overlap(outside, forward_ref)
+    assert not np.any(np.imag(forward_ref))
+    reference = overlap(outside, np.real(forward_ref))
     np.testing.assert_allclose(
         np.linalg.svd(reference, compute_uv=False),
         np.linalg.svd(fresnel.overlap, compute_uv=False),
