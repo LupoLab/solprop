@@ -69,6 +69,7 @@ __all__ = [
     "CouplingLaunch",
     "CrystalEntrance",
     "InputPort",
+    "band_rounding",
     "check_same_medium",
     "evaluated_on_band",
     "moved_carrier_refusal",
@@ -120,8 +121,19 @@ def occupied_outside(
     return 0.0 if total == 0.0 else float(np.sum(power[~grid.active_mask]) / total)
 
 
-def _band_rounding(grid: TimeGrid) -> float:
-    """Return the share of light off a band that a transform's rounding explains."""
+def band_rounding(grid: TimeGrid) -> float:
+    """Return the share of a record's light that a transform's rounding explains.
+
+    Parameters
+    ----------
+    grid : solprop.grid.TimeGrid
+        The record's grid.
+
+    Returns
+    -------
+    float
+        ``(n_omega eps)^2``, a share of the squared samples.
+    """
     return (grid.n_omega * float(np.finfo(float).eps)) ** 2
 
 
@@ -200,7 +212,7 @@ def own_band_refusal(plane: FieldPlane) -> str | None:
     if not evaluated_on_band(plane):
         return None
     beyond = occupied_outside(plane.samples, plane.grid)
-    if beyond <= _band_rounding(plane.grid):
+    if beyond <= band_rounding(plane.grid):
         return None
     return (
         f"{beyond:.3e} of the field plane lies outside its own grid's active band, "
@@ -280,7 +292,7 @@ def plane_grid_refusal(
         )
     beyond = occupied_outside(plane.samples, grid)
     # The rounding of a transform, as solprop.coupling.couple admits it.
-    if not beyond <= _band_rounding(grid):
+    if not beyond <= band_rounding(grid):
         return (
             f"{beyond:.3e} of the field plane lies outside the run's active band, "
             "which the run would remove: widen the run's band, or remove that "

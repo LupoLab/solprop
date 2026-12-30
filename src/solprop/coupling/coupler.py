@@ -72,6 +72,7 @@ from solprop.coupling.port import (
     METRIC_TOLERANCE,
     CouplingLaunch,
     InputPort,
+    band_rounding,
     check_same_medium,
     moved_carrier_refusal,
     occupied_outside,
@@ -704,8 +705,7 @@ def _check_common(plane: FieldPlane, port: InputPort) -> None:
         )
         raise CouplingError(msg)
     outside = occupied_outside(plane.samples, port.grid)
-    floor = (plane.grid.n_omega * float(np.finfo(float).eps)) ** 2
-    if outside > floor:
+    if outside > band_rounding(plane.grid):
         msg = (
             f"{outside:.3e} of the plane lies outside the port's active band, which "
             "the receiving run would remove: regrid with crop_band=True to remove "
