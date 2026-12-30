@@ -31,7 +31,7 @@ from solprop.coupling.elements import (
     _apply_screen,
 )
 from solprop.coupling.flux import column_flux, per_component_flux
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, WindowDelayWarning
 from solprop.fourier import energy_weights
 from solprop.grid import (
     EnvelopeGrid,
@@ -1312,7 +1312,10 @@ def test_a_gap_judges_a_slit_alike_with_and_without_a_column_at_cutoff(
         gap = FreeSpace(
             distance, cut.medium, sampling_tolerance=2e-6, edge_tolerance=1.0
         )
-        report = gap.apply(cut).report
+        # Its p light near grazing, up to 0.4 of the time window late, is 1 % of the
+        # energy: 1 / cos(theta) more than its samples show.
+        with pytest.warns(WindowDelayWarning):
+            report = gap.apply(cut).report
         assert report.energy_out == pytest.approx(report.energy_in, rel=1e-13)
 
 

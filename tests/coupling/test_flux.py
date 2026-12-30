@@ -12,7 +12,7 @@ import pytest
 
 from solprop.constants import EPS0, C
 from solprop.coupling import FieldPlane, PlaneGeometry
-from solprop.coupling.flux import column_flux, per_component_flux
+from solprop.coupling.flux import column_flux, flux_amplitudes, per_component_flux
 from solprop.fourier import energy_weights
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.processing.plane_file import load_field_plane, save_field_plane
@@ -125,6 +125,30 @@ def test_a_radial_plane_takes_the_azimuthal_mean(index):
     flux = column_flux(samples, C * k_z / omega, omega, space)
     # The rounding of a 64-term mean of single products.
     np.testing.assert_allclose(flux, mean, rtol=1e-13, atol=0)
+
+
+@pytest.mark.parametrize("n_pol", [1, 2])
+@pytest.mark.parametrize(
+    "space",
+    [LineGrid(10e-6, 48), FreeGrid(8e-6, 32, 6e-6, 20), RadialGrid(20e-6, 24)],
+    ids=["line", "plane", "radial"],
+)
+def test_the_amplitudes_squares_are_the_flux(space, n_pol):
+    omega = 2 * np.pi * C / np.array([1530e-9, 810e-9, 410e-9])
+    radial = isinstance(space, RadialGrid)
+    square = np.asarray(space.k_r) ** 2 if radial else space.kperp_sq
+    # Both Cartesian grids reach past cutoff at 1530 nm.
+    k_z = np.sqrt((omega / C) ** 2 - square[:, None] + 0j)
+    samples = random_field((space.n_columns, n_pol, omega.size))
+    columns = slice(3, 19)
+    amplitudes, flux = (
+        measure(
+            samples[columns], (C * k_z / omega)[columns], omega, space, columns=columns
+        )
+        for measure in (flux_amplitudes, column_flux)
+    )
+    squares = np.sum(np.abs(amplitudes) ** 2, axis=1)
+    np.testing.assert_allclose(squares, flux, rtol=1e-13, atol=0)
 
 
 def test_the_component_energy_is_the_old_measure():

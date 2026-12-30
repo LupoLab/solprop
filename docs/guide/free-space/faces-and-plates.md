@@ -567,7 +567,8 @@ recentre: held 0.0 um, in the window 0.0 um, z = 0.866 mm
 ```
 
 `side_shift_x` and `recentred_x` are in the plate's report, `report.elements[i].diagnostics`; the
-one that does not apply is zero. The first two modes describe the same light, and
+one that does not apply is zero. `recentred_x` is the move that put the beam back, so its sign is
+opposite to the shift's, as in the report of `Recentre()`. The first two modes describe the same light, and
 [the elements behind](../workflows/coupling.md#elements-act-about-the-path-axis)
 treat them alike, a second crystal included. The third is a physical realignment: it moves the beam
 by the ray shift of the reference mode.

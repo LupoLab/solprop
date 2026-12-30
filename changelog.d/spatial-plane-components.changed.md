@@ -1,0 +1,1 @@
+A radial or Cartesian `FieldPlane` now refuses samples with no or more than two transverse components, with a `CouplingError` that names their shape. They were accepted, and failed later with an unrelated error. Modal planes hold any number.

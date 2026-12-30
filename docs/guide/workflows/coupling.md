@@ -35,7 +35,11 @@ The plane owns read-only copies of its arrays, so it cannot be changed through a
 alias. `plane.energy()` is the physical energy crossing the plane in joules,
 `plane.spectral_energy()` the energy per bin. A spatial plane's includes the axial field
 component; `plane.component_energy()` leaves it out, as the source run's `stats/energy`
-does.
+does. All three refuse a plane with more than $10^{-10}$ of its light outside its own grid's
+active band, where its medium or guide is not evaluated: they would leave that light out.
+`couple` and `transport`, which use the light, refuse any above rounding, and
+[`regrid`](#moving-a-plane-between-grids) with `crop_band=True` removes it and says how much
+it was.
 
 **The held shift.** A beam can be displaced by more than its window reaches, as a thick
 tilted plate displaces it. `plane.geometry.held`, `(h_x, h_y)` in metres along the plane's
@@ -168,7 +172,13 @@ energy metric evaluated again there, from its medium. Without the medium, as in 
 loaded from a file, the metric is a table, as a guide's Gram and a modal plane's profiles always
 are. On the same time samples a table is kept if it covers all the light of the result. A cut in
 time can spread light to colours it does not cover: the metric is then `unknown`, which refuses
-an energy and says why, or the profiles are left out.
+an energy and says why, or the profiles are left out. A guide's Gram carries the channels and
+bins where the guide was evaluated, `plane.metric.covered`, also through a file; one you state
+yourself, `PlaneMetric("dense", matrix=...)`, covers every bin unless you say otherwise.
+
+A plane from `FieldPlane.from_analytic` keeps its domain and resolution checks through `regrid`,
+since the transverse nodes do not change. Where light is removed they are taken relative to what
+is left. `transport` changes the field in the window, and its result carries no such checks.
 
 ```python
 from solprop.coupling import regrid
@@ -186,7 +196,10 @@ window only with `truncate=True`, each with its share in the
 {py:class}`~solprop.coupling.remap.RegridReport`. Light outside the band of the plane's own
 grid, where its medium or guide is not evaluated, is treated as light outside the target's:
 `crop_band=True` removes and counts it, and `couple` refuses it. Only a modal plane of bare
-mode powers, without profiles or nodal fields, keeps it. A record whose edges carry light, or whose
+mode powers, without profiles or nodal fields, keeps it. A pulse that its time window cuts
+has a spectrum far beyond the band between its own bins, where a grid of another carrier or
+window reads it: that share is in `band_loss` too, and refused unless `crop_band=True` or
+`truncate=True` allows it. A record whose edges carry light, or whose
 exterior is unknown, is not extended into a larger window unless `truncate=True`
 declares it zero outside. Nothing is ever renormalised: a conversion does not recover
 clipped, aliased or absorbed light. `delay=` and `phase=` change the reference: a later
@@ -830,8 +843,9 @@ beam holds is kept with it.
 propagated exactly in its periodic (Cartesian) or reflecting (radial) representation.
 A column at angle θ moves its rays by $L\tan\theta$; content whose rays would leave the
 window wraps back, which is the same as sampling the propagator's phase below its
-Nyquist rate, and is refused beyond `sampling_tolerance`. `beyond_window="remove"`
-declares the removal of that angular band instead, and the removed energy is reported.
+Nyquist rate, and is refused beyond `sampling_tolerance`, a share of the energy.
+`beyond_window="remove"` declares the removal of that angular band instead, and the removed
+energy is reported.
 Significant nonpropagating content is refused too, and any at all over a negative
 distance, along which it would grow; or it is removed explicitly with `band_limit=`. A wave
 within $10^{-6}$ of grazing in $\cos\theta$ is not counted there: its $k_z$ is zero to
@@ -871,7 +885,7 @@ formed.
 light at an angle θ arrives later than light along the axis, by about $L\theta^2/2c$, and
 its arrival is read modulo the time window. A beam at 0.05 rad is 417 fs late after 0.1 m.
 Every gap reports `delay_wrap_share`, the share of the energy that it moves out of the time
-window. Each column's own temporal profile, as it lies in the window at the gap's input, is
+window, each plane wave counted with its axial flux, as in the plane's energy. Each column's own temporal profile, as it lies in the window at the gap's input, is
 moved and dispersed by its delay $L\,dk_z/d\omega$, at fixed transverse wave number, less the
 delay removed, and what falls outside is counted; the Fresnel output takes the delay of its
 own kernel. Above $10^{-6}$ the gap issues a

@@ -75,9 +75,10 @@ from solprop.spatial import (
     planar_fluence,
     spatial_fluence,
 )
-from solprop.translate.coupled import ModalMetricTables, metric_at
+from solprop.translate.coupling import modal_plane_metric
 from solprop.translate.flux import flux_from_record
 from solprop.translate.general import GeneralModalRoute
+from solprop.translate.problem import PropagationProblem
 from solprop.translate.spatial import axial_admittance
 
 __all__ = ["PLANE_TOLERANCE", "FluenceMap", "field_plane", "fluence_map"]
@@ -402,16 +403,7 @@ def _general_parts(
         fourier.spectrum_to_optics(magnetic, kind=kind),
     )
     problem = cast("Callable[[], object]", _source_part(source, "translate"))()
-    linear = _source_part(problem, "linear")
-    matrix = metric_at(
-        cast("ModalMetricTables | None", _source_part(linear, "modal_metric")), z
-    )
-    metric = (
-        PlaneMetric("identity")
-        if matrix is None
-        else PlaneMetric("dense", matrix=np.conj(matrix))
-    )
-    return metric, nodal
+    return modal_plane_metric(cast("PropagationProblem", problem), z), nodal
 
 
 def _outside_crystal(

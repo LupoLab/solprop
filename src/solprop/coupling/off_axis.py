@@ -345,6 +345,8 @@ class OffAxisLedger:
         if self._start is None:
             self._start = state
         self._frame = state.frame
+        if isinstance(state.space, LineGrid):
+            self._deliberate[1] = 0.0  # a beam uniform in y stays where it is
         if (
             not isinstance(element, ThinLens | Aperture | TransmissionMask)
             or element.centre is not None

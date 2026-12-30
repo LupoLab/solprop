@@ -4101,6 +4101,32 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - A plane whose field outside its samples is unknown is refused before a `LinearPlate`, as it was before a
     `FreeSpace`, and at a launch into a crystal, which §5.6 does not list.
   - A position that is NaN or infinite is refused where a saved plane is chosen; it read the first plane.
+  - The medium of a plane is compared with the entrance's, and with the one given to `load_field_plane`, by the
+    share of the light's energy in either medium, and `FreeSpace` counts the light that leaves the time
+    window by its axial flux. They weighed p light too low, by $\cos\theta$ and $\cos^2\theta$: a
+    steep wave could pass in the wrong medium or leave the window unnoticed.
+  - A guide's Gram carries where the guide was evaluated. `regrid` read that from its identity rows, and
+    so dropped a Gram that is the identity in one lit bin.
+  - The energies of a plane, not only its uses, refuse light outside its own grid's active band, but only
+    above $10^{-10}$ of the squared samples: a smaller share is left out of the number.
+  - `FreeSpace` counts the light whose rays leave the space window, and the numerical error in J that it
+    reports for it, by the axial flux, as it does the light that leaves the time window. It took p light too
+    low and s light too high, by $\cos\theta$: at 60° it admitted up to $2\times10^{-6}$ of the energy in p
+    light and refused more than $5\times10^{-7}$ in s light, where the limit is $10^{-6}$. A wave at
+    grazing, which has no flux, is still counted by its squared samples.
+  - `Outcouple(medium=)` compares the medium with the guide's core at the plane's own position, and only
+    in bins that hold light above rounding. It read a medium that varies along $z$ at $z=0$, and refused
+    the guide's own gas after a `regrid`.
+  - `vector_paraxial` asks for a known field at the port's nodes in the window that the plane was sampled in,
+    before a held shift is moved into the samples.
+  - A `LinearPlate`'s count of the light that leaves the time window no longer weighs each wave by what its
+    faces pass. Behind tilted Fresnel faces the modes are not orthogonal, and that weight wrote echoes of the
+    pulse into the record: up to $3\times10^{-5}$ of the energy was reported late where nothing was.
+  - `recentred_x` and `recentred_y` of a `LinearPlate` are the move that took the shift away, with the sign
+    that `Recentre` gives. They gave the shift itself.
+  - `regrid` counts in `band_loss`, and refuses without permission, what a pulse cut by its time window
+    spreads outside the target's band on another carrier or window. A pulse 4 fs from the edge of its
+    window lost $1.1\times10^{-3}$ of its energy with no loss reported.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     [#1085](https://github.com/LupoLab/solprop/issues/1085).

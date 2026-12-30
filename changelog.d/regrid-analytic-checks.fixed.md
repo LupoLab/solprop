@@ -1,0 +1,1 @@
+`regrid` keeps the domain and resolution checks of a plane from `FieldPlane.from_analytic`. It dropped them, even from a copy onto the plane's own grid, so that `couple` left the error of the plane's window out of its budget and could admit a plane that it refused before the conversion. Where the conversion removes light, the checks are taken relative to the energy that is left.

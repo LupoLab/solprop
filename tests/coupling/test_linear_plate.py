@@ -44,6 +44,7 @@ from plate_cases import (
     node_energy,
     on_column,
     pulsed,
+    sellmeier,
     wave_column,
     waves,
     with_samples,
@@ -232,7 +233,8 @@ def test_the_beam_leaves_where_the_ray_does(axis, towards, line, alpha):
     gone, realigned = run(plane, dataclasses.replace(tilted, displacement="recentre"))
     np.testing.assert_array_equal(gone.samples, held.samples)
     assert gone.geometry.held == (0.0, 0.0)
-    assert [realigned.diagnostics[f"recentred_{one}"] for one in "xy"] == moved
+    # The move that took it away, as Recentre reports one.
+    assert [-realigned.diagnostics[f"recentred_{one}"] for one in "xy"] == moved
     for one, side in ((report, moved), (kept, moved), (realigned, [0.0, 0.0])):
         assert [one.diagnostics[f"side_shift_{axis}"] for axis in "xy"] == side
     # The plane moves on by d cos(alpha), and the exit point lies d sin(alpha) aside.
@@ -416,6 +418,32 @@ def test_a_late_pulse_delayed_further_warns():
     assert "noise floor" in str(caught[0].message)
     # 290 fs against the end at 255 fs, for 30 fs.
     assert report.diagnostics["delay_wrap_share"] > 0.99
+
+
+@pytest.mark.parametrize(
+    ("axis", "angle"), [((1.0, 1.0, 0.0), 1.0), ((1.0, 0.5, 1.0), 0.6)]
+)
+@pytest.mark.parametrize("face", ["fresnel", "reflectionless"])
+def test_the_beat_of_a_tilted_plate_s_faces_is_no_late_light(axis, angle, face):
+    # Behind a tilted Fresnel face the modes are not orthogonal, and the energy passed
+    # beats with frequency at their delay. They part by 0.35 of the window: the pulse
+    # stays 90 fs clear of its end, and an echo at twice the parting would not.
+    plane = pulsed(LineGrid(3e-3, 48), waist=600e-6, jones=(1.0, 1.0), trange=600e-15)
+    plate = LinearPlate(
+        CALCITE,
+        1e-4,
+        outside=AIR,
+        face=face,
+        orientation=along(axis),
+        tilt=("y", angle),
+    )
+    thin = run(plane, plate)[1].diagnostics
+    parting = abs(thin["group_delay_slow"] - thin["group_delay_fast"])
+    thicker = dataclasses.replace(plate, thickness=1e-4 * 210e-15 / parting)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", WindowDelayWarning)
+        _, report = run(plane, thicker)
+    assert report.diagnostics["delay_wrap_share"] < 1e-12
 
 
 @pytest.mark.parametrize(("windows", "warns"), [(1.6, True), (6.0, False)])
@@ -1211,6 +1239,29 @@ def test_a_label_says_where_the_beam_was_moved():
     kept, window, moved = (one.element for one in labels)
     assert kept == window
     assert moved == f"{kept[:-1]}, displacement=recentre)"
+
+
+def test_a_label_says_what_light_was_left_out():
+    plane = pulsed(LineGrid(800e-6, 64), waist=100e-6)
+    whole, floored = (
+        run(plane, dataclasses.replace(PLATE, content_floor=floor))[1].element
+        for floor in (0.0, 1e-5)
+    )
+    assert floored == f"{whole[:-1]}, content_floor=1e-05)"
+
+
+def test_a_grid_referred_to_a_wavelength_beyond_the_models_is_named():
+    # All the light, at 400 nm, is inside the crystal's range; the reference is not.
+    ordinary, extraordinary = (
+        sellmeier(name, (n * n - 1.0, 0.0), longest=6e-7)
+        for name, n in (("o", 1.6), ("e", 1.5))
+    )
+    inside = uniaxial_medium(ordinary, extraordinary)
+    plane = pulsed(TIGHT, wavelength=400e-9, span=(350e-9, 1100e-9))
+    with pytest.raises(
+        CrystalError, match="reference wavelength, 800 nm, is outside the range"
+    ):
+        run(plane, crystal(inside, 1e-4, in_face(0.0)))
 
 
 def test_a_label_names_the_material_and_its_axes():

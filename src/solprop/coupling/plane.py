@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Literal, cast
 
 import numpy as np
-from jaxtyping import Complex, Float, Inexact
+from jaxtyping import Bool, Complex, Float, Inexact
 
 from solprop import fourier
 from solprop._identity import canonical_digest
@@ -746,12 +746,17 @@ class PlaneMetric:
     space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or None, optional
         The transverse grid of the columns, whose wave vectors give the axial field;
         exactly for ``admittance``.
+    covered : numpy.ndarray or None, optional
+        Where a ``dense`` metric's guide was evaluated, boolean, shape ``(n_modes,
+        n_omega)``. Elsewhere `matrix` holds a filling, the identity's row
+        (:func:`~solprop.translate.modal_tables.band_metric`), and measures nothing.
+        None, the default, for a matrix that is stated in every bin.
 
     Raises
     ------
     CouplingError
-        If the parts present are not the ones `kind` names, or an unknown metric
-        gives no reason.
+        If the parts present are not the ones `kind` names, an unknown metric gives no
+        reason, or `covered` is not a mask of the matrix's channels and bins.
     """
 
     kind: MetricKind
@@ -762,6 +767,7 @@ class PlaneMetric:
     flux: SpatialFlux | None = None
     reason: str = ""
     space: RadialGrid | FreeGrid | None = None
+    covered: Bool[np.ndarray, "n_modes_covered n_omega_covered"] | None = None
 
     def __post_init__(self) -> None:
         """Own the arrays and check the parts are the ones the kind names."""
@@ -790,6 +796,17 @@ class PlaneMetric:
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, finite_copy(value, dtype, name))
+        if self.covered is None:
+            return
+        covered = np.array(self.covered, dtype=bool)
+        if self.matrix is None or covered.shape != self.matrix.shape[1:]:
+            msg = (
+                "covered marks the channels and bins of a dense metric's matrix, got "
+                f"shape {covered.shape} for a {self.kind} metric"
+            )
+            raise CouplingError(msg)
+        covered.setflags(write=False)
+        object.__setattr__(self, "covered", covered)
 
     @classmethod
     def from_flux(cls, flux: SpatialFlux) -> "PlaneMetric":
@@ -993,46 +1010,68 @@ def medium_text(medium: SpatialMedium, z: float = 0.0) -> str:
 
 def light_in_another_medium(
     samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
-    one: Complex[np.ndarray, "n_modes n_omega"],
-    other: Complex[np.ndarray, "n_modes n_omega"],
-    weights: Float[np.ndarray, " n_modes"],
+    grid: TimeGrid,
+    one: PlaneMetric,
+    other: PlaneMetric,
 ) -> float:
     """Return the share of a plane's light that two media would measure differently.
 
     Media are compared where the light is, by the admittance ``c k_z / omega`` they give
     each column and bin, and not by what they are made of: two spellings of one medium
-    are one, and a model's gaps in the dark do not matter.
+    are one, and a model's gaps in the dark do not matter. The light is weighed by its
+    energy in either medium, since a wave near grazing carries far more than its samples
+    show if it is polarised in the plane of incidence, and by the squares of its samples
+    too, since a wave that is evanescent in both media carries nothing.
 
     Parameters
     ----------
     samples : numpy.ndarray
         The plane's samples, shape ``(n_modes, n_pol, n_omega)``.
-    one, other : numpy.ndarray
-        The two media's admittances on the plane's grids
-        (:attr:`PlaneMetric.admittance`), shape ``(n_modes, n_omega)``.
-    weights : numpy.ndarray
-        The transverse weight of each column, shape ``(n_modes,)``.
+    grid : solprop.grid.TimeGrid
+        Their temporal grid.
+    one, other : PlaneMetric
+        The two media's ``admittance`` metrics on the plane's grids
+        (:meth:`PlaneMetric.from_flux`).
 
     Returns
     -------
     float
-        The share of the samples' weighted squares where the two admittances differ by
-        more than 1e-9 of the larger; zero for a dark plane.
+        The largest of the three shares, of the energy in each medium and of the
+        weighted squares, in the samples where the two admittances differ by more than
+        1e-9 of the larger; zero for a dark plane.
 
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.coupling.plane import light_in_another_medium
-    >>> samples = np.array([[[2.0, 1.0]]]) + 0j  # one column, two bins
-    >>> one, other = np.array([[1.0, 1.0 + 0j]]), np.array([[1.0, 1.5 + 0j]])
-    >>> light_in_another_medium(samples, one, other, np.ones(1))
-    0.2
+    >>> from solprop.coupling.plane import PlaneMetric, light_in_another_medium
+    >>> from solprop.grid import EnvelopeGrid, LineGrid
+    >>> grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 900e-9), 100e-15)
+    >>> line = LineGrid(1e-4, 8)
+    >>> samples = np.zeros((8, 1, grid.n_omega), dtype=complex)
+    >>> samples[0] = 1.0  # at normal incidence
+    >>> media = [
+    ...     PlaneMetric.paraxial(line, np.full(grid.n_omega, index), grid)
+    ...     for index in (1.0, 1.5)
+    ... ]
+    >>> light_in_another_medium(samples, grid, media[0], media[0])
+    0.0
+    >>> light_in_another_medium(samples, grid, *media)
+    1.0
     """
-    larger = np.maximum(np.abs(one), np.abs(other))
-    differs = ~(np.abs(other - one) <= _SAME_ADMITTANCE * larger)
-    light = weights[:, None] * np.sum(np.abs(samples) ** 2, axis=1)
-    total = float(np.sum(light))
-    return 0.0 if total == 0.0 else float(np.sum(light, where=differs)) / total
+    media = [cast("np.ndarray", metric.admittance) for metric in (one, other)]
+    larger = np.maximum(*(np.abs(admittance) for admittance in media))
+    differs = ~(np.abs(media[1] - media[0]) <= _SAME_ADMITTANCE * larger)
+    space = cast("RadialGrid | FreeGrid", one.space)
+    share = 0.0
+    for density in (
+        *(column_flux(samples, admittance, grid.omega, space) for admittance in media),
+        np.sum(np.abs(samples) ** 2, axis=1),
+    ):
+        light = cast("np.ndarray", one.weights)[:, None] * density
+        total = float(np.sum(light))
+        if total > 0.0:
+            share = max(share, float(np.sum(light, where=differs)) / total)
+    return share
 
 
 @dataclass(frozen=True, eq=False, init=False)
@@ -1422,8 +1461,8 @@ class FieldPlane:
     Raises
     ------
     CouplingError
-        If the samples are not finite and three-dimensional, or disagree with the
-        grid or the basis kind.
+        If the samples are not finite and three-dimensional, disagree with the grid
+        or the basis kind, or hold more than two components on a spatial plane.
     """
 
     kind: PlaneKind
@@ -1449,6 +1488,13 @@ class FieldPlane:
             msg = (
                 f"samples have shape {samples.shape}; a plane holds (n_modes, n_pol, "
                 f"n_omega) with n_omega = {self.grid.n_omega}"
+            )
+            raise CouplingError(msg)
+        if self.kind in ("radial", "cartesian") and samples.shape[1] not in (1, 2):
+            msg = (
+                f"samples have shape {samples.shape}; a {self.kind} plane holds one or "
+                "two transverse components, E_x or E_x and E_y: the axial one follows "
+                "from them"
             )
             raise CouplingError(msg)
         if self.basis.kind != self.kind:
@@ -1511,6 +1557,16 @@ class FieldPlane:
             raise CouplingError(msg)
         return self.samples * self.reference.factor(self.omega)[None, None, :]
 
+    def _refuse_unmeasured(self) -> None:
+        """Refuse an energy that would leave out light outside the plane's own band."""
+        # Both modules import this one.
+        from solprop.coupling.port import own_band_refusal  # noqa: PLC0415 - as said
+        from solprop.coupling.remap import DEFAULT_TOLERANCE  # noqa: PLC0415 - as said
+
+        refusal = own_band_refusal(self, DEFAULT_TOLERANCE)
+        if refusal is not None:
+            raise CouplingError(refusal)
+
     def spectral_energy(self) -> Float[np.ndarray, " n_omega"]:
         """Return the energy each bin carries through the plane, J.
 
@@ -1519,7 +1575,17 @@ class FieldPlane:
         numpy.ndarray
             :meth:`PlaneMetric.spectral_energy` of the samples, shape
             ``(n_omega,)``.
+
+        Raises
+        ------
+        CouplingError
+            If the plane's metric is unknown, or more than
+            :data:`~solprop.coupling.remap.DEFAULT_TOLERANCE` (1e-10) of the plane's
+            squared samples lies outside its grid's active band, where its medium or
+            guide is not evaluated. The energy leaves that light out, so that a
+            smaller share is only missing from it.
         """
+        self._refuse_unmeasured()
         return self.metric.spectral_energy(self.samples, self.grid)
 
     def energy(self) -> float:
@@ -1532,6 +1598,11 @@ class FieldPlane:
         -------
         float
             The sum of :meth:`spectral_energy`; J per metre of y on a line.
+
+        Raises
+        ------
+        CouplingError
+            As :meth:`spectral_energy`.
         """
         return float(np.sum(self.spectral_energy()))
 
@@ -1547,10 +1618,16 @@ class FieldPlane:
         -------
         float
             The per-component energy; J per metre of y on a line.
+
+        Raises
+        ------
+        CouplingError
+            As :meth:`spectral_energy`.
         """
         admittance = self.metric.admittance
         if admittance is None:
             return self.energy()
+        self._refuse_unmeasured()
         return float(
             np.sum(self.metric._component_energy(self.samples, self.grid, admittance))
         )
@@ -1855,6 +1932,8 @@ class FieldPlane:
                 0.0 if wide == energy else abs(wide - energy) / max(wide, energy)
             )
         basis = PlaneBasis.of_space(space)
+        # Not its repr, which holds a memory address: the history enters a run's hash.
+        name = str(getattr(field, "__qualname__", type(field).__qualname__))
         return cls(
             basis.kind,
             columns,
@@ -1866,7 +1945,7 @@ class FieldPlane:
             metric,
             exterior,
             medium,
-            provenance=PlaneProvenance("analytic", history=(repr(field),)),
+            provenance=PlaneProvenance("analytic", history=(name,)),
             analytic=AnalyticRecord(support, checks[0], checks[1]),
         )
 

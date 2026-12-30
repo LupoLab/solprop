@@ -13,6 +13,7 @@ import pytest
 
 from processing.test_planes import capillary, general_simulation_and_output, spatial
 from runtime_types import unchecked
+from solprop.constants import C
 from solprop.coupling import (
     CouplingModel,
     FieldPlane,
@@ -34,6 +35,7 @@ from solprop.processing import (
     PLANE_FILE_SCHEMA,
     field_plane,
     load_field_plane,
+    plane_file,
     save_field_plane,
 )
 from solprop.processing.plane_file import _plain
@@ -170,9 +172,40 @@ def test_a_general_plane_keeps_its_nodal_fields(tmp_path):
 def test_a_dense_metric_comes_back(tmp_path):
     plane = _bare_plane()
     n_omega = plane.grid.n_omega
-    dense = PlaneMetric("dense", matrix=np.ones((1, 1, n_omega), dtype=complex))
-    with_dense = dataclasses.replace(plane, metric=dense)
-    assert_same_plane(round_trip(with_dense, tmp_path), with_dense)
+    matrix = np.ones((1, 1, n_omega), dtype=complex)
+    for name, covered in (("stated", None), ("guide", plane.grid.active_mask[None])):
+        dense = PlaneMetric("dense", matrix=matrix, covered=covered)
+        with_dense = dataclasses.replace(plane, metric=dense)
+        folder = tmp_path / name
+        folder.mkdir()
+        assert_same_plane(round_trip(with_dense, folder), with_dense)
+
+
+def test_an_older_file_s_gram_is_read_as_a_guide_s(tmp_path):
+    # Written before a Gram recorded where it was evaluated: the identity's row is a
+    # filling, unless a channel has it in every bin.
+    plane = _bare_plane()
+    n_omega = plane.grid.n_omega
+    samples = np.repeat(plane.samples, 2, axis=0)
+    band = plane.grid.active_mask
+    overlapping = np.repeat(np.eye(2, dtype=complex)[:, :, None], n_omega, axis=2)
+    stated = overlapping.copy()
+    overlapping[0, 1, band] = overlapping[1, 0, band] = 0.1
+    for name, matrix, expected in (
+        ("guide", overlapping, np.repeat(band[None], 2, axis=0)),
+        ("stated", stated, None),
+    ):
+        metric = PlaneMetric("dense", matrix=matrix)
+        path = tmp_path / name
+        save_field_plane(
+            dataclasses.replace(plane, samples=samples, metric=metric), path
+        )
+        with h5py.File(path, "r+") as file:
+            group = file["metric"]
+            scalars = json.loads(str(group.attrs["scalars"]))
+            del scalars["covered"]
+            group.attrs["scalars"] = json.dumps(scalars)
+        assert equal(load_field_plane(path).metric.covered, expected)
 
 
 def test_a_loaded_plane_launches_as_the_original_does(tmp_path):
@@ -204,6 +237,25 @@ def test_an_analytic_record_comes_back(tmp_path):
     )
     assert plane.analytic is not None
     assert_same_plane(round_trip(plane, tmp_path), plane)
+
+
+def test_a_failed_save_leaves_no_file(tmp_path, monkeypatch):
+    path = tmp_path / "plane.h5"
+    plane = _bare_plane()
+
+    def fail(*_):
+        raise OSError("no space left")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plane_file, "_write", fail)
+        with pytest.raises(OutputError, match="no space left"):
+            save_field_plane(plane, path)
+    assert not path.exists()
+    save_field_plane(plane, path)
+    before = path.read_bytes()
+    with pytest.raises(OutputError, match="cannot create"):
+        save_field_plane(plane, path)
+    assert path.read_bytes() == before
 
 
 AIR = SpatialMedium()
@@ -277,6 +329,31 @@ def test_a_medium_that_is_not_the_plane_s_is_refused(tmp_path):
     load_field_plane(path, medium=_stepped(1.0 + 0j, 1.4 + 0j))
     with pytest.raises(ProcessingError, match=r"must be a SpatialMedium .* got str"):
         unchecked(load_field_plane)(path, medium="Air")
+
+
+def test_a_medium_is_refused_for_a_faint_wave_near_grazing(tmp_path):
+    # 9e-7 of the samples' squares, and 9e-4 of the energy: 1 / cos(theta) more.
+    # The two media differ beyond 1.2 um alone, where the faint wave is.
+    grid = EnvelopeGrid.from_limits(1e-3, 1.1e-6, (0.9e-6, 1.5e-6), 200e-15)
+    normal, oblique = (
+        int(np.argmin(np.abs(grid.omega - 2 * np.pi * C / one)))
+        for one in (1.0e-6, 1.3e-6)
+    )
+    line = LineGrid(8 * np.pi * C / (grid.omega[oblique] * np.sqrt(1 - 1e-6)), 32)
+    wave = np.exp(2j * np.pi * 8 * np.arange(32) / 32)
+    samples = np.zeros((32, 2, grid.n_omega), complex)
+    samples[:, 0, normal] = 1e6
+    samples[:, 0, oblique] = 1e6 * np.sqrt(9e-7) * wave
+    media = AIR, _stepped(1.0 + 0j, 1.4 + 0j)
+    for number, (own, other) in enumerate((media, media[::-1])):
+        plane = FieldPlane.from_samples(
+            samples, grid, PlaneGeometry(0.0), exterior="zero", space=line, medium=own
+        )
+        path = tmp_path / f"{number}.h5"
+        save_field_plane(plane, path)
+        assert load_field_plane(path, medium=own).energy() == plane.energy()
+        with pytest.raises(ProcessingError, match="not the medium this plane was"):
+            load_field_plane(path, medium=other)
 
 
 def test_a_plane_with_no_measure_takes_no_medium(tmp_path):

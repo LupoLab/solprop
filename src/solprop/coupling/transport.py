@@ -277,6 +277,13 @@ def _sequence(
         element = _as_element(item, position)
         ledger.check(element, current, position)
         if track and isinstance(element, FreeSpace) and element.frame_delay is None:
+            if element.frame_phase != 0.0:
+                msg = (
+                    f"item {position}: a gap in a sequence takes its phase and delay "
+                    "together, from frame= or as stated: give frame_delay too, or "
+                    f"leave out frame_phase={element.frame_phase!r}"
+                )
+                raise CouplingError(msg)
             phase, delay, source = _frame_term(
                 frame, element.medium, state.grid, element.distance
             )

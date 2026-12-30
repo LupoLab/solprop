@@ -10,9 +10,11 @@ import numpy as np
 import pytest
 
 from legacy_geometry import bare_absorber
+from solprop.constants import C
 from solprop.coupling import (
     Alignment,
     Aperture,
+    Attenuator,
     CouplingModel,
     FieldPlane,
     FreeSpace,
@@ -25,6 +27,7 @@ from solprop.coupling import (
     PolarisationTransform,
     SpectralTransfer,
     ThinLens,
+    TransmissionMask,
     basis_identity,
     couple,
     transport,
@@ -549,3 +552,56 @@ def test_a_retarder_along_the_axes_still_launches_a_one_component_run():
         # The x field is the plane's own, to the fourth order in the angle.
         difference = np.linalg.norm(turned.samples[:, 0] - plane.samples[:, 0])
         assert difference <= 2e-9 * np.linalg.norm(plane.samples)
+
+
+@pytest.fixture(scope="module")
+def small():
+    """A beam on a small radial plane in vacuum."""
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 920e-9), 200e-15)
+    return _plane(grid, RadialGrid(1e-3, 48), SpatialMedium(), waist=0.2e-3)
+
+
+@pytest.mark.parametrize("name", ["evanescent", "sampling", "edge"])
+@pytest.mark.parametrize("value", [float("nan"), -1e-6])
+def test_a_gap_s_tolerance_is_a_share(small, name, value):
+    gap = FreeSpace(1e-3, small.medium, **{f"{name}_tolerance": value})
+    with pytest.raises(CouplingError, match=f"{name}_tolerance must be"):
+        transport(small, [gap])
+
+
+def test_a_gap_s_phase_needs_its_delay(small):
+    # A sequence takes both from the frame, or both as stated.
+    with pytest.raises(CouplingError, match="give frame_delay too"):
+        transport(small, [FreeSpace(1e-3, small.medium, frame_phase=0.3)])
+    stated = FreeSpace(1e-3, small.medium, frame_phase=0.3, frame_delay=1e-3 / C)
+    after, _ = transport(small, [stated])
+    before = small.reference
+    assert after.reference.phase - before.phase == pytest.approx(0.3, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("element", "said"),
+    [
+        (Aperture(-1e-4, 0.5), "half-width must be finite and positive"),
+        (Aperture(float("nan"), 0.5), "half-width must be finite and positive"),
+        (ThinLens(lambda _: 1 + 1j, 0.5), "focal_length must be real"),
+        (
+            SpectralTransfer(
+                TaylorPhase((0.0, 0.0, 1e-29), 800e-9), efficiency=lambda _: 0.5 + 0.4j
+            ),
+            "efficiency must be real",
+        ),
+        (Attenuator(lambda _: "half"), "transmission is a number"),
+    ],
+)
+def test_an_element_refuses_a_value_of_the_wrong_kind(small, element, said):
+    with pytest.raises(CouplingError, match=said):
+        transport(small, [element])
+
+
+def test_a_mask_keeps_its_own_samples(small):
+    values = np.ones(small.samples.shape[0])
+    mask = TransmissionMask(values, 0.5)
+    values[:] = 0.0
+    after, _ = transport(small, [mask])
+    assert after.energy() == pytest.approx(small.energy(), rel=1e-12)

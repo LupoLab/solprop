@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from runtime_types import unchecked
 from solprop.coupling import (
     CouplingModel,
     FieldPlane,
@@ -29,11 +30,19 @@ from solprop.fourier import spectrum_to_optics
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
 from solprop.modes import MarcatiliMode
 from solprop.processing import load_field_plane, save_field_plane
+from solprop.profiles import FromCallable, Linear
 from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialFlux, SpatialMedium
+from solprop.translate.crystal_envelope import moved_grid
 
 EPS = np.finfo(float).eps
 LIMITS = (600e-9, 1.2e-6)
+JUMP = FromCallable(
+    lambda z: np.where(np.asarray(z) < 0.5, 1.0, 5.0),
+    (0.0, 1.0),
+    jumps=np.array([0.5]),
+)
+"""A pressure of 1 bar before z = 0.5 m and 5 bar after it."""
 
 
 def envelope(trange=1e-12, wavelength=800e-9, limits=LIMITS):
@@ -315,6 +324,41 @@ def test_a_window_that_cannot_hold_the_record_is_refused_or_cut():
     assert report.window_loss > 0.5 and report.truncated
 
 
+@pytest.mark.parametrize("centre", [150e-15, 230e-15, 260e-15])
+def test_what_a_cut_record_spreads_out_of_the_band_is_counted(centre):
+    # The window ends at 264 fs. The target has the same samples in time and a carrier
+    # between two bins, where the step at the end has a spectrum that its own bins miss.
+    source = EnvelopeGrid.from_limits(0.1, 515e-9, (495e-9, 536e-9), 400e-15)
+    target = moved_grid(source)
+    assert np.array_equal(source.t, target.t)
+    pulse = GaussianPulse(wavelength=515e-9, fwhm=37e-15, energy=1e-6, t0=centre)
+    plane = plane_of(pulse, source)
+    # The record at its samples, and its sum on every bin of the target's lattice.
+    active = np.flatnonzero(np.abs(plane.samples[0, 0]) > 0)
+    record = np.exp(-1j * np.outer(source.t, source.omega[active]))
+    record = record @ plane.samples[0, 0, active] / source.n_t
+    bins = np.arange(-(target.n_t // 2), (target.n_t + 1) // 2)
+    omega = target.omega0 + target.d_omega * bins
+    power = np.abs(record @ np.exp(1j * np.outer(source.t, omega))) ** 2
+    held = target.omega[target.active_mask]
+    beyond = np.sum(power[(omega < held.min()) | (omega > held.max())]) / np.sum(power)
+    if centre == 150e-15:
+        moved, report = regrid(plane, target)
+        assert max(beyond, report.band_loss) < 1e-13
+        assert moved.energy() == pytest.approx(plane.energy(), rel=1e-12)
+        return
+    assert beyond > 1e-4
+    with pytest.raises(CouplingError, match="cut at the edge of its time window"):
+        regrid(plane, target)
+    for crop in (True, False):
+        moved, report = regrid(plane, target, crop_band=crop, truncate=not crop)
+        assert report.band_loss == pytest.approx(beyond, rel=1e-9)
+        assert report.window_loss == 0.0
+        assert moved.energy() == pytest.approx(
+            (1 - report.band_loss) * plane.energy(), rel=1e-12
+        )
+
+
 def test_a_nonlocalised_or_unknown_record_is_not_extended_without_truncation():
     grid = envelope(0.2e-12)
     edge = plane_of(GaussianPulse(wavelength=800e-9, fwhm=80e-15, energy=1e-6), grid)
@@ -337,6 +381,34 @@ def test_regrid_refuses_an_invalid_tolerance():
     plane = plane_of(gaussian(), envelope())
     with pytest.raises(CouplingError, match="tolerance"):
         regrid(plane, plane.grid, tolerance=1.0)
+
+
+def test_regrid_refuses_an_unknown_method():
+    with pytest.raises(CouplingError, match="method is 'auto' or 'direct'"):
+        unchecked(regrid)(plane_of(gaussian(), envelope()), envelope(), method="all")
+
+
+@pytest.mark.parametrize(
+    ("pressure", "geometry", "there"),
+    [
+        (Linear(1.0, 5.0, 1.0), PlaneGeometry(0.5), 3.0),
+        (JUMP, PlaneGeometry(0.5, side="before"), 1.0),
+        (JUMP, PlaneGeometry(0.5, side="after"), 5.0),
+    ],
+)
+def test_a_medium_that_varies_along_z_is_read_at_the_plane(pressure, geometry, there):
+    pulse = SpatialPulse(gaussian(), 30e-6)
+    space = RadialGrid(200e-6, 48)
+    energies = []
+    for medium, at in (
+        (SpatialMedium("Ar", pressure), geometry),
+        (SpatialMedium("Ar", there), PlaneGeometry(0.5)),
+    ):
+        plane = FieldPlane.from_pulse(pulse, envelope(), at, space=space, medium=medium)
+        moved, _ = regrid(plane, envelope(2e-12))
+        assert moved.energy() == pytest.approx(plane.energy(), rel=1e-9)
+        energies.append(moved.metric.admittance)
+    assert_allclose(energies[0], energies[1], rtol=1e-12)
 
 
 def test_a_spatial_metric_follows_the_plane_to_its_new_lattice():
@@ -442,8 +514,9 @@ def test_light_off_the_plane_s_own_band_is_refused_or_counted(target):
     narrow, _ = _two_bands()
     lit = _between()
     plane = _spatial(narrow, lit)
-    # The plane has no medium there, and does not see the light it holds.
-    assert plane.energy() == _spatial(narrow).energy()
+    # The plane has no medium there, and says so rather than leave the light out.
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        plane.energy()
     with pytest.raises(CouplingError, match="the plane's own active band"):
         regrid(plane, target)
     moved, report = regrid(plane, target, crop_band=True)
@@ -452,7 +525,10 @@ def test_light_off_the_plane_s_own_band_is_refused_or_counted(target):
     assert_allclose(
         moved.samples, clean.samples, rtol=0, atol=reference_budget(plane, target)
     )
-    assert report.energy_out == pytest.approx(plane.energy(), rel=1e-10)
+    inside = _spatial(narrow).energy()
+    assert (report.energy_in, report.energy_out) == pytest.approx(
+        (inside, inside), rel=1e-10
+    )
     weights = plane.metric.weights
     assert weights is not None
     power = np.einsum("j,jpk->k", weights, np.abs(plane.samples) ** 2)
@@ -552,18 +628,24 @@ def _guided(grid, kind):
         # The identity where the guide was not evaluated, off its band.
         gram = np.repeat(np.eye(2, dtype=complex)[:, :, None], grid.n_omega, axis=2)
         gram[0, 1, band] = gram[1, 0, band] = 0.1
-        return dataclasses.replace(plane, metric=PlaneMetric("dense", matrix=gram))
+        covered = np.repeat(band[None], 2, axis=0)
+        metric = PlaneMetric("dense", matrix=gram, covered=covered)
+        return dataclasses.replace(plane, metric=metric)
     modes = [MarcatiliMode(75e-6, "Ar", 1.0, m=m) for m in (1, 2)]
     return dataclasses.replace(plane, profiles=ScalarModeBasis.from_modes(modes, grid))
 
 
-@pytest.mark.parametrize("widened", [False, True])
-def test_a_guide_s_tables_are_not_kept_for_light_beyond_them(widened):
+@pytest.mark.parametrize("way", ["at once", "widened", "from a file"])
+def test_a_guide_s_tables_are_not_kept_for_light_beyond_them(way, tmp_path):
     narrow, wide = _two_bands()
     gram, profiled = (_at_the_edge(_guided(narrow, k)) for k in ("gram", "profiles"))
-    if widened:
+    if way != "at once":
         gram, profiled = (regrid(plane, wide)[0] for plane in (gram, profiled))
         assert gram.metric.kind == "dense" and profiled.profiles is not None
+    if way == "from a file":
+        for name, plane in (("gram", gram), ("profiles", profiled)):
+            save_field_plane(plane, tmp_path / name)
+        gram, profiled = (load_field_plane(tmp_path / k) for k in ("gram", "profiles"))
     moved, report = _half_cut(gram, wide)
     assert moved.metric.kind == "unknown" and report.energy_out is None
     with pytest.raises(CouplingError, match="Gram"):
@@ -574,8 +656,23 @@ def test_a_guide_s_tables_are_not_kept_for_light_beyond_them(widened):
     assert "profiles left out" in moved.provenance.history[-1]
 
 
+@pytest.mark.parametrize("record", ["evaluated", "stated"])
+def test_a_gram_that_is_the_identity_in_one_bin_is_kept(record):
+    # Two modes may be orthogonal at one frequency and overlap at the others.
+    narrow, _ = _two_bands()
+    plane = _at_the_edge(_guided(narrow, "gram"))
+    lit = int(np.flatnonzero(np.any(plane.samples, axis=(0, 1)))[0])
+    matrix = np.array(plane.metric.matrix)
+    matrix[:, :, lit] = np.eye(2)
+    covered = plane.metric.covered if record == "evaluated" else None
+    metric = PlaneMetric("dense", matrix=matrix, covered=covered)
+    plane = dataclasses.replace(plane, metric=metric)
+    moved, report = regrid(plane, narrow, phase=0.2)
+    assert report.method == "direct" and moved.metric is metric
+    assert report.energy_out == pytest.approx(plane.energy(), rel=1e-12)
+
+
 def test_a_stated_gram_covers_every_bin():
-    # The identity in every bin is a statement, not a filling.
     narrow, wide = _two_bands()
     ones = PlaneMetric("dense", matrix=np.ones((1, 1, narrow.n_omega), complex))
     plane = _at_the_edge(plane_of(gaussian(), narrow, metric=ones))
@@ -608,6 +705,43 @@ def test_a_metric_of_no_band_carries_all_the_light(kind):
     assert np.array_equal(moved.samples, samples)
     assert moved.metric is metric and report.band_loss == 0.0
     assert report.energy_in == report.energy_out
+
+
+def _analytic_plane(grid):
+    """A Gaussian beam sampled in a window that misses a share of it."""
+
+    def beam(r, omega):
+        spectral = np.exp(-(((omega - grid.omega0) * 2e-14) ** 2))
+        return np.exp(-((r / 48e-6) ** 2))[:, None] * spectral[None, :]
+
+    return FieldPlane.from_analytic(
+        grid,
+        PlaneGeometry(0.0),
+        beam,
+        space=RadialGrid(81e-6, 36),
+        medium=SpatialMedium(),
+    )
+
+
+@pytest.mark.parametrize("change", [{}, {"phase": 0.3}, {"method": "direct"}])
+def test_an_analytic_plane_keeps_the_error_of_its_window(change):
+    # The transverse nodes are the same, so what they miss is.
+    plane = _analytic_plane(envelope())
+    assert plane.analytic is not None and plane.analytic.error > 1e-3
+    moved, _ = regrid(plane, plane.grid, **change)
+    assert moved.analytic is not None
+    assert moved.analytic.error == pytest.approx(plane.analytic.error, rel=1e-9)
+
+
+def test_an_analytic_plane_s_error_is_of_the_energy_that_is_left():
+    plane = _analytic_plane(envelope())
+    assert plane.analytic is not None
+    red = envelope(wavelength=1e-6, limits=(880e-9, 1.2e-6))
+    moved, report = regrid(plane, red, crop_band=True)
+    assert moved.analytic is not None and 0.1 < report.band_loss < 0.9
+    assert moved.analytic.error == pytest.approx(
+        plane.analytic.error / (1 - report.band_loss), rel=1e-12
+    )
 
 
 def test_a_zero_plane_moves_to_zero_with_nothing_lost():

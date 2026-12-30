@@ -35,6 +35,7 @@ __all__ = [
     "CUTOFF_COSINE",
     "column_flux",
     "equal_flux_frame",
+    "flux_amplitudes",
     "per_component_flux",
     "polarised_density",
     "polarised_weights",
@@ -381,3 +382,66 @@ def equal_flux_frame(
     unit = unit[:, :, None]
     radial = np.sum(unit * samples, axis=1, keepdims=True)
     return across * samples + (along - across) * radial * unit
+
+
+def flux_amplitudes(
+    samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    admittance: Complex[np.ndarray, "n_modes n_omega"],
+    omega: Float[np.ndarray, " n_omega"],
+    space: RadialGrid | FreeGrid,
+    *,
+    columns: slice = slice(None),
+) -> Complex[np.ndarray, "n_modes n_amplitudes n_omega"]:
+    r"""Return amplitudes of each column whose squares sum to its axial flux.
+
+    For a reading of a column's flux in time or in space, which a weight per bin cannot
+    give: an s and a p wave of one column may arrive at different times. The amplitudes
+    are those of :func:`equal_flux_frame`, or on a radial grid, whose flux is the
+    azimuthal mean, the components times the root of the mean weight. Their phase over
+    the bins of a column is the field's own, as
+    :func:`~solprop.coupling.moves.energy_outside` needs it.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Stored spectrum of the columns, as :func:`column_flux` takes it, shape
+        ``(n_modes, n_pol, n_omega)``.
+    admittance : numpy.ndarray
+        Dimensionless :math:`Y=ck_z/\omega` of each column, shape
+        ``(n_modes, n_omega)``.
+    omega : numpy.ndarray
+        Absolute angular frequency of each bin, rad/s, shape ``(n_omega,)``.
+    space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
+        The transverse grid the columns belong to.
+    columns : slice, optional
+        Which of the grid's columns `samples` and `admittance` hold; all by default.
+
+    Returns
+    -------
+    numpy.ndarray
+        The amplitudes, shape ``(n_modes, n_pol, n_omega)`` on a radial grid and
+        ``(n_modes, 2, n_omega)`` otherwise; zero in a column without flux.
+
+    Examples
+    --------
+    A p wave at 30 degrees in vacuum, which carries 1 / cos(30 degrees):
+
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.coupling.flux import flux_amplitudes
+    >>> from solprop.grid import LineGrid
+    >>> line = LineGrid(20e-6, 16)
+    >>> omega = np.array([2 * C * line.k_x[1]])
+    >>> cosine = np.full((1, 1), np.sqrt(0.75) + 0j)
+    >>> wave = np.array([[[1.0 + 0j], [0.0 + 0j]]])
+    >>> amplitudes = flux_amplitudes(wave, cosine, omega, line, columns=slice(1, 2))
+    >>> round(float(np.sum(np.abs(amplitudes) ** 2)), 6)
+    1.154701
+    """
+    weights = polarised_weights(admittance, omega, space, columns=columns)
+    if isinstance(space, RadialGrid):
+        return np.sqrt(0.5 * (weights[0] + weights[1]))[:, None] * samples
+    if samples.shape[1] == 1:  # polarised along x
+        samples = np.concatenate([samples, np.zeros_like(samples)], axis=1)
+    amplitudes = equal_flux_frame(samples, weights, space, columns=columns)
+    return amplitudes * (weights[0] > 0)[:, None]

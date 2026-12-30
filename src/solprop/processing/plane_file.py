@@ -92,6 +92,7 @@ def _record(plane: FieldPlane) -> dict[str, object]:
             "weights": metric.weights,
             "scale": metric.scale,
             "reason": metric.reason,
+            "covered": metric.covered,
         },
         "certificate": None
         if plane.certificate is None
@@ -156,6 +157,18 @@ def _read(group: h5py.Group) -> dict[str, object]:
     return record
 
 
+def _inferred_coverage(matrix: np.ndarray) -> np.ndarray | None:
+    """Return where a Gram was evaluated, for a file older than the record of it.
+
+    A guide's Gram has the identity's row for a channel where it was not evaluated. Such
+    a row is read as a filling, though a guide may have it by chance in a bin or two; a
+    channel with it in every bin is taken as stated.
+    """
+    filled = np.all(matrix == np.eye(matrix.shape[0])[:, :, None], axis=1)
+    filled &= ~np.all(filled, axis=1, keepdims=True)
+    return ~filled if np.any(filled) else None
+
+
 def _plane(record: Mapping[str, object]) -> FieldPlane:
     """Rebuild a plane from its tree."""
 
@@ -172,6 +185,9 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
     certificate = record["certificate"]
     profiles = record["profiles"]
     analytic = record["analytic"]
+    covered = metric.get("covered")
+    if "covered" not in metric and metric["kind"] == "dense":
+        covered = _inferred_coverage(cast("np.ndarray", metric["matrix"]))
     return FieldPlane(
         record["kind"],  # pyright: ignore[reportArgumentType] - the constructor checks it
         cast("np.ndarray", record["samples"]),
@@ -202,6 +218,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             cast("str", metric["reason"]),
             # The file holds the grid once, in the basis.
             space if metric["kind"] == "admittance" else None,
+            covered,  # pyright: ignore[reportArgumentType] - checked
         ),
         record["exterior"],  # pyright: ignore[reportArgumentType] - checked
         None,
@@ -285,15 +302,21 @@ def save_field_plane(plane: FieldPlane, path: Path | str) -> None:
         )
         raise ProcessingError(msg)
     record = _record(plane)
+    created = False
     try:
         with h5py.File(path, "x") as file:
+            created = True
             file.attrs[_SCHEMA_KEY] = (
                 PLANE_FILE_SCHEMA if any(plane.geometry.held) else 1
             )
             _write(file, record)
+        created = False
     except OSError as error:
         msg = f"cannot create the field-plane file {path}: {error}"
         raise OutputError(msg) from error
+    finally:
+        if created:  # and not finished: a part of a plane is of no use
+            Path(path).unlink(missing_ok=True)
 
 
 def load_field_plane(
@@ -378,10 +401,7 @@ def _in_medium(plane: FieldPlane, medium: object) -> FieldPlane:
         plane.grid, space, medium, z=geometry.z, side=geometry.side
     )
     resolved = PlaneMetric.from_flux(flux)
-    given = cast("np.ndarray", resolved.admittance)
-    changed = light_in_another_medium(
-        plane.samples, metric.admittance, given, metric.weights
-    )
+    changed = light_in_another_medium(plane.samples, plane.grid, metric, resolved)
     if changed > _UNSEEN_ENERGY:
         msg = (
             "medium= is not the medium this plane was saved in: its admittance "

@@ -24,10 +24,12 @@ from solprop.coupling import (
     couple,
     regrid,
 )
+from solprop.coupling.port import check_same_medium
 from solprop.exceptions import CouplingError
 from solprop.fourier import spectrum_to_internal, spectrum_to_optics
-from solprop.grid import EnvelopeGrid, RadialGrid
+from solprop.grid import EnvelopeGrid, FieldGrid, LineGrid, RadialGrid
 from solprop.pulses import GaussianPulse
+from solprop.spatial import SpatialFlux, SpatialMedium
 
 LIMITS = (600e-9, 1.2e-6)
 
@@ -262,3 +264,25 @@ def test_a_launch_of_unknown_metric_cannot_be_checked_for_its_medium():
     )
     refusal = port.accepts(unknown)
     assert refusal is not None and "the Gram was not at hand" in refusal
+
+
+def test_another_active_band_is_told_from_another_medium():
+    first, second = (
+        FieldGrid.from_limits(1e-3, 800e-9, (450e-9, longest), 400e-15)
+        for longest in (0.9e-6, 1.6e-6)
+    )
+    line = LineGrid(1e-4, 16)
+    metrics = [
+        PlaneMetric.from_flux(SpatialFlux.resolve(grid, line, SpatialMedium(gas, 1.0)))
+        for grid, gas in ((first, "Ar"), (second, "Ar"), (second, "Xe"))
+    ]
+    with pytest.raises(CouplingError, match=r"another active band .*regrid"):
+        check_same_medium(metrics[0], metrics[1])
+    with pytest.raises(CouplingError, match="a change of medium"):
+        check_same_medium(metrics[0], metrics[2])
+    dark = dataclasses.replace(
+        metrics[0], admittance=np.zeros_like(metrics[0].admittance), flux=None
+    )
+    for pair in ((metrics[0], dark), (dark, metrics[0])):
+        with pytest.raises(CouplingError):
+            check_same_medium(*pair)
