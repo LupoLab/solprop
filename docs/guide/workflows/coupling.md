@@ -311,9 +311,16 @@ coupling models it admits. {py:func}`~solprop.coupling.coupler.couple` computes 
 bound to that port under a declared {py:class}`~solprop.coupling.models.CouplingModel`.
 The identity model, `same_basis`, launches a plane into a port of the **same** basis on
 the same lattice, at an identically oriented plane in the same medium: the coefficients
-are copied as they stand, and the plane's reference becomes the launched run's origin.
-The launched run therefore continues the source's absolute time and carrier phase
-without moving the pulse in its window.
+are copied, and the plane's delay becomes the launched run's time origin, so the run
+continues the source's absolute time without moving the pulse in its window.
+
+The constant phase φ of the plane's reference is multiplied into the samples, under every
+model. A run is unchanged by a shift in time, but not by one phase on every colour: a
+harmonic made at $3\omega$ must gain $3\phi$. The launch therefore starts from the
+plane's absolute field, and the result does not depend on how that was split between
+samples and reference. A run on an envelope grid without a third harmonic is the
+exception that needs no care: all its terms carry a common phase along, and its own frame
+removes one.
 
 ```python
 from solprop.coupling import CouplingModel, couple

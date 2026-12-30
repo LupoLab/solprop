@@ -606,8 +606,8 @@ assert abs(account.given / leaving.transmitted.sum() - 1) < 1e-9
 - **Several beams.** Combine planes with `+`, with each other or with beams from outside:
   `CrystalLaunch.plane(signal) + CrystalLaunch.plane(pump)`. The first plane sets the run's axis
   and its time origin. Every later plane enters at its true place and time relative to the first:
-  moved by its path origin and its held shift, delayed by its `reference`, with its carrier
-  phase. Beams that are not planes lie where they are asked for, about the first plane's axis
+  moved by its path origin and its held shift, and delayed by its `reference`. Each plane, the first
+  included, enters with the whole carrier phase of its `reference`. Beams that are not planes lie where they are asked for, about the first plane's axis
   and its $t=0$: to put a pump on a signal that a [plate](faces-and-plates.md#where-the-beam-goes)
   moved aside, give it the `displacement` that the plate reports, `side_shift_x`. The planes must
   share their axes, lie on one plane to 1 nm along the normal
@@ -628,8 +628,9 @@ assert abs(account.given / leaving.transmitted.sum() - 1) < 1e-9
   its share, and more than 1e-6 (or the launch budget, if larger) is warned about: it can fold
   back onto the grid, and needs a finer line from the first stage on.
 - `crystal_exit` of such a run lies on the run's axis, further along it by the length run. Its
-  `reference` is the first plane's plus what the crystal adds, so it is timed from the same
-  origin as light that went round the crystal, and is calibrated if the first plane was.
+  `reference` has the first plane's delay plus what the crystal adds, so it is timed from the same
+  origin as light that went round the crystal, and is calibrated if the first plane was. Its phase
+  is zero, because the first plane's is in the samples.
 
 (a-beam-built-on-its-own)=
 
@@ -656,14 +657,15 @@ delay = 20e-15  # the pump arrives 20 fs after the signal
 pump = replace(
     pump,
     geometry=replace(arriving.geometry, held=(0.0, 0.0)),  # on the signal's axis
-    reference=arriving.reference.plus(PlaneReference(0, delay)),
+    reference=arriving.reference.clock().plus(PlaneReference(0, delay)),
 )
 both = next_stage.with_input(CrystalLaunch.plane(arriving) + CrystalLaunch.plane(pump))
 print(both.crystal_report())
 ```
 
 The pump is then centred on the axis of the signal's path, not on a signal that is held aside, and
-its samples are read along the signal's own $x$ and $y$. For a pump that follows the signal, keep
+its samples are read along the signal's own $x$ and $y$. `clock()` is the signal's reference without
+its phase, so the pump keeps the carrier phase it was built with. For a pump that follows the signal, keep
 `held=arriving.geometry.held`.
 
 **Another launch into the same crystal.** `couple(plane, port, model="crystal")` checks a plane
