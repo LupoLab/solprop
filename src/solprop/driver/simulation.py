@@ -568,6 +568,7 @@ class Simulation(Displayed):
         """
         if self._crystal is not None:
             self._crystal = crystal_route.realised(self._crystal, grid)
+            crystal_route.refuse_absorbed_launch(self._crystal, self.settings, grid)
             return self._crystal.launch_state.state
         if not isinstance(initial, SpatialPulse | SpatialPulseSum):
             return _built(cast("Pulse | np.ndarray", initial), grid)  # not a launch
@@ -670,6 +671,8 @@ class Simulation(Displayed):
         if hasattr(self, "_noise"):
             _check_initial_position(self, settings)
             _check_tdse_execution(self, settings)
+            if crystal is not None:
+                crystal_route.refuse_absorbed_launch(crystal, settings, self.grid)
             if _quiet_collar(settings) != _quiet_collar(self._settings):
                 # The opt-in is part of the resume key: the record is built again.
                 self._metadata = None

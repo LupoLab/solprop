@@ -147,6 +147,7 @@ from solprop.translate.crystal_launch import (
     crystal_launch_state,
     launch_budget_refusal,
 )
+from solprop.translate.crystal_plane import refuse_absorbed
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.masks import AbsorberScheme, build_masks, temporal_rates
 from solprop.translate.problem import PropagationProblem, Translation
@@ -180,6 +181,7 @@ __all__ = [
     "orientation_text",
     "realised",
     "record",
+    "refuse_absorbed_launch",
     "refuse_session_method",
     "refuse_settings",
     "relaunched_spec",
@@ -2495,7 +2497,9 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     TranslationError
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a member
         on the plane wave with no light on the mask, or one from outside without an
-        `entrance`, among others.
+        `entrance`, among others. As
+        :func:`~solprop.translate.crystal_plane.refuse_absorbed`: a field plane with
+        more than 1e-4 of its energy where the run's temporal absorber acts.
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`, but for an optic axis
         inside the cone, which is re-raised as a DriverError with its remedies.
@@ -3464,6 +3468,32 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
     )
 
 
+def refuse_absorbed_launch(
+    spec: CrystalSpec, settings: SimulationSettings, grid: TimeGrid
+) -> None:
+    """Refuse a launch whose field planes start in the run's temporal absorber.
+
+    By :func:`~solprop.translate.crystal_plane.refuse_absorbed`. The launch itself is
+    realised without the settings, and may be kept while they change.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal, its launch realised.
+    settings : SimulationSettings
+        The simulation's settings, resolved.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid: on an envelope grid, the moved one.
+
+    Raises
+    ------
+    TranslationError
+        If more than 1e-4 of a plane's energy lies where the absorber acts.
+    """
+    rate, _ = temporal_rates(settings.absorber)
+    refuse_absorbed(spec.launch_state.members, rate, grid)
+
+
 def relaunched_spec(
     spec: CrystalSpec, launch: CrystalLaunch, grid: TimeGrid, branches: BranchTables
 ) -> CrystalSpec:
@@ -3572,9 +3602,9 @@ def coupling_record(spec: CrystalSpec) -> dict[str, object] | None:
     Returns
     -------
     dict or None
-        ``model``, ``"crystal"``; ``origin``, the record of the first plane's reference,
-        which is the run's time origin; and ``source``, that plane's provenance and
-        reference. None for a launch without a field plane.
+        ``model``, ``"crystal"``; ``origin``, the record of the run's time origin, the
+        delay of the first plane's reference without its phase; and ``source``, that
+        plane's provenance and whole reference. None for a launch without a field plane.
 
     Examples
     --------

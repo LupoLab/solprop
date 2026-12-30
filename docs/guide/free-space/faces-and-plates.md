@@ -493,7 +493,8 @@ difference, to earlier times if it is the faster. `reference=` says which mode s
   plate splits evenly, or a comparison at one fixed time.
 
 The light is the same for all of them: only the split between the field and the plane's record
-changes.
+changes. A run launched from the plane puts the two together again, so its result does not depend on
+the choice either.
 
 ### Reading the delay between two colours
 
@@ -886,12 +887,12 @@ It prints
 in air 0.5000 mJ/m, at the exit 0.4696
 behind the first crystal: pump 0.3808, harmonic 0.0602 mJ/m
 the harmonic is +25.4 fs behind the pump
-tilt 0.1 rad: lag -1.8 fs, pump 0.2295, harmonic 0.1145 mJ/m
-tilt 0.35 rad: lag -0.7 fs, pump 0.3191, harmonic 0.0200 mJ/m
+tilt 0.1 rad: lag -1.8 fs, pump 0.2375, harmonic 0.1065 mJ/m
+tilt 0.35 rad: lag -0.7 fs, pump 0.3163, harmonic 0.0229 mJ/m
 ```
 
 The plate moves the harmonic from 25 fs behind the pump to 2 fs ahead of it. The timing is nearly the
-same at both tilts, and the phase is not: at 0.1 rad the second crystal nearly doubles the harmonic,
+same at both tilts, and the phase is not: at 0.1 rad the second crystal adds 77 % to the harmonic,
 and at 0.35 rad it turns more than half of it back into pump. On the bench the phase of the coatings adds to
 this, so scan the tilt there as here. The assertions at the end of the loop check that each account
 hands on what the next one is given. Twice the nodes, a time window of 800 fs or a tolerance of 1e-7

@@ -240,9 +240,13 @@ def _box(space: FreeGrid, backend: str) -> Simulation:
 
 
 def stage_launch(scale: float = 1.0) -> CrystalLaunch:
-    """Return the plane on the absorber's ramp: `scale` times its energy."""
-    beam = _beam(FINE_LINE, scale, fwhm=20e-15, t0=50e-15, jones=(1.0, 0.7))
-    return CrystalLaunch.plane(_plane(beam, FINE_LINE))
+    """Return a plane and a beam on the absorber's ramp: `scale` times their energy.
+
+    A plane is refused on the ramp, so the light there is a beam's, made inside.
+    """
+    plane = _plane(_beam(FINE_LINE, scale, fwhm=20e-15, jones=(1.0, 0.7)), FINE_LINE)
+    late = _beam(FINE_LINE, scale, fwhm=20e-15, t0=50e-15)
+    return CrystalLaunch.plane(plane) + CrystalLaunch.ordinary(late)
 
 
 def _in_stage(backend: str) -> Simulation:

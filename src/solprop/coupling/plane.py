@@ -565,6 +565,29 @@ class PlaneReference:
             tuple(name for name in self.calibrated if name in other.calibrated),
         )
 
+    def clock(self) -> "PlaneReference":
+        r"""Return the time origin of a run launched from a plane of this reference.
+
+        A nonlinear run is unchanged by a shift in time, so :math:`\tau` may stay
+        outside its samples, as the origin of its clock. A constant phase on every
+        colour is no such shift: light made at :math:`2\omega` must gain
+        :math:`2\phi`, at :math:`3\omega` :math:`3\phi`. So :math:`\phi` goes into the
+        samples of every plane a run is launched from, and the origin has none. The
+        absolute field is the same.
+
+        Returns
+        -------
+        PlaneReference
+            ``(0, delay)``, calibrated as this one is.
+
+        Examples
+        --------
+        >>> from solprop.coupling import PlaneReference
+        >>> PlaneReference(phase=0.5, delay=1e-12).clock()
+        PlaneReference(phase=0.0, delay=1e-12, calibrated=('phase', 'delay'))
+        """
+        return PlaneReference(0.0, self.delay, self.calibrated)
+
     def record(self) -> dict[str, object]:
         """Return the JSON-ready record of the reference.
 

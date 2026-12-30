@@ -687,9 +687,10 @@ class CouplingLaunch:
         The target coefficients, optics-convention stored spectrum, shape
         ``port.shape``, read-only, in the port's native units.
     origin : PlaneReference
-        The reference of the launched run's path origin: the launched spectrum's
-        reference minus the frame the port has accumulated at its entrance. The
-        launched run's planes add their own frame to it.
+        The reference of the launched run's path origin, whose planes add their own
+        frame to it: the source plane's delay less the one the port has accumulated at
+        its entrance. :func:`~solprop.coupling.coupler.couple` leaves no phase in it,
+        since a nonlinear run must have that in its samples.
     model : str
         The coupling model that produced it.
     provenance : collections.abc.Mapping

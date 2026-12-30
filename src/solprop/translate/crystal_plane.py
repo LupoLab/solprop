@@ -11,7 +11,10 @@ masked and carried through the face, and never resampled or rescaled.
 
 **The run's frame** (SEP 62 section 4.8). The first plane member sets the run's
 transverse axis, the line through its path origin along its normal, its laboratory axes,
-the plane's own, and its time origin, the plane's reference (:func:`plane_axis`).
+the plane's own (:func:`plane_axis`), and its time origin, the delay of the plane's
+reference. The phase of a reference is no part of the origin: light at ``2 omega`` must
+gain twice the phase of light at ``omega``, so a run's quadratic source needs it in the
+samples (:meth:`~solprop.coupling.plane.PlaneReference.clock`).
 
 **One member, in order** (:func:`realise_plane`). In the optics convention a plane's
 absolute spectrum is its samples times ``exp(i (phi + omega tau))``, and the physical
@@ -19,9 +22,10 @@ transverse wavevector is ``kappa = -k^(s)``.
 
 1. The samples become the kernel's: conjugated, with the phase origin at the first time
    sample.
-2. *Time.* The reference less the run's origin, ``(dphi, dtau)``, is applied as
-   ``exp(-i (dphi + omega dtau))``, the conjugate of the optics factor, with ``omega``
-   absolute on field and envelope grids alike: the member arrives ``dtau`` later.
+2. *Time and phase.* The reference less the run's origin, ``(phi, dtau)``, is applied as
+   ``exp(-i (phi + omega dtau))``, the conjugate of the optics factor, with ``omega``
+   absolute on field and envelope grids alike: the member arrives ``dtau`` later. Every
+   plane, the first included, takes its whole ``phi``.
 3. *Position.* The window's centre lies at the held shift plus the offset of the path
    origin from the run's, ``d``. The field is multiplied by ``exp(-i k^(s) . d)``, the
    conjugate of ``exp(-i kappa . d)``: the beam moves by ``+d``.
@@ -40,6 +44,11 @@ unwrapped positions and times, of the axial flux, before the mask
 (:func:`~solprop.coupling.position.crossing_shares`,
 :func:`~solprop.coupling.moves.delayed_shares`).
 
+**What the absorber would take.** The moves are not at fault for light that a plane
+brought to the ends of its own window, but a run with a temporal absorber removes it.
+Its share is judged where the plane arrives (:func:`refuse_absorbed`), by the driver,
+which knows the run's absorber.
+
 **Two measures.** Energies are the axial flux (SEP 62 section 4.2), in which evanescent
 light has none: ``given = launched + reflected + cut``. The launch budget judges the
 share of the weighted squared field instead, as for every member, which counts it.
@@ -47,6 +56,7 @@ share of the weighted squared field instead, as for every member, which counts i
 
 import logging
 import math
+from collections.abc import Sequence
 from typing import cast
 
 import numpy as np
@@ -86,7 +96,13 @@ from solprop.translate.crystal_member import (
     removed_share,
 )
 
-__all__ = ["plane_axis", "realise_plane", "refuse_another_medium", "refuse_planes"]
+__all__ = [
+    "plane_axis",
+    "realise_plane",
+    "refuse_absorbed",
+    "refuse_another_medium",
+    "refuse_planes",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +125,9 @@ _DECLARED = (
     "a beam built on its own, whose path was never carried here, is stated on the "
     "first plane and its clock: dataclasses.replace(plane, "
     "geometry=dataclasses.replace(first.geometry, held=(0.0, 0.0)), "
-    "reference=first.reference.plus(PlaneReference(0, delay))), which puts it on the "
-    "axis of the first plane's path; for a beam that follows the first one where that "
-    "is held aside, keep held=first.geometry.held"
+    "reference=first.reference.clock().plus(PlaneReference(0, delay))), which puts it "
+    "on the axis of the first plane's path; for a beam that follows the first one "
+    "where that is held aside, keep held=first.geometry.held"
 )
 """The way out for a beam that shares no path with the first plane."""
 
@@ -304,7 +320,7 @@ def realise_plane(
     index : numpy.ndarray
         The real index per bin of the medium outside it, positive, shape (n_omega,).
     origin : PlaneReference
-        The run's time origin.
+        The run's time origin, which has no phase.
     axis : PlaneGeometry
         The run's axis (:func:`plane_axis`).
 
@@ -354,6 +370,7 @@ def realise_plane(
     if move != (0.0, 0.0):
         factor = factor * translation_factor(space, move)[:, None]
     formed *= np.broadcast_to(factor, eta.shape)[:, None, :]
+    arriving = _power(formed, grid, space)
 
     propagating = eta > 0.0
     keep = run.tables.admitted & propagating
@@ -386,8 +403,75 @@ def realise_plane(
         removed_share=removed,
         cut=cut,
         outside_box=outside_box,
+        power=arriving,
     )
     return amplitudes, account, oblique_energy(formed, index, grid, space)
+
+
+def refuse_absorbed(
+    accounts: Sequence[MemberAccount],
+    rate: Float[np.ndarray, " n_t"] | None,
+    grid: TimeGrid,
+) -> None:
+    """Refuse a field plane whose light starts where the temporal absorber acts.
+
+    At most :data:`~solprop.coupling.position.WRAPPED_SHARE` of a plane's energy may lie
+    at samples where the absorber's rate is not zero, whether the plane's own delay put
+    it there or it was there in the plane's record.
+
+    Parameters
+    ----------
+    accounts : sequence of MemberAccount
+        The accounts of the launch's members; those without a `power` are not judged.
+    rate : numpy.ndarray or None
+        The run's temporal absorber on the time samples, 1/m, shape (n_t,); None for a
+        run without one, which removes nothing.
+    grid : TimeGrid
+        The run's temporal grid.
+
+    Raises
+    ------
+    TranslationError
+        If a plane has more there, with its share and the ways out.
+
+    Examples
+    --------
+    >>> from solprop.translate.crystal_plane import refuse_absorbed
+    >>> from solprop.grid import FieldGrid
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15)
+    >>> refuse_absorbed([], None, grid)
+    """
+    if rate is None:
+        return
+    acting = rate != 0.0
+    for power in (one.power for one in accounts if one.power is not None):
+        total = float(np.sum(power))
+        share = float(np.sum(power[acting])) / total
+        if share <= WRAPPED_SHARE:
+            continue
+        t = np.asarray(grid.t)
+        arrival = float(power @ t) / total
+        ways = (
+            "put the planes on a wider time window, regrid(plane, grid, "
+            "truncate=True), and run the crystal on it"
+        )
+        after, _, past = delayed_shares(power, grid, -arrival)
+        if max(after, past) <= WRAPPED_SHARE:  # not so with light at both ends
+            ways += (
+                ", or, since this one is centred at "
+                f"{arrival:.3e} s, start the window later: put the launch's first "
+                "plane on regrid(first, first.grid, delay=first.reference.delay + "
+                f"{arrival:.3e}, truncate=True), which moves every plane earlier in "
+                "the window by as much"
+            )
+        collar = grid.t_collar
+        msg = (
+            f"a field plane arrives with {share:.3e} of its energy at the ends of the "
+            "time window, where the run's temporal absorber would remove it, above "
+            f"{WRAPPED_SHARE:g}. The window less its collar is "
+            f"[{collar.one_low:.3e}, {collar.one_high:.3e}] s: {ways}"
+        )
+        raise TranslationError(msg)
 
 
 def _place(

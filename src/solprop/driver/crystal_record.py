@@ -855,7 +855,7 @@ def remember_crystal_record(
         ``recorder(problem, grid)`` returns the record; it must not hold `problem`.
     coupling : callable
         ``coupling()`` returns the record of the field plane the run was launched from,
-        whose reference is the run's time origin, or None without one.
+        whose delay is the run's time origin, or None without one.
     """
     _RECORDERS[problem] = recorder, coupling
 
