@@ -411,6 +411,12 @@ def test_no_warning(elements):
     assert _warnings(beam_plane(), elements) == []
 
 
+def test_a_move_along_a_line_s_uniform_axis_is_none():
+    # A beam uniform in y is where it was, so the lens meets it at its place in x.
+    moved = Alignment(displacement=(2e-4, 5e-4))
+    assert _warnings(beam_plane(LINE), [moved, LENS]) == []
+
+
 def test_an_empty_plane_has_no_centroid():
     plane = beam_plane(held=(SHIFT, 0.0))
     dark = dataclasses.replace(plane, samples=np.zeros_like(plane.samples))

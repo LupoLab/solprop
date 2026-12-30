@@ -166,7 +166,11 @@ def _spectral_values(
     - ``omega``: band frequencies in rad/s, shape ``(n_band,)``.
     """
     result = values(omega) if callable(values) else values
-    array = np.asarray(result, dtype=np.complex128)
+    try:
+        array = np.asarray(result, dtype=np.complex128)
+    except (TypeError, ValueError) as error:
+        msg = f"{name} is a number or an array of them, got {result!r}"
+        raise CouplingError(msg) from error
     try:
         array = np.broadcast_to(array, omega.shape)
     except ValueError as error:
@@ -179,6 +183,17 @@ def _spectral_values(
         msg = f"{name} must be finite on every band frequency"
         raise CouplingError(msg)
     return np.array(array)
+
+
+def _real_spectral_values(
+    values: float | _SpectralFunction, omega: Float[np.ndarray, " n_band"], name: str
+) -> Float[np.ndarray, " n_band"]:
+    """Evaluate a real quantity on the band, as :func:`_spectral_values` does."""
+    array = _spectral_values(values, omega, name)
+    if np.any(np.imag(array) != 0):
+        msg = f"{name} must be real"
+        raise CouplingError(msg)
+    return np.real(array)
 
 
 def _check_model_error(model_error: float) -> None:
@@ -513,7 +528,7 @@ class ThinLens:
         at = _window_centre(state, self.centre, "lens")
         band = band_mask(state.grid)
         omega = state.grid.omega[band]
-        focal = np.real(_spectral_values(self.focal_length, omega, "focal_length"))
+        focal = _real_spectral_values(self.focal_length, omega, "focal_length")
         if np.any(focal == 0):
             msg = "a thin lens needs a nonzero focal length on every band bin"
             raise CouplingError(msg)
@@ -703,7 +718,10 @@ class Aperture:
             raise CouplingError(msg)
         if self.shape is None:
             distance = np.hypot(x - at[0], y - at[1])
-            weight = aperture_profile(distance, self.radius, self.edge, self.kind)
+            try:
+                weight = aperture_profile(distance, self.radius, self.edge, self.kind)
+            except OutputError as error:
+                raise CouplingError(str(error)) from error
         else:
             weight = self._shaped_weight(isinstance(state.space, RadialGrid), x, y, at)
         amplitude = np.sqrt(weight) if self.weighting == "quadrature" else weight
@@ -923,6 +941,11 @@ class TransmissionMask:
     phase_only: bool = False
     centre: tuple[float, float] | None = None
     warn_offset: bool = True
+
+    def __post_init__(self) -> None:
+        """Take a copy of samples, which the caller may change later."""
+        if not callable(self.transmission):
+            object.__setattr__(self, "transmission", np.array(self.transmission))
 
     def apply(self, state: SpatialState) -> ElementResult:
         """Apply the mask.
@@ -2039,8 +2062,8 @@ class SpectralTransfer:
                     "top of it would count the loss twice"
                 )
                 raise CouplingError(msg)
-            efficiency = np.real(
-                _spectral_values(self.efficiency, grid.omega[band], "efficiency")
+            efficiency = _real_spectral_values(
+                self.efficiency, grid.omega[band], "efficiency"
             )
             if np.any((efficiency < 0) | (efficiency > 1)):
                 msg = "an efficiency is a power fraction in [0, 1]"

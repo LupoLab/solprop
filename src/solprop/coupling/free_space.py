@@ -223,6 +223,11 @@ class FreeSpace:
                 f"{self.frame_phase!r}"
             )
             raise CouplingError(msg)
+        for name in ("evanescent", "sampling", "edge"):
+            tolerance = getattr(self, f"{name}_tolerance")
+            if tolerance is not None and not tolerance >= 0:  # refuses NaN too
+                msg = f"{name}_tolerance must be a share of at least 0, got {tolerance}"
+                raise CouplingError(msg)
         if self.frame_delay is not None and not math.isfinite(self.frame_delay):
             msg = f"frame_delay must be finite, got {self.frame_delay!r}"
             raise CouplingError(msg)
@@ -804,7 +809,8 @@ class _WrapCount:
 
         - Returns: share in [0, 1]; zero for a zero field.
         """
-        return 0.0 if self.total == 0 else self.wrapped / self.total
+        # Two sums in different orders: all of the field may exceed it by rounding.
+        return 0.0 if self.total == 0 else min(self.wrapped / self.total, 1.0)
 
 
 def _share_beyond(
