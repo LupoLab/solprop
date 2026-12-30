@@ -3654,6 +3654,43 @@ run of this code; what is inferred is said to be.*
     $1.46\times10^{-4}$.
   - *V30(d) compares two launches* (§7), so an error that both share does not show in it. Such
     errors are held by the tests of the launch itself.
+- **Correction, 2026-12-30: §4.8 is wrong about the constant phase of a plane's reference.**
+  *Written by Claude (Opus 5.6), an AI.*
+  - *The error.* §4.8 takes the first plane's whole reference $(\phi,\tau)$ as the run's time
+    origin and uses its samples unshifted. That is right for $\tau$: a run is unchanged by a shift
+    in time. It is wrong for $\phi$, one phase on every colour. Light made at $2\omega$ must gain
+    $2\phi$, and gained $\phi$. So the light made in the crystal had a phase wrong by $\phi$, and
+    interfered wrongly with light of its colour that came from an earlier stage. The rule of
+    §4.8 for later planes, the phase relative to the first, left the same error in all of them.
+    A plate with a named reference leaves such a phase. An exit does not, nor does a gap without
+    `frame_phase`.
+  - *What the code does.* The origin is $(0,\tau)$ of the first plane
+    (`PlaneReference.clock`), and every plane, the first included, takes its whole $\phi$ into
+    its samples. `couple` does the same on every other route, where the rule was SEP 31's. There
+    it leaves out the phase that the receiving run's own frame has removed up to its entrance,
+    which is nonzero only on an envelope grid that removes $\beta_0$, and there every term
+    carries a common phase along. Reading a run back is unchanged: its planes add the run's
+    frame to its origin, and the absolute field of a linear run is the same as before. Between
+    linear elements $\phi$ stays in the reference.
+  - *Verification.* Two BBO crystals of 50 µm with a gap and a 61 µm BBO plate between them, on a
+    line, against plane-wave solutions of Maxwell's equations written out in the test, with the
+    first crystal's harmonic carried into the second: the absolute field of the harmonic within
+    $4.0\times10^{-7}$ for a plate's `reference` of `"slow"`, `"fast"`, `"x"`, `"y"` and a number.
+    Before, only the number gave that, and the others were off by 0.40 and 0.48. A
+    capillary run of 5 fs pulses over more than three octaves, with a phase of 1.1 rad in the
+    reference or in the samples: equal to $2\times10^{-15}$, and before off by 0.25 on a field
+    grid and on an envelope grid with the third harmonic
+    (`tests/driver/test_carrier_phase.py`).
+  - *Recorded numbers affected.* The chain in the manual's page on plates: behind the second
+    crystal the harmonic is 0.1065 and 0.0229 mJ/m, not 0.1145 and 0.0200. V25: the ordinary
+    idler of crystal 1 enters crystal 2 and takes a small part there, so the efficiencies of Phase
+    5 were computed with this error. The same chain at the same peak intensities on a line of 48
+    columns changes by $-2.6\times10^{-4}$ points (reflectionless faces) and
+    $-2.9\times10^{-4}$ points (Fresnel), so 31.61 % and 26.85 % are expected to stand
+    [inferred]; the full run was not repeated. The frequency tripler: no 266 nm light enters its
+    second crystal, but 800 and 400 nm light do, and weak processes between them depend on
+    $\phi$. Its 266 nm energies change by at most 0.13 %. V11, V13, V26 and V30 have no such
+    phase in a nonlinear run and stand.
 - **Decisions:** by the author on 2026-12-28.
   - *Q8 is settled.* The cone rule stays the only limit on tilted light in the paraxial models.
     The neglect of $E_z$ costs an energy error of $1/\cos\theta-1$ to first order, which is an
