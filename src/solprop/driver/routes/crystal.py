@@ -838,8 +838,11 @@ class CrystalReport(Displayed):
             norm = "of the given array's norm over every bin"
             scaled = "launched as given, not rescaled"
             if not all(sampled):
+                beams = sum(planes) + sum(sampled) < len(planes)
+                others = [("a beam's", beams), ("a field plane's", any(planes))]
+                named = " or ".join(name for name, present in others if present)
                 norm = (
-                    "(the largest of a beam's, of its norm in the band, and a sampled "
+                    f"(the largest of {named}, of its norm in the band, and a sampled "
                     "field's, of its norm over every bin)"
                 )
                 scaled = "beams rescaled to the requested energy, sampled fields not"

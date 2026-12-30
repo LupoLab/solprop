@@ -906,6 +906,15 @@ def test_report_gives_each_member_its_energy_account(given):
     flat = " ".join(str(alone).split())
     assert "of the given array's norm over every bin, launch budget" in flat
     assert "; launched as given, not rescaled; 2 x 2" in flat
+    # Beside a sampled field, the row names the other members there are.
+    plane = second._replace(kind="plane", cut=0.0, outside_box=0.0, directions=None)
+    for members, named in (
+        ((plane, third), "a field plane's, of its norm in the band"),
+        ((first, plane, third), "a beam's or a field plane's, of its norm in the band"),
+    ):
+        mixed = dataclasses.replace(report, launch_members=members)
+        flat = " ".join(str(mixed).split())
+        assert f"(the largest of {named}, and a sampled field's" in flat
 
 
 @pytest.mark.parametrize(

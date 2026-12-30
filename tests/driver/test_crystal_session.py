@@ -14,6 +14,7 @@ steps of the reference backend on a type I ``o + o -> e`` one-pole crystal at 10
 import dataclasses
 import functools
 import math
+import tracemalloc
 import warnings
 from typing import Any, cast
 
@@ -50,6 +51,7 @@ from solprop.driver import runner as runner_module
 from solprop.driver.metadata import metadata_for
 from solprop.driver.routes import crystal_memory
 from solprop.driver.routes.crystal import collar_band
+from solprop.driver.routes.spatial import _is_multiple
 from solprop.exceptions import (
     BoundaryWarning,
     CouplingError,
@@ -579,6 +581,24 @@ def test_the_record_s_shares_are_the_new_launch_s(collar):
         _assert_same_record(cast("dict[str, Any]", record)["notes"], expected)
 
 
+def test_two_launches_are_compared_without_a_copy_of_either():
+    shape = (64, 2, 512)
+    rng = np.random.default_rng(5)
+    old = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+    other = old.copy()
+    other[-1, 0, 3] += 1e-6
+    new = (0.3 - 0.4j) * old
+    tracemalloc.start()
+    try:
+        assert _is_multiple(old, new)
+        assert not _is_multiple(old, other)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 0.1 * old.nbytes
+    assert not _is_multiple(np.zeros(shape, complex), new)
+
+
 def test_a_derived_launch_is_checked():
     # The derived problem is made by replacing leaves, which validates nothing: a sample
     # put into the state by hand is found.
@@ -633,39 +653,6 @@ def test_a_derived_problem_has_its_own_record():
 
 
 @pytest.mark.medium
-def test_the_coupling_record_follows_a_replaced_launch(tmp_path):
-    parent = _parent()
-    other = PlaneReference(0.2, 1.32e-12)
-    first = parent.with_input(CrystalLaunch.plane(_plane()))
-    second = first.with_input(
-        CrystalLaunch.plane(_plane(reference=other))
-        + CrystalLaunch.plane(_plane(energy=1e-3))
-    )
-    for simulation, reference in ((first, REFERENCE), (second, other)):
-        coupling = cast("Any", simulation.metadata().configuration["coupling"])
-        member = _spec(simulation).launch.members[0].plane
-        assert coupling["model"] == "crystal"
-        assert coupling["origin"] == reference.record()
-        assert coupling["source"] == {
-            "plane": member.source,
-            "reference": reference.record(),
-        }
-        path = tmp_path / f"{reference.phase}.h5"
-        simulation.run(path, progress="none")
-        with open_file(path) as file:
-            assert file.metadata is not None
-            recorded = cast("Any", file.metadata.reference)
-        assert recorded["origin"] == reference.record()
-        assert recorded["parent"]["plane"] == member.source
-    pumped = second.with_input(_pump())
-    assert "coupling" not in pumped.metadata().configuration
-    assert cast("Any", pumped.metadata().reference)["parent"] is None
-    for key in ("coupling", "entrance"):
-        with pytest.raises(DriverError, match="recorded by the run itself"):
-            parent.with_input(_pump(), configuration={key: 1})
-
-
-@pytest.mark.medium
 def test_an_exit_through_a_derived_record_lies_on_the_run_s_axis():
     tilt = 0.1
     normal = (math.sin(tilt), 0.0, math.cos(tilt))
@@ -707,6 +694,39 @@ def _under(output: MemoryOutput, metadata: RunMetadata) -> MemoryOutput:
     for plane in output.planes():
         copy.save(plane)
     return copy
+
+
+@pytest.mark.medium
+def test_the_coupling_record_follows_a_replaced_launch(tmp_path):
+    parent = _parent()
+    other = PlaneReference(0.2, 1.32e-12)
+    first = parent.with_input(CrystalLaunch.plane(_plane()))
+    second = first.with_input(
+        CrystalLaunch.plane(_plane(reference=other))
+        + CrystalLaunch.plane(_plane(energy=1e-3))
+    )
+    for simulation, reference in ((first, REFERENCE), (second, other)):
+        coupling = cast("Any", simulation.metadata().configuration["coupling"])
+        member = _spec(simulation).launch.members[0].plane
+        assert coupling["model"] == "crystal"
+        assert coupling["origin"] == reference.record()
+        assert coupling["source"] == {
+            "plane": member.source,
+            "reference": reference.record(),
+        }
+        path = tmp_path / f"{reference.phase}.h5"
+        simulation.run(path, progress="none")
+        with open_file(path) as file:
+            assert file.metadata is not None
+            recorded = cast("Any", file.metadata.reference)
+        assert recorded["origin"] == reference.record()
+        assert recorded["parent"]["plane"] == member.source
+    pumped = second.with_input(_pump())
+    assert "coupling" not in pumped.metadata().configuration
+    assert cast("Any", pumped.metadata().reference)["parent"] is None
+    for key in ("coupling", "entrance"):
+        with pytest.raises(DriverError, match="recorded by the run itself"):
+            parent.with_input(_pump(), configuration={key: 1})
 
 
 @pytest.mark.medium

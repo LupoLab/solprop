@@ -262,12 +262,8 @@ def rechecked_design(
                     stacklevel=stacklevel,
                 )
                 break
-    reference = float(np.vdot(old, old).real)
-    if reference > 0.0:
-        scale = np.vdot(old, new) / reference
-        residual = float(np.linalg.norm(new - scale * old))
-        if residual <= 1e-12 * float(np.linalg.norm(new)):
-            return design
+    if _is_multiple(old, new):
+        return design
     design = relaunched_notes(design, space, dispersion, new, length)
     if not design.has_collar:
         return design
@@ -281,6 +277,25 @@ def rechecked_design(
             "simulation with that collar_fraction for this launch"
         )
         raise DriverError(msg) from error
+
+
+def _is_multiple(old: np.ndarray, new: np.ndarray) -> bool:
+    """Return whether a launch is a multiple of another, to 1e-12 of its norm.
+
+    Column by column, so that no temporary is as large as a launch; the first column
+    that differs settles it.
+    """
+    reference = float(np.vdot(old, old).real)
+    if reference == 0.0:
+        return False
+    scale = np.vdot(old, new) / reference
+    allowed, squared = 1e-24 * float(np.vdot(new, new).real), 0.0
+    for before, after in zip(old, new, strict=True):
+        difference = after - scale * before
+        squared += float(np.vdot(difference, difference).real)
+        if squared > allowed:
+            return False
+    return True
 
 
 def _refuse_pending_check(problem: PropagationProblem) -> None:
