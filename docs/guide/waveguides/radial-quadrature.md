@@ -185,28 +185,50 @@ weak mode, nor for an observable with cancellation, and a TDSE current is not a
 polynomial in the field: on one waveform with one mode it needed 15 to 20 Gauss nodes in
 $r/a$ for a sub-percent source.
 
-For a [TDSE run of several modes](../media/tdse.md#several-modes) the counts were measured
-on one case: four modes, 5 fs and 1.25 mJ at 800 nm in 200 mbar of helium, 265 µm radius,
-haCC(1) fast, three planes of a rate-model run. The largest difference of any mode's source
-from a 64-node rule's, over the three planes:
+**For a [TDSE run of four modes](../media/tdse.md#several-modes), start with 8 Gauss nodes for
+scans and 12 for final results.** Take 24 if the weakest mode is itself the result. Each node is an
+atom in every call, so 24 nodes cost about three times as much as 8. Check the observable you
+report on a larger rule at one point of the scan, the most intense one.
 
-| Gauss nodes | 90 nm–3.2 µm | 90–200 nm | 900 nm–3.2 µm |
-|---|---|---|---|
-| 8 | 3.98% | 5.64% | 1.68% |
-| 12 | 1.51% | 2.36% | 0.78% |
-| 16 | 1.33% | 2.32% | 0.38% |
-| 24 | 0.43% | 0.75% | 0.13% |
-| 32 | 0.49% | 0.86% | 0.11% |
-| 48 | 0.06% | 0.11% | 0.01% |
+These counts come from one case, 5 fs and 1.25 mJ at 800 nm in helium in a 4.05 m capillary of
+265 µm radius, looked at in two ways.
 
-**24 nodes** are the fewest that keep every mode within 1% over the whole band and 2% in the
-other two, and stay there on every larger rule. The convergence is not steady: at the first
-plane, a quarter of the way along, 16 nodes are worse than 12. The atom's response there
-seems to vary quickly with the local intensity, and so with radius. HE₁₄ is the worst mode in
-nearly every case; the source summed over modes is within 0.5% at 12 nodes and 0.2% at 24.
-These are one case's numbers, for the source at a plane and not for a propagated spectrum:
-start at 24, or at 12 to explore, and converge the observable against a larger rule.
-The ladder is recorded in [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md).
+*The output of a whole run,* with the built-in rate model at a uniform 140, 200 and 260 mbar:
+the largest error at the three pressures in the 90–200 nm light leaving the fibre, against
+four modes on 48 nodes. The field error is the relative $L_2$ norm over all modes.
+
+| Modes | Gauss nodes | Energy | Field | Energy in HE₁₄ |
+|---|---|---|---|---|
+| 1 | 48 | 15% | 87% | -- |
+| 2 | 8 | 3.5% | 43% | -- |
+| 3 | 8 | 0.23% | 12% | -- |
+| 4 | 8 | 0.02% | 0.8% | 11% |
+| 4 | 10 | 0.01% | 0.05% | 0.5% |
+| 4 | 12 | < 0.01% | 0.01% | 0.02% |
+
+Leaving modes out costs far more than taking few nodes. HE₁₄ needs more nodes than the rest
+because it varies fastest with radius; it holds less than 0.5% of this light.
+
+*The source at three planes of the 200 mbar run,* with haCC(1) fast, whose current has
+structure in the local intensity that a rate model lacks. The largest difference from a
+64-node rule's, for the source summed over the modes and for the worst single mode, each
+relative to its own norm:
+
+| Gauss nodes | All modes, 90 nm–3.2 µm | All modes, 90–200 nm | Worst mode, 90 nm–3.2 µm | Worst mode, 90–200 nm |
+|---|---|---|---|---|
+| 8 | 1.2% | 2.1% | 4.0% | 5.6% |
+| 12 | 0.5% | 1.4% | 1.5% | 2.4% |
+| 16 | 0.3% | 0.9% | 1.3% | 2.3% |
+| 24 | 0.2% | 0.5% | 0.4% | 0.8% |
+| 32 | 0.1% | 0.4% | 0.5% | 0.9% |
+| 48 | 0.01% | 0.04% | 0.06% | 0.1% |
+
+For one mode, a source error of 1–2% gave a comparable error in the ultraviolet
+([above](#how-the-rules-compare)), so expect errors of that size on 8 nodes. No propagated
+haCC run on two rules is in this comparison. [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md)
+records the source ladder; its acceptance test asks for every mode within 1% over the whole
+band and 2% in the ultraviolet and the infrared, which takes 24 nodes. The convergence is not
+steady: at the first plane the worst mode is no better on 16 nodes than on 12.
 
 ## The plasma statistics and the axis
 
