@@ -4046,7 +4046,8 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     steep wave could pass in the wrong medium or leave the window unnoticed.
   - A guide's Gram carries where the guide was evaluated. `regrid` read that from its identity rows, and
     so dropped a Gram that is the identity in one lit bin.
-  - The energies of a plane, not only its uses, refuse light outside its own grid's active band.
+  - The energies of a plane, not only its uses, refuse light outside its own grid's active band, but only
+    above $10^{-10}$ of the squared samples: a smaller share is left out of the number.
   - `Outcouple(medium=)` compares the medium with the guide's core at the plane's own position, and only
     in bins that hold light above rounding. It read a medium that varies along $z$ at $z=0$, and refused
     the guide's own gas after a `regrid`.

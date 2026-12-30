@@ -5,6 +5,7 @@
 """The field plane, its references, geometry, metric and identities (SEP 31)."""
 
 import dataclasses
+import math
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from numpy.testing import assert_allclose
 from solprop.constants import C
 from solprop.coupling import (
     FieldPlane,
+    FreeSpace,
     NodalField,
     PlaneBasis,
     PlaneGeometry,
@@ -26,6 +28,7 @@ from solprop.coupling import (
     reference_at,
     regrid,
     space_record,
+    transport,
 )
 from solprop.coupling.plane import finite_copy, light_in_another_medium
 from solprop.exceptions import CouplingError
@@ -582,6 +585,37 @@ def test_an_energy_does_not_leave_out_light_off_the_plane_s_own_band(carrier):
     # What a conversion measures is the light in the band, and it says what it removes.
     assert report.energy_in == pytest.approx(kept.energy(), rel=1e-12)
     assert report.band_loss > 0.1
+
+
+@pytest.mark.parametrize(("beyond", "refuses"), [(0.9e-10, False), (1.1e-10, True)])
+def test_an_energy_is_read_where_the_light_left_out_is_negligible(beyond, refuses):
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (410e-9, 1.778e-6), 200e-15)
+    nodes = np.zeros((32, 1, grid.n_omega), dtype=complex)
+    lit = np.flatnonzero(grid.active_mask)[10]
+    nodes[:, :, lit] = 1.0
+    plane = FieldPlane.from_samples(
+        nodes,
+        grid,
+        PlaneGeometry(0.0),
+        space=LineGrid(500e-6, 32),
+        medium=SpatialMedium("Ar", 1.0),
+        exterior="zero",
+    )
+    reads = ("energy", "spectral_energy", "component_energy")
+    inside = [getattr(plane, read)() for read in reads]
+    samples = plane.samples.copy()
+    dark = np.flatnonzero(~grid.active_mask)[-2]
+    samples[:, :, dark] = math.sqrt(beyond) * samples[:, :, lit]
+    plane = dataclasses.replace(plane, samples=samples)
+    for read, value in zip(reads, inside, strict=True):
+        if refuses:
+            with pytest.raises(CouplingError, match="its own grid's active band"):
+                getattr(plane, read)()
+        else:
+            np.testing.assert_array_equal(getattr(plane, read)(), value)
+    # A use refuses either: another grid may hold that light in its band.
+    with pytest.raises(CouplingError, match="outside the active band"):
+        transport(plane, [FreeSpace(1e-6, SpatialMedium("Ar", 1.0))])
 
 
 def test_bare_mode_powers_are_measured_in_every_bin():

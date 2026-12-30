@@ -1536,10 +1536,11 @@ class FieldPlane:
 
     def _refuse_unmeasured(self) -> None:
         """Refuse an energy that would leave out light outside the plane's own band."""
-        # The rule of couple and transport; its module imports this one.
+        # Both modules import this one.
         from solprop.coupling.port import own_band_refusal  # noqa: PLC0415 - as said
+        from solprop.coupling.remap import DEFAULT_TOLERANCE  # noqa: PLC0415 - as said
 
-        refusal = own_band_refusal(self)
+        refusal = own_band_refusal(self, DEFAULT_TOLERANCE)
         if refusal is not None:
             raise CouplingError(refusal)
 
@@ -1555,9 +1556,11 @@ class FieldPlane:
         Raises
         ------
         CouplingError
-            If the plane's metric is unknown, or the plane holds light outside its
-            grid's active band, where its medium or guide is not evaluated and which
-            the energy would leave out.
+            If the plane's metric is unknown, or more than
+            :data:`~solprop.coupling.remap.DEFAULT_TOLERANCE` (1e-10) of the plane's
+            squared samples lies outside its grid's active band, where its medium or
+            guide is not evaluated. The energy leaves that light out, so that a
+            smaller share is only missing from it.
         """
         self._refuse_unmeasured()
         return self.metric.spectral_energy(self.samples, self.grid)

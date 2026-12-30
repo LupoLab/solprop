@@ -172,7 +172,7 @@ def evaluated_on_band(plane: FieldPlane) -> bool:
     )
 
 
-def own_band_refusal(plane: FieldPlane) -> str | None:
+def own_band_refusal(plane: FieldPlane, tolerance: float = 0.0) -> str | None:
     """Return why a plane holds light its own grid cannot measure, or None if not.
 
     Media and guides are evaluated on a grid's active band only, but another grid on
@@ -183,12 +183,15 @@ def own_band_refusal(plane: FieldPlane) -> str | None:
     ----------
     plane : FieldPlane
         The plane.
+    tolerance : float, optional
+        Share to admit, for a reading that may leave so little out. Default 0, for a
+        use of the plane, admits a transform's rounding alone.
 
     Returns
     -------
     str or None
         The share of the plane's squared samples outside its own grid's active band,
-        when it is above rounding, with the way out.
+        when it is above rounding and `tolerance`, with the way out.
 
     Examples
     --------
@@ -212,7 +215,7 @@ def own_band_refusal(plane: FieldPlane) -> str | None:
     if not evaluated_on_band(plane):
         return None
     beyond = occupied_outside(plane.samples, plane.grid)
-    if beyond <= band_rounding(plane.grid):
+    if beyond <= max(tolerance, band_rounding(plane.grid)):
         return None
     return (
         f"{beyond:.3e} of the field plane lies outside its own grid's active band, "

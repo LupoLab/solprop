@@ -35,10 +35,11 @@ The plane owns read-only copies of its arrays, so it cannot be changed through a
 alias. `plane.energy()` is the physical energy crossing the plane in joules,
 `plane.spectral_energy()` the energy per bin. A spatial plane's includes the axial field
 component; `plane.component_energy()` leaves it out, as the source run's `stats/energy`
-does. All three refuse a plane with light outside its own grid's active band, where its
-medium or guide is not evaluated: they would leave that light out. `couple` and `transport`
-refuse it too, and [`regrid`](#moving-a-plane-between-grids) with `crop_band=True` removes
-it and says how much it was.
+does. All three refuse a plane with more than $10^{-10}$ of its light outside its own grid's
+active band, where its medium or guide is not evaluated: they would leave that light out.
+`couple` and `transport`, which use the light, refuse any above rounding, and
+[`regrid`](#moving-a-plane-between-grids) with `crop_band=True` removes it and says how much
+it was.
 
 **The held shift.** A beam can be displaced by more than its window reaches, as a thick
 tilted plate displaces it. `plane.geometry.held`, `(h_x, h_y)` in metres along the plane's
