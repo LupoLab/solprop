@@ -334,8 +334,11 @@ def crystal_launch_state(
     steps, the conventions and the energy are in the module docstring. Beside the
     tables it holds the state and, for the member being
     realised, arrays of the state's size: its shape (and a masked copy), its
-    amplitudes and, with `propz`, the exponent and its exponential; at most about
-    190 B per column and bin, counted from the array sizes.
+    amplitudes and, with `propz`, the exponent and its exponential. The measured peak,
+    in bytes per column and bin: about 120 for a beam on a branch, 140 with `propz`; 130
+    from outside; 240 for laboratory fields with `propz`; 230 for a field plane, 300 for
+    one displaced from the run's axis; and 32 more for a sum of pulses or after another
+    member.
 
     Parameters
     ----------

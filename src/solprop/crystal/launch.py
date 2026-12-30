@@ -466,8 +466,9 @@ class PlaneLaunch:
         if plane.medium is None:
             msg = (
                 "the plane has no medium, which must be the one outside the entrance "
-                "face. A saved plane leaves it out: give it back with "
-                "load_field_plane(path, medium=...)"
+                "face. A plane read from a file leaves it out: give it back with "
+                "load_field_plane(path, medium=...). For one from a waveguide, state "
+                "it at the exit, Outcouple(space, medium=...)"
             )
             raise CrystalError(msg)
         samples = np.asarray(plane.samples, dtype=np.complex128)
