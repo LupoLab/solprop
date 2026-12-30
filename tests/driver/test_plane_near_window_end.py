@@ -21,6 +21,7 @@ from crystal_route_cases import THRESHOLDS
 from solprop.boundaries import absorber
 from solprop.coupling import FieldPlane, PlaneGeometry, PlaneReference, regrid
 from solprop.crystal import (
+    GAUGE_RULE,
     CrystalFrame,
     CrystalLaunch,
     CrystalMedium,
@@ -60,6 +61,8 @@ both_kinds = pytest.mark.parametrize(
 SPACE = LineGrid(300e-6, 32)
 AIR = SpatialMedium(material=1.0 + 0j)
 FACE = Face(AIR, "reflectionless")
+BUDGET = 1e-6
+"""The launch budget of a beam made here: the product box cuts 6e-8 of it."""
 
 
 def _constant(index: float) -> SellmeierGlass:
@@ -107,8 +110,12 @@ def _build(*planes: FieldPlane, **options: Any) -> Simulation:
     launch = CrystalLaunch.plane(planes[0])
     for plane in planes[1:]:
         launch += CrystalLaunch.plane(plane)
+    return _simulation(planes[0].grid, launch, **options)
+
+
+def _simulation(grid: TimeGrid, launch: CrystalLaunch, **options: Any) -> Simulation:
     return Simulation.from_crystal(
-        dataclasses.replace(planes[0].grid, length=LENGTH),
+        dataclasses.replace(grid, length=LENGTH),
         SPACE,
         MEDIUM,
         CrystalOrientation.from_wave_normal(0.5, 0.0),
@@ -191,7 +198,7 @@ def test_a_faint_satellite_is_held_to_the_budget(satellite, admitted):
     with pytest.raises(TranslationError, match="a wider time window") as refused:
         _build(plane)
     # The pulse is centred: moving it cannot help, and is not offered.
-    assert "first plane" not in str(refused.value)
+    assert "delay=" not in str(refused.value)
 
 
 @both_kinds
@@ -199,7 +206,7 @@ def test_both_ways_out_work(grid):
     late = _plane(grid, (1e-6, 200 * FS), delay=1e-12)
     with pytest.raises(TranslationError) as refused:
         _build(late)
-    found = re.search(r"first\.reference\.delay \+ (\S+),", str(refused.value))
+    found = re.search(r"plane\.reference\.delay \+ (\S+),", str(refused.value))
     assert found is not None
     # The centre of what the window holds of the pulse.
     assert float(found[1]) == pytest.approx(200 * FS, abs=1 * FS)
@@ -210,6 +217,67 @@ def test_both_ways_out_work(grid):
     for plane in (moved, wider):
         # Below the share the rule admits.
         assert _transmitted(plane, _build(plane)) == pytest.approx(1.0, abs=1e-4)
+
+
+def _beam(centre: float) -> SpatialPulse:
+    pulse = GaussianPulse(wavelength=515e-9, fwhm=FWHM, energy=1e-6, t0=centre)
+    return SpatialPulse(pulse, 60e-6)
+
+
+def _second(kind: str, grid: TimeGrid) -> CrystalLaunch:
+    """A pulse 120 fs before the window's centre, polarised as the planes are."""
+    beam = _beam(-120 * FS)
+    if kind == "plane":
+        return CrystalLaunch.plane(_plane(grid, (1e-6, -120 * FS)))
+    if kind == "outside":
+        return CrystalLaunch.external(beam, angle=(0.0, 0.0), polarisation=(0.0, 1.0))
+    if kind == "inside":
+        return CrystalLaunch.ordinary(beam)
+    made = _simulation(grid, CrystalLaunch.ordinary(beam), launch_budget=BUDGET).crystal
+    assert made is not None
+    return CrystalLaunch.sampled(
+        branches=made.launch_state.state, convention="internal", gauge=GAUGE_RULE
+    )
+
+
+@pytest.mark.parametrize("kind", ["plane", "outside", "inside", "sampled"])
+@pytest.mark.parametrize("first", [True, False], ids=["late first", "late last"])
+@both_kinds
+def test_beside_another_member_only_the_wider_window_is_offered(grid, kind, first):
+    # Moving the origin would leave a beam or samples behind, and carry the other
+    # plane into the absorber at the window's start.
+    def launch(late: FieldPlane, other: CrystalLaunch) -> CrystalLaunch:
+        one = CrystalLaunch.plane(late)
+        return one + other if first else other + one
+
+    late, other = _plane(grid, (1e-6, 170 * FS)), _second(kind, grid)
+    with pytest.raises(TranslationError, match="temporal absorber") as refused:
+        _simulation(grid, launch(late, other), launch_budget=BUDGET)
+    said = str(refused.value)
+    assert "regrid(plane, grid, truncate=True)" in said
+    assert "delay=" not in said and "every other member" in said
+    wide = _grid(grid.kind, 800 * FS)
+    if kind == "plane":
+        plane = other.members[0].plane
+        assert plane is not None
+        moved = CrystalLaunch.plane(regrid(plane.plane, wide, truncate=True)[0])
+    else:
+        moved = _second(kind, wide)
+    advised = launch(regrid(late, wide, truncate=True)[0], moved)
+    direct = launch(_plane(wide, (1e-6, 170 * FS)), _second(kind, wide))
+
+    def exit_of(one: CrystalLaunch) -> FieldPlane:
+        run = _simulation(wide, one, launch_budget=BUDGET).run(progress="none")
+        return crystal_exit(cast("MemoryOutput", run), FACE)[0]
+
+    ours, expected = exit_of(advised), exit_of(direct)
+    # The part of the late pulse past the first window's end, below 1e-8 of its energy.
+    scale = np.linalg.norm(expected.samples)
+    assert np.linalg.norm(ours.samples - expected.samples) < 1e-4 * scale
+    # Apart, the two carry the sum of their energies; coinciding, up to twice it.
+    apart = CrystalLaunch.plane(_plane(wide, (1e-6, 170 * FS))), _second(kind, wide)
+    alone = sum(exit_of(one).energy() for one in apart)
+    assert ours.energy() == pytest.approx(alone, rel=1e-6)
 
 
 def test_a_later_plane_is_judged_where_it_arrives():

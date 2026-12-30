@@ -407,9 +407,12 @@ def share_in_band(
 
     Of its built spectrum, except for measured data
     (:class:`~solprop.pulses.DataPulse`, :class:`~solprop.pulses.TimeDataPulse`), which
-    are cut to the band as they are built: theirs is read from the data, on what
-    exceeds a tenth of the peak spectral density, so that a noise floor across all
-    frequencies does not count.
+    are cut to the band as they are built: theirs is read from the data, as the larger
+    of two shares. That of what exceeds a tenth of the peak spectral density keeps a
+    noise floor across all frequencies from counting against a pulse in the band. That
+    of the whole record keeps a narrow line outside the band from hiding a broad,
+    fainter spectrum inside it. A floor with more energy in the band than all the light
+    outside it reads as such a spectrum.
 
     Parameters
     ----------
@@ -454,9 +457,9 @@ def share_in_band(
         power = weights * np.abs(spectrum) ** 2
         whole = float(np.sum(power))
         return float(np.sum(power[..., grid.active_mask])) / whole if whole else 1.0
-    power = np.where(density > _MEASURED_PULSE * np.max(density), power, 0.0)
+    pulse_only = np.where(density > _MEASURED_PULSE * np.max(density), power, 0.0)
     held = (omega >= np.min(active)) & (omega <= np.max(active))
-    return float(np.sum(power[held]) / np.sum(power))
+    return max(float(np.sum(one[held]) / np.sum(one)) for one in (pulse_only, power))
 
 
 def outside_amplitudes(  # noqa: PLR0917 - called positionally

@@ -432,7 +432,10 @@ def refuse_absorbed(
     Raises
     ------
     TranslationError
-        If a plane has more there, with its share and the ways out.
+        If a plane has more there, with its share and the way out: a wider window for
+        any launch, or for a plane alone a later time origin, where that helps. Beside
+        another member a later origin would change the delay between the two, or carry
+        another plane into the absorber.
 
     Examples
     --------
@@ -452,17 +455,20 @@ def refuse_absorbed(
         t = np.asarray(grid.t)
         arrival = float(power @ t) / total
         ways = (
-            "put the planes on a wider time window, regrid(plane, grid, "
+            "put every plane on a wider time window, regrid(plane, grid, "
             "truncate=True), and run the crystal on it"
         )
         after, _, past = delayed_shares(power, grid, -arrival)
-        if max(after, past) <= WRAPPED_SHARE:  # not so with light at both ends
+        if len(accounts) > 1:
             ways += (
-                ", or, since this one is centred at "
-                f"{arrival:.3e} s, start the window later: put the launch's first "
-                "plane on regrid(first, first.grid, delay=first.reference.delay + "
-                f"{arrival:.3e}, truncate=True), which moves every plane earlier in "
-                "the window by as much"
+                ". Starting this window later instead means moving every other member "
+                "of the launch by the same time"
+            )
+        elif max(after, past) <= WRAPPED_SHARE:  # not so with light at both ends
+            ways += (
+                f", or, since it is centred at {arrival:.3e} s, start the window "
+                "later: regrid(plane, plane.grid, delay=plane.reference.delay + "
+                f"{arrival:.3e}, truncate=True)"
             )
         collar = grid.t_collar
         msg = (

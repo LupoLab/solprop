@@ -3706,7 +3706,11 @@ run of this code; what is inferred is said to be.*
     is not judged.
   - *It is stricter than the loss.* The absorber is weak near its inner edge: centred at 150 fs
     the same pulse has $4\times10^{-4}$ of its energy there and lost $9\times10^{-5}$. It is refused.
-  - *Tests:* `tests/driver/test_plane_near_window_end.py`, with both ways out run.
+  - *The way out* is a wider window for every plane, for any launch. A later time origin is offered
+    for a plane launched alone only: beside a beam or a sampled member, which stay in the window,
+    it changes the delay between them, and it can carry another plane into the absorber.
+  - *Tests:* `tests/driver/test_plane_near_window_end.py`, with both ways out run, the wider window
+    beside each kind of member.
   - *What it refuses among the tests:* one run, V17's plane under an in-stage absorber, made with
     half of its energy in the absorber. That case now launches the plane at the centre and, beside
     it, a beam made inside that lies there. Its bound is still $1.25\times10^{-11}$ of the peak field, the departures keep
