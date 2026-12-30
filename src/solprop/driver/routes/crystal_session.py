@@ -33,8 +33,8 @@ from solprop.driver.inputs import check_input_identity
 from solprop.driver.routes.crystal import (
     CrystalSpec,
     check_crystal,
-    coupling_record,
     entrance_port,
+    launch_entries,
     record,
     relaunched_spec,
 )
@@ -336,7 +336,7 @@ def crystal_with_input(
     remember_crystal_record(
         problem,
         functools.partial(record, spec),
-        functools.partial(coupling_record, spec),
+        functools.partial(launch_entries, spec, simulation.grid),
     )
     derived._adopt_translation(problem, request)
     return derived

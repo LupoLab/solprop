@@ -19,8 +19,8 @@ import numpy as np
 
 from solprop.coupling import PlaneReference
 from solprop.driver.crystal_record import (
-    _derived_coupling,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     _derived_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
+    _derived_launch,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
 )
 from solprop.driver.material_output import material_record, processing_record
 from solprop.grid import TimeGrid
@@ -221,7 +221,9 @@ def metadata_for(
     ('mode_averaged', 64)
     """
     settings = request.stepper
-    record = dict(configuration or {})
+    # A crystal problem knows its launch, whether or not the caller passes the run's
+    # configuration: without it a plane would lose its origin in time or its axis.
+    record = _derived_launch(problem) | dict(configuration or {})
     if bool(problem.responses.plasma_channels):
         # The equation and admission policy are identity; the measured residual
         # belongs to backend execution evidence, like the TDSE certificate. Its
@@ -381,15 +383,12 @@ def _plane_reference_record(
     coupled computes no basis identity.
 
     - ``configuration``: the run's configuration; a ``coupling`` entry supplies the
-      inherited origin and the parent's provenance, as does, without one, the launch
-      of a crystal simulation's problem.
+      inherited origin and the parent's provenance.
     - ``frame``: the run's frame, or ``None`` for the co-moving one.
     - Returns: ``carrier``, ``origin``, ``parent`` and ``frame``, as
       :attr:`solprop.output.metadata.RunMetadata.reference` documents them.
     """
-    # A crystal problem knows the field plane it was launched from, whether or not the
-    # caller passes the run's configuration.
-    coupling = configuration.get("coupling", _derived_coupling(problem))
+    coupling = configuration.get("coupling")
     origin: object = PlaneReference().record()
     parent: object = None
     if isinstance(coupling, Mapping):

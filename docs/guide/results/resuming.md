@@ -128,7 +128,10 @@ The key also holds the launch as it was realised, in the configuration's
 `realised_launch` entry: the launch budget in force and each forward branch's share of
 the launched energy, rounded to six decimal places, so that a file whose launch went
 onto the other branch is refused. A build that rounds the last bit differently is
-refused only if a share falls within rounding error of the sixth decimal.
+refused only if a share falls within rounding error of the sixth decimal. The band that a
+real-space collar was made for is read from the launch too; it is held in `collar_band`,
+rounded to 40 significant bits, and one unit in the last place changes that in about one
+case in 8192.
 
 The launch as stated and the entrance face are in the configuration too, so another
 angle, polarisation, face model or outside medium is refused. The medium is keyed as it was
@@ -143,8 +146,10 @@ key and a refused resume, never a wrong result. Keep the array itself with the r
 A [field plane](../free-space/crystals.md#launching-from-an-earlier-stage) is keyed by the
 same digest of its samples, with its medium, its place, its reference and where it came from:
 the run, the saved plane and the faces and elements since. `realised_launch` then holds the
-run's axis too. Save the plane (`save_field_plane`) to resume later; read back with its medium,
-it gives the same key.
+run's axis too. A plane computed again usually gives another key, and a refused resume, on the
+same machine too: the native backend's last bits depend on the number of threads and on its FFT
+plans, which are made afresh in every process under `SOLPROP_CALIBRATION=off`. So save the plane
+(`save_field_plane`) to resume later; read back with its medium, it gives the same key.
 
 Nor is the mask-share warning level: it changes what the run reports, not what it
 computes. It is recorded with the crystal record, though, and a resume states the

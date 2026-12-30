@@ -1676,12 +1676,7 @@ class Simulation(Displayed):
             # caller may pass another's.
             configuration["launch_budget"] = self._crystal.launch_budget
             configuration["entrance"] = self._crystal.entrance
-            configuration["realised_launch"] = crystal_route.launch_identity(
-                self._crystal, self.grid
-            )
-            coupling = crystal_route.coupling_record(self._crystal)
-            if coupling is not None:
-                configuration["coupling"] = coupling
+            configuration.update(crystal_route.launch_entries(self._crystal, self.grid))
             band = crystal_route.collar_band(self.translate())
             if band is not None:
                 configuration["collar_band"] = band

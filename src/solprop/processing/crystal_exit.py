@@ -52,6 +52,7 @@ from solprop.coupling.plane import medium_text
 from solprop.crystal.face import Face, FaceModel
 from solprop.exceptions import ProcessingError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
+from solprop.output.metadata import RunMetadata
 from solprop.output.store import Output
 from solprop.processing._saved import (
     checked_field_map,
@@ -189,7 +190,9 @@ def crystal_exit(
     face : solprop.crystal.Face
         The exit face: the medium outside it, and its model.
     plane : int or None, optional
-        Index of the saved plane, negative from the end; default the last.
+        Index of the saved plane, negative from the end; default the last. In the file
+        of a run that stopped before its first saved plane inside the crystal, the last
+        is the launch plane, at the entrance.
     z : float or None, optional
         Position of the plane instead, m; it must be a stored plane's to
         :data:`~solprop.processing.planes.PLANE_TOLERANCE`. Refused beside a `plane`.
@@ -211,7 +214,8 @@ def crystal_exit(
     ProcessingError
         If `face` is not a :class:`~solprop.crystal.face.Face`; if the run is a plane
         wave, which has no transverse grid to lay a plane on; if the selection names no
-        stored plane; or if the record has no plane reference.
+        stored plane; or if the record has no plane reference, or names a parent plane
+        and not the run's axis.
     solprop.exceptions.TranslationError
         As :func:`~solprop.translate.crystal_face.apply_exit`: an unsuitable outside
         medium, or a reflectionless exit too close to grazing.
@@ -280,7 +284,7 @@ def crystal_exit(
     )
     amplitudes, fluxes = apply_exit(face, tables, state, grid, space)
     field = sp_to_transverse(amplitudes, fluxes.index, grid, space)
-    geometry = _geometry(metadata.configuration, position, length)
+    geometry = _geometry(metadata, position, length)
     flux = SpatialFlux.resolve(grid, space, face.outside, z=position)
     basis = PlaneBasis.of_space(space)
     unit = _UNITS[record["transverse_measure"]]
@@ -318,12 +322,21 @@ def crystal_exit(
     return result, report
 
 
-def _geometry(
-    configuration: Mapping[str, object], position: float, length: float
-) -> PlaneGeometry:
+def _geometry(metadata: RunMetadata, position: float, length: float) -> PlaneGeometry:
     """Return where a plane lies: on the run's axis, or at `position` without one."""
-    launch = cast("Mapping[str, object]", configuration.get("realised_launch", {}))
+    launch = cast(
+        "Mapping[str, object]", metadata.configuration.get("realised_launch", {})
+    )
     if "axis" not in launch:
+        if plane_reference(metadata).get("parent") is not None:
+            msg = (
+                "this record says that the crystal run was launched from a field "
+                "plane, and not on which axis "
+                "(configuration['realised_launch']['axis']), so the place of its "
+                "exit is unknown. Write the run with the record that "
+                "Simulation.metadata() returns"
+            )
+            raise ProcessingError(msg)
         return PlaneGeometry(position, origin=(0.0, 0.0, length))
     axis = cast("Mapping[str, object]", launch["axis"])
     start, normal, x_axis = (

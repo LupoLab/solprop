@@ -117,9 +117,9 @@ def beam_reading(
     -------
     dict
         ``spectra``, by axis (``"wavelength"``, ``"f"``), the bins' abscissae and
-        energies over the active band; ``t`` and ``power`` (W, or W/m on a line);
-        and ``profile``, the fluence across the centre: ``axis``, ``x`` (m) and
-        ``y`` (J/m^2, or J/m on a line).
+        energies (J, or J/m on a line) over the active band; ``t`` and ``power`` (W, or
+        W/m on a line); and ``profile``, the fluence across the centre: ``axis``,
+        ``x`` (m) and ``y`` (J/m^2).
     """
     flux = _flux(grid, space, medium, z)
     omega = np.asarray(grid.omega)

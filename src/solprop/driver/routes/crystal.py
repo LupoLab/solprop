@@ -174,6 +174,7 @@ __all__ = [
     "describe",
     "entrance_port",
     "from_crystal",
+    "launch_entries",
     "launch_identity",
     "launch_text",
     "monitor_columns",
@@ -839,8 +840,11 @@ class CrystalReport(Displayed):
             norm = "of the given array's norm over every bin"
             scaled = "launched as given, not rescaled"
             if not all(sampled):
+                beams = sum(planes) + sum(sampled) < len(planes)
+                others = [("a beam's", beams), ("a field plane's", any(planes))]
+                named = " or ".join(name for name, present in others if present)
                 norm = (
-                    "(the largest of a beam's, of its norm in the band, and a sampled "
+                    f"(the largest of {named}, of its norm in the band, and a sampled "
                     "field's, of its norm over every bin)"
                 )
                 scaled = "beams rescaled to the requested energy, sampled fields not"
@@ -2710,7 +2714,7 @@ def crystal_translation(
     remember_crystal_record(
         translation.problem,
         functools.partial(record, spec),
-        functools.partial(coupling_record, spec),
+        functools.partial(launch_entries, spec, grid),
     )
     return translation
 
@@ -3676,7 +3680,8 @@ def collar_band(problem: PropagationProblem) -> list[float] | None:
     Returns
     -------
     list of float or None
-        The protected band's edge per transverse axis, rad/m; None without a collar.
+        The protected band's edge per transverse axis, rad/m, rounded to 40 significant
+        bits; None without a collar.
 
     Examples
     --------
@@ -3692,7 +3697,16 @@ def collar_band(problem: PropagationProblem) -> list[float] | None:
     design = transverse_of(problem.route)
     if design is None or not design.has_collar:
         return None
-    return list(design.kappa_p)
+    # Read off the launch, so rounded as a digest's values are: another build may give
+    # another last bit.
+    return [_rounded(edge) for edge in design.kappa_p]
+
+
+def _rounded(value: float) -> float:
+    """Return a value to 40 significant bits, what a digest keeps of one."""
+    bits = 40  # as solprop.coupling.plane.quantised_digest
+    mantissa, exponent = math.frexp(value)
+    return math.ldexp(round(math.ldexp(mantissa, bits)), exponent - bits)
 
 
 def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
@@ -3744,6 +3758,31 @@ def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
             "x_axis": [float(value) for value in axis.x_axis],
         }
     return identity
+
+
+def launch_entries(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
+    """Return the configuration entries that say what a crystal run's launch was.
+
+    A saved plane's place, time origin and parent are read from them.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid.
+
+    Returns
+    -------
+    dict
+        ``realised_launch`` (:func:`launch_identity`) and, for a run launched from a
+        field plane, ``coupling`` (:func:`coupling_record`).
+    """
+    entries: dict[str, object] = {"realised_launch": launch_identity(spec, grid)}
+    coupling = coupling_record(spec)
+    if coupling is not None:
+        entries["coupling"] = coupling
+    return entries
 
 
 def check_crystal(
