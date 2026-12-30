@@ -4040,6 +4040,10 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - A plane whose field outside its samples is unknown is refused before a `LinearPlate`, as it was before a
     `FreeSpace`, and at a launch into a crystal, which §5.6 does not list.
   - A position that is NaN or infinite is refused where a saved plane is chosen; it read the first plane.
+  - The medium of a plane is compared with the entrance's, and with the one given to `load_field_plane`, by the
+    share of the light's energy in either medium, and `FreeSpace` counts the light that leaves the time
+    window by its axial flux. They weighed p light too low, by $\cos\theta$ and $\cos^2\theta$: a
+    steep wave could pass in the wrong medium or leave the window unnoticed.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     [#1085](https://github.com/LupoLab/solprop/issues/1085).

@@ -335,10 +335,8 @@ def plane_medium_refusal(plane: FieldPlane, outside: SpatialMedium) -> str | Non
         SpatialFlux.resolve(plane.grid, space, own, z=where.z, side=where.side),
         SpatialFlux.resolve(plane.grid, space, outside),
     ]
-    one, other = (flux.admittance() for flux in media)
-    changed = light_in_another_medium(
-        plane.samples, one, other, np.asarray(space.spectral_weights)
-    )
+    one, other = (PlaneMetric.from_flux(flux) for flux in media)
+    changed = light_in_another_medium(plane.samples, plane.grid, one, other)
     if changed <= _OTHER_MEDIUM:
         return None
     return (

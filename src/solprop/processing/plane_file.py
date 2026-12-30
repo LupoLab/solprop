@@ -378,10 +378,7 @@ def _in_medium(plane: FieldPlane, medium: object) -> FieldPlane:
         plane.grid, space, medium, z=geometry.z, side=geometry.side
     )
     resolved = PlaneMetric.from_flux(flux)
-    given = cast("np.ndarray", resolved.admittance)
-    changed = light_in_another_medium(
-        plane.samples, metric.admittance, given, metric.weights
-    )
+    changed = light_in_another_medium(plane.samples, plane.grid, metric, resolved)
     if changed > _UNSEEN_ENERGY:
         msg = (
             "medium= is not the medium this plane was saved in: its admittance "

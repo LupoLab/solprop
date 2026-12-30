@@ -532,6 +532,36 @@ def test_a_plane_in_another_medium_is_refused():
         )
 
 
+def test_a_faint_wave_near_grazing_is_held_to_the_entrance_s_medium():
+    # 9e-7 of the samples' squares, of p light that carries 1 / cos(theta) = 1e3 more,
+    # which would be evanescent in the medium outside the face.
+    glass = SpatialMedium(bk7())
+    grid = FieldGrid.from_limits(1e-3, 1030e-9, (450e-9, 1.1e-6), 250e-15)
+    bins = np.array([60, 120])  # 1.60 um and 0.80 um
+    omega = np.asarray(grid.omega)[bins]
+    index = np.real(glass.index(omega))
+    q = index[1] * omega[1] / C * math.sqrt(1 - 1e-6)
+    line = LineGrid(8 * math.pi / q, 32)
+    samples = np.zeros((32, 2, grid.n_omega), complex)
+    samples[0, 0, bins[0]] = 1.0
+    samples[8, 0, bins[1]] = math.sqrt(9e-7)
+    plane = _plane(
+        samples,
+        grid,
+        line,
+        medium=glass,
+        metric=PlaneMetric.from_flux(SpatialFlux.resolve(grid, line, glass)),
+    )
+    share = plane.spectral_energy()[bins[1]] / plane.energy()
+    assert share > 5e-4
+    launch = CrystalLaunch.plane(plane)
+    options = {"budget": 1e-5, "cutoff_fraction": 1.45}
+    _realise(launch, grid, line, entrance=Face(glass, "fresnel"), **options)
+    outside = Face(SpatialMedium(material=float(index[0])), "fresnel")
+    with pytest.raises(TranslationError, match=f"which for {share:.3e} of its light"):
+        _realise(launch, grid, line, entrance=outside, **options)
+
+
 CONSTANT = CrystalMedium.uniaxial(
     ordinary=one_pole_index(1.7, 0.05, wavelength_range=(1e-7, 1e-4)),
     extraordinary=one_pole_index(1.5, 0.05, wavelength_range=(1e-7, 1e-4)),

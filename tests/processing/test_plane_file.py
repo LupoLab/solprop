@@ -13,6 +13,7 @@ import pytest
 
 from processing.test_planes import capillary, general_simulation_and_output, spatial
 from runtime_types import unchecked
+from solprop.constants import C
 from solprop.coupling import (
     CouplingModel,
     FieldPlane,
@@ -277,6 +278,31 @@ def test_a_medium_that_is_not_the_plane_s_is_refused(tmp_path):
     load_field_plane(path, medium=_stepped(1.0 + 0j, 1.4 + 0j))
     with pytest.raises(ProcessingError, match=r"must be a SpatialMedium .* got str"):
         unchecked(load_field_plane)(path, medium="Air")
+
+
+def test_a_medium_is_refused_for_a_faint_wave_near_grazing(tmp_path):
+    # 9e-7 of the samples' squares, and 9e-4 of the energy: 1 / cos(theta) more.
+    # The two media differ beyond 1.2 um alone, where the faint wave is.
+    grid = EnvelopeGrid.from_limits(1e-3, 1.1e-6, (0.9e-6, 1.5e-6), 200e-15)
+    normal, oblique = (
+        int(np.argmin(np.abs(grid.omega - 2 * np.pi * C / one)))
+        for one in (1.0e-6, 1.3e-6)
+    )
+    line = LineGrid(8 * np.pi * C / (grid.omega[oblique] * np.sqrt(1 - 1e-6)), 32)
+    wave = np.exp(2j * np.pi * 8 * np.arange(32) / 32)
+    samples = np.zeros((32, 2, grid.n_omega), complex)
+    samples[:, 0, normal] = 1e6
+    samples[:, 0, oblique] = 1e6 * np.sqrt(9e-7) * wave
+    media = AIR, _stepped(1.0 + 0j, 1.4 + 0j)
+    for number, (own, other) in enumerate((media, media[::-1])):
+        plane = FieldPlane.from_samples(
+            samples, grid, PlaneGeometry(0.0), exterior="zero", space=line, medium=own
+        )
+        path = tmp_path / f"{number}.h5"
+        save_field_plane(plane, path)
+        assert load_field_plane(path, medium=own).energy() == plane.energy()
+        with pytest.raises(ProcessingError, match="not the medium this plane was"):
+            load_field_plane(path, medium=other)
 
 
 def test_a_plane_with_no_measure_takes_no_medium(tmp_path):

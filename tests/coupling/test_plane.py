@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from solprop.constants import C
 from solprop.coupling import (
     FieldPlane,
     NodalField,
@@ -25,7 +26,7 @@ from solprop.coupling import (
     reference_at,
     space_record,
 )
-from solprop.coupling.plane import finite_copy
+from solprop.coupling.plane import finite_copy, light_in_another_medium
 from solprop.exceptions import CouplingError
 from solprop.fourier import spectrum_to_optics
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
@@ -432,6 +433,64 @@ def test_scalar_profiles_describe_the_columns_of_a_modal_plane():
 def test_a_modal_plane_has_no_node_samples():
     with pytest.raises(CouplingError, match="no node samples"):
         modal_plane().node_spectra()
+
+
+def _two_waves(weak, *, cosine=1e-3, column=8):
+    """A wave along the normal, and a weak p wave near grazing in another bin.
+
+    - ``weak``: the squares of the p wave's samples, of the normal wave's.
+    - ``column``: the p wave's; 8 has the `cosine` in the medium of index 1.5.
+    - Returns: the samples, their grid, and the metrics of a medium of index 1.5 and of
+      one that differs from it in the p wave's bin alone, where its index is 1.4.
+    """
+    grid = envelope_grid(2e-13)
+    normal, oblique = np.flatnonzero(grid.active_mask)[[5, 9]]
+    sine = np.sqrt(1 - cosine**2)
+    line = LineGrid(8 * np.pi * C / (1.5 * grid.omega[oblique] * sine), 32)
+    samples = np.zeros((32, 2, grid.n_omega), complex)
+    samples[0, 0, normal] = 1.0
+    samples[column, 0, oblique] = np.sqrt(weak)
+    index = np.where(grid.active_mask, 1.5, 0.0)
+    other = index.copy()
+    other[oblique] = 1.4
+    ratio = C * line.k_x[:, None] / grid.omega
+    media = [
+        PlaneMetric(
+            "admittance",
+            # Imaginary for an evanescent wave, and zero off the band.
+            admittance=np.where(one > 0, np.sqrt(one**2 - ratio**2 + 0j), 0.0),
+            weights=line.spectral_weights,
+            space=line,
+        )
+        for one in (index, other)
+    ]
+    return samples, grid, *media
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_the_light_two_media_measure_differently_is_weighed_by_its_energy(swap):
+    samples, grid, one, other = _two_waves(9e-7)
+    # In the index 1.4 the wave is evanescent, so only the first medium sees its energy.
+    energy = one.spectral_energy(samples, grid)
+    share = np.min(energy[energy > 0]) / np.sum(energy)
+    assert share == pytest.approx(9e-4 / (1 + 9e-4), rel=1e-4)  # 1 / cos(theta)
+    pair = (other, one) if swap else (one, other)
+    assert light_in_another_medium(samples, grid, *pair) == pytest.approx(
+        share, rel=1e-12
+    )
+    assert light_in_another_medium(samples, grid, one, one) == 0.0
+    # The bin where they differ is dark.
+    samples[8] = 0.0
+    assert light_in_another_medium(samples, grid, *pair) == 0.0
+    assert light_in_another_medium(0 * samples, grid, *pair) == 0.0
+
+
+def test_light_that_carries_no_flux_in_either_medium_still_counts():
+    samples, grid, one, other = _two_waves(1e-2, column=12)
+    assert np.count_nonzero(one.spectral_energy(samples, grid)) == 1
+    assert light_in_another_medium(samples, grid, one, other) == pytest.approx(
+        1e-2 / 1.01, rel=1e-12
+    )
 
 
 @pytest.mark.parametrize("space", [RadialGrid(1e-4, 8), LineGrid(1e-4, 8)])

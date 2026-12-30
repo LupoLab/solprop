@@ -970,46 +970,68 @@ def medium_text(medium: SpatialMedium, z: float = 0.0) -> str:
 
 def light_in_another_medium(
     samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
-    one: Complex[np.ndarray, "n_modes n_omega"],
-    other: Complex[np.ndarray, "n_modes n_omega"],
-    weights: Float[np.ndarray, " n_modes"],
+    grid: TimeGrid,
+    one: PlaneMetric,
+    other: PlaneMetric,
 ) -> float:
     """Return the share of a plane's light that two media would measure differently.
 
     Media are compared where the light is, by the admittance ``c k_z / omega`` they give
     each column and bin, and not by what they are made of: two spellings of one medium
-    are one, and a model's gaps in the dark do not matter.
+    are one, and a model's gaps in the dark do not matter. The light is weighed by its
+    energy in either medium, since a wave near grazing carries far more than its samples
+    show if it is polarised in the plane of incidence, and by the squares of its samples
+    too, since a wave that is evanescent in both media carries nothing.
 
     Parameters
     ----------
     samples : numpy.ndarray
         The plane's samples, shape ``(n_modes, n_pol, n_omega)``.
-    one, other : numpy.ndarray
-        The two media's admittances on the plane's grids
-        (:attr:`PlaneMetric.admittance`), shape ``(n_modes, n_omega)``.
-    weights : numpy.ndarray
-        The transverse weight of each column, shape ``(n_modes,)``.
+    grid : solprop.grid.TimeGrid
+        Their temporal grid.
+    one, other : PlaneMetric
+        The two media's ``admittance`` metrics on the plane's grids
+        (:meth:`PlaneMetric.from_flux`).
 
     Returns
     -------
     float
-        The share of the samples' weighted squares where the two admittances differ by
-        more than 1e-9 of the larger; zero for a dark plane.
+        The largest of the three shares, of the energy in each medium and of the
+        weighted squares, in the samples where the two admittances differ by more than
+        1e-9 of the larger; zero for a dark plane.
 
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.coupling.plane import light_in_another_medium
-    >>> samples = np.array([[[2.0, 1.0]]]) + 0j  # one column, two bins
-    >>> one, other = np.array([[1.0, 1.0 + 0j]]), np.array([[1.0, 1.5 + 0j]])
-    >>> light_in_another_medium(samples, one, other, np.ones(1))
-    0.2
+    >>> from solprop.coupling.plane import PlaneMetric, light_in_another_medium
+    >>> from solprop.grid import EnvelopeGrid, LineGrid
+    >>> grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 900e-9), 100e-15)
+    >>> line = LineGrid(1e-4, 8)
+    >>> samples = np.zeros((8, 1, grid.n_omega), dtype=complex)
+    >>> samples[0] = 1.0  # at normal incidence
+    >>> media = [
+    ...     PlaneMetric.paraxial(line, np.full(grid.n_omega, index), grid)
+    ...     for index in (1.0, 1.5)
+    ... ]
+    >>> light_in_another_medium(samples, grid, media[0], media[0])
+    0.0
+    >>> light_in_another_medium(samples, grid, *media)
+    1.0
     """
-    larger = np.maximum(np.abs(one), np.abs(other))
-    differs = ~(np.abs(other - one) <= _SAME_ADMITTANCE * larger)
-    light = weights[:, None] * np.sum(np.abs(samples) ** 2, axis=1)
-    total = float(np.sum(light))
-    return 0.0 if total == 0.0 else float(np.sum(light, where=differs)) / total
+    media = [cast("np.ndarray", metric.admittance) for metric in (one, other)]
+    larger = np.maximum(*(np.abs(admittance) for admittance in media))
+    differs = ~(np.abs(media[1] - media[0]) <= _SAME_ADMITTANCE * larger)
+    space = cast("RadialGrid | FreeGrid", one.space)
+    share = 0.0
+    for density in (
+        *(column_flux(samples, admittance, grid.omega, space) for admittance in media),
+        np.sum(np.abs(samples) ** 2, axis=1),
+    ):
+        light = cast("np.ndarray", one.weights)[:, None] * density
+        total = float(np.sum(light))
+        if total > 0.0:
+            share = max(share, float(np.sum(light, where=differs)) / total)
+    return share
 
 
 @dataclass(frozen=True, eq=False, init=False)
