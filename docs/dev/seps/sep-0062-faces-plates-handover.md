@@ -4046,6 +4046,15 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
     steep wave could pass in the wrong medium or leave the window unnoticed.
   - A guide's Gram carries where the guide was evaluated. `regrid` read that from its identity rows, and
     so dropped a Gram that is the identity in one lit bin.
+  - The energies of a plane, not only its uses, refuse light outside its own grid's active band.
+  - `Outcouple(medium=)` compares the medium with the guide's core at the plane's own position, and only
+    in bins that hold light above rounding. It read a medium that varies along $z$ at $z=0$, and refused
+    the guide's own gas after a `regrid`.
+  - `vector_paraxial` asks for a known field at the port's nodes in the window that the plane was sampled in,
+    before a held shift is moved into the samples.
+  - A `LinearPlate`'s count of the light that leaves the time window no longer weighs each wave by what its
+    faces pass. Behind tilted Fresnel faces the modes are not orthogonal, and that weight wrote echoes of the
+    pulse into the record: up to $3\times10^{-5}$ of the energy was reported late where nothing was.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     [#1085](https://github.com/LupoLab/solprop/issues/1085).
