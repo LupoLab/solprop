@@ -529,6 +529,7 @@ def couple(
     elif model.kind == "scalar_paraxial":
         samples, report = _scalar_paraxial(placed, port, model)
     else:
+        _refuse_unknown_nodes(plane, port)
         samples, report = _vector_paraxial(placed, port, model)
     beam = _locate_plane(plane)
     if beam is not None:
@@ -615,6 +616,26 @@ def _refuse_held(plane: FieldPlane) -> None:
         "geometry; if not, use a Cartesian plane"
     )
     raise CouplingError(msg)
+
+
+def _refuse_unknown_nodes(plane: FieldPlane, port: InputPort) -> None:
+    """Refuse a general guide's nodes where a plane's field is not known.
+
+    - ``plane``: as given. Its held shift is moved into the samples later, and the
+      nodes are asked of the window that it was sampled in.
+    """
+    space = plane.basis.space
+    if port.reference is None or space is None or plane.exterior == "zero":
+        return
+    if not isinstance(space, RadialGrid | FreeGrid):
+        return
+    at = port.reference.node_xy - np.array(plane.geometry.held)
+    if np.any(np.hypot(at[:, 0], at[:, 1]) > _window(space)):
+        msg = (
+            "the port's nodes reach beyond the plane's window, where its exterior "
+            "is unknown: widen the plane or declare its exterior zero"
+        )
+        raise CouplingError(msg)
 
 
 def _on_port_axis(plane: FieldPlane) -> FieldPlane:
@@ -1007,7 +1028,11 @@ def _flux_recovery(
     """
     nodal = plane.nodal
     if nodal is None or nodal.magnetic is None:
-        msg = "an F^-1 B recovery needs the plane's E and H: read it with source="
+        msg = (
+            "an F^-1 B recovery needs the plane's E and H: read it with source=, and "
+            "couple it before a regrid, which keeps them only in a copy on the same "
+            "time samples"
+        )
         raise CouplingError(msg)
     reference = port.reference
     if reference is None:
@@ -2538,12 +2563,6 @@ def _spatial_source(
     grid = plane.grid
     space = cast("RadialGrid | FreeGrid", plane.basis.space)
     inside = np.hypot(nodes[:, 0], nodes[:, 1]) <= _window(space)
-    if not np.all(inside) and plane.exterior != "zero":
-        msg = (
-            "the port's nodes reach beyond the plane's window, where its exterior "
-            "is unknown: widen the plane or declare its exterior zero"
-        )
-        raise CouplingError(msg)
     samples = fourier.spectrum_to_internal(plane.samples, kind=grid.kind)
     n_columns, n_pol = samples.shape[:2]
     spectral = np.asarray(space.spectral_weights)

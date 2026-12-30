@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from runtime_types import unchecked
 from solprop.coupling import (
     CouplingModel,
     FieldPlane,
@@ -29,11 +30,18 @@ from solprop.fourier import spectrum_to_optics
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
 from solprop.modes import MarcatiliMode
 from solprop.processing import load_field_plane, save_field_plane
+from solprop.profiles import FromCallable, Linear
 from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialFlux, SpatialMedium
 
 EPS = np.finfo(float).eps
 LIMITS = (600e-9, 1.2e-6)
+JUMP = FromCallable(
+    lambda z: np.where(np.asarray(z) < 0.5, 1.0, 5.0),
+    (0.0, 1.0),
+    jumps=np.array([0.5]),
+)
+"""A pressure of 1 bar before z = 0.5 m and 5 bar after it."""
 
 
 def envelope(trange=1e-12, wavelength=800e-9, limits=LIMITS):
@@ -337,6 +345,34 @@ def test_regrid_refuses_an_invalid_tolerance():
     plane = plane_of(gaussian(), envelope())
     with pytest.raises(CouplingError, match="tolerance"):
         regrid(plane, plane.grid, tolerance=1.0)
+
+
+def test_regrid_refuses_an_unknown_method():
+    with pytest.raises(CouplingError, match="method is 'auto' or 'direct'"):
+        unchecked(regrid)(plane_of(gaussian(), envelope()), envelope(), method="all")
+
+
+@pytest.mark.parametrize(
+    ("pressure", "geometry", "there"),
+    [
+        (Linear(1.0, 5.0, 1.0), PlaneGeometry(0.5), 3.0),
+        (JUMP, PlaneGeometry(0.5, side="before"), 1.0),
+        (JUMP, PlaneGeometry(0.5, side="after"), 5.0),
+    ],
+)
+def test_a_medium_that_varies_along_z_is_read_at_the_plane(pressure, geometry, there):
+    pulse = SpatialPulse(gaussian(), 30e-6)
+    space = RadialGrid(200e-6, 48)
+    energies = []
+    for medium, at in (
+        (SpatialMedium("Ar", pressure), geometry),
+        (SpatialMedium("Ar", there), PlaneGeometry(0.5)),
+    ):
+        plane = FieldPlane.from_pulse(pulse, envelope(), at, space=space, medium=medium)
+        moved, _ = regrid(plane, envelope(2e-12))
+        assert moved.energy() == pytest.approx(plane.energy(), rel=1e-9)
+        energies.append(moved.metric.admittance)
+    assert_allclose(energies[0], energies[1], rtol=1e-12)
 
 
 def test_a_spatial_metric_follows_the_plane_to_its_new_lattice():

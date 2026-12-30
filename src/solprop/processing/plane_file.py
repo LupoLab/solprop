@@ -302,15 +302,21 @@ def save_field_plane(plane: FieldPlane, path: Path | str) -> None:
         )
         raise ProcessingError(msg)
     record = _record(plane)
+    created = False
     try:
         with h5py.File(path, "x") as file:
+            created = True
             file.attrs[_SCHEMA_KEY] = (
                 PLANE_FILE_SCHEMA if any(plane.geometry.held) else 1
             )
             _write(file, record)
+        created = False
     except OSError as error:
         msg = f"cannot create the field-plane file {path}: {error}"
         raise OutputError(msg) from error
+    finally:
+        if created:  # and not finished: a part of a plane is of no use
+            Path(path).unlink(missing_ok=True)
 
 
 def load_field_plane(

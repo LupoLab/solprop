@@ -35,6 +35,7 @@ from solprop.processing import (
     PLANE_FILE_SCHEMA,
     field_plane,
     load_field_plane,
+    plane_file,
     save_field_plane,
 )
 from solprop.processing.plane_file import _plain
@@ -236,6 +237,25 @@ def test_an_analytic_record_comes_back(tmp_path):
     )
     assert plane.analytic is not None
     assert_same_plane(round_trip(plane, tmp_path), plane)
+
+
+def test_a_failed_save_leaves_no_file(tmp_path, monkeypatch):
+    path = tmp_path / "plane.h5"
+    plane = _bare_plane()
+
+    def fail(*_):
+        raise OSError("no space left")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plane_file, "_write", fail)
+        with pytest.raises(OutputError, match="no space left"):
+            save_field_plane(plane, path)
+    assert not path.exists()
+    save_field_plane(plane, path)
+    before = path.read_bytes()
+    with pytest.raises(OutputError, match="cannot create"):
+        save_field_plane(plane, path)
+    assert path.read_bytes() == before
 
 
 AIR = SpatialMedium()

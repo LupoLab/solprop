@@ -269,6 +269,16 @@ def _covered(metric: PlaneMetric) -> np.ndarray | None:
     return metric.covered
 
 
+def _check_options(tolerance: float, method: str) -> None:
+    """Refuse a tolerance that is no share, and a method that is not one of the two."""
+    if not (math.isfinite(tolerance) and 0.0 <= tolerance < 1.0):
+        msg = f"tolerance is a share in [0, 1), got {tolerance!r}"
+        raise CouplingError(msg)
+    if method not in ("auto", "direct"):
+        msg = f"method is 'auto' or 'direct', got {method!r}"
+        raise CouplingError(msg)
+
+
 def _checked(plane: FieldPlane, lost: float) -> AnalyticRecord | None:
     """Return an analytic plane's record for what a conversion keeps of it.
 
@@ -406,9 +416,7 @@ def regrid(
     >>> report.method, report.band_loss < 1e-10
     ('direct', True)
     """
-    if not (math.isfinite(tolerance) and 0.0 <= tolerance < 1.0):
-        msg = f"tolerance is a share in [0, 1), got {tolerance!r}"
-        raise CouplingError(msg)
+    _check_options(tolerance, method)
     old = plane.reference
     new = PlaneReference(
         old.phase if phase is None else phase,

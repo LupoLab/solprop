@@ -15,6 +15,7 @@ of the incident-launch tests; a propagation is two steps.
 
 import dataclasses
 import math
+import warnings
 from typing import cast
 
 import numpy as np
@@ -320,6 +321,31 @@ def test_vector_paraxial_refuses_unqualified_pairs_by_name(grid, pair_port):
         couple(evanescent, pair_port, model=VECTOR)
 
 
+def test_nodes_outside_a_held_plane_s_own_window_are_unknown(grid, pair_port):
+    """Moving the samples by the held shift does not make the field there known."""
+    index = np.asarray(pair_port.reference_index)
+    reach = float(np.max(np.hypot(*pair_port.reference.node_xy.T)))
+    half = 1.05 * reach * 48 / 47  # the outermost node of the plane lies at 1.05 reach
+    beam = FieldPlane.from_pulse(
+        SpatialPulse(
+            GaussianPulse(wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY), 6e-6
+        ),
+        grid,
+        PlaneGeometry(0.0),
+        space=FreeGrid(half, 96, half, 96),
+        index=index,
+    )
+    held = PlaneGeometry(0.0, held=(0.1 * reach, 0.0))
+    for exterior, geometry in (("unknown", beam.geometry), ("zero", held)):
+        plane = dataclasses.replace(beam, exterior=exterior, geometry=geometry)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", OffAxisWarning)
+            couple(plane, pair_port, model=VECTOR)
+    plane = dataclasses.replace(beam, exterior="unknown", geometry=held)
+    with pytest.raises(CouplingError, match="exterior is unknown"):
+        couple(plane, pair_port, model=VECTOR)
+
+
 @pytest.mark.medium
 def test_a_general_plane_is_recovered_in_another_basis_at_common_nodes(grid, pair):
     """``same_basis`` recovers a general plane through F^-1 B, or names why not.
@@ -362,6 +388,9 @@ def test_a_general_plane_is_recovered_in_another_basis_at_common_nodes(grid, pai
         couple(plane, simulation(odd_guide, grid).input_port(), model=SAME)
     with pytest.raises(CouplingError, match="read it with source="):
         couple(field_plane(output), even, model=SAME)
+    moved, _ = regrid(plane, grid, method="direct")
+    with pytest.raises(CouplingError, match="couple it before a regrid"):
+        couple(moved, even, model=SAME)
     with pytest.raises(CouplingError, match="the port's E/H at fixed nodes"):
         couple(plane, dataclasses.replace(even, reference=None), model=SAME)
     coarse = strand(grid, n_r=20)
@@ -434,6 +463,37 @@ def test_a_modal_source_is_not_read_off_its_own_band(grid, pair_port):
     np.testing.assert_allclose(
         launched, expected, rtol=0.0, atol=1e-13 * np.max(np.abs(expected))
     )
+
+
+@pytest.mark.medium
+def test_an_elliptical_state_keeps_its_hand_in_a_circular_basis(grid, pair):
+    """The recovery pairs E and H with the port's modes without a stray conjugate.
+
+    A conjugate would exchange the two circular shares and leave the energy alike.
+    A little of the light outside the port's span is refused.
+    """
+    port = pair.input_port()
+    along = couple(
+        field_plane(pair.run(progress="none"), 0, source=pair), port, model=SAME
+    ).launch
+    amplitudes = np.array([0.8, 0.6 * np.exp(0.7j)])
+    samples = amplitudes[:, None, None] * along.samples[0]
+    start = pair.with_input(dataclasses.replace(along, samples=samples))
+    plane = field_plane(start.run(progress="none"), 0, source=start)
+    circular = simulation(strand(grid, PARITIES, ((0, 1),), circular=(0, 1)), grid)
+    launch = couple(plane, circular.input_port(), model=SAME).launch
+    peak = int(np.argmax(np.abs(plane.samples[0, 0])))
+    power = np.abs(launch.samples[:, 0, peak]) ** 2
+    excess = 2 * 0.8 * 0.6 * math.sin(0.7)
+    np.testing.assert_allclose(
+        power / np.sum(power), [(1 + excess) / 2, (1 - excess) / 2], rtol=1e-9
+    )
+    faint = np.array([1.0, 0.03])[:, None, None] * along.samples[0]
+    start = pair.with_input(dataclasses.replace(along, samples=faint))
+    plane = field_plane(start.run(progress="none"), 0, source=start)
+    even = simulation(strand(grid), grid).input_port()
+    with pytest.raises(CouplingError, match="not in the port's span"):
+        couple(plane, even, model=SAME)
 
 
 @pytest.mark.medium

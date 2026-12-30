@@ -610,6 +610,46 @@ def test_a_declared_change_per_bin_relabels_and_one_of_another_shape_is_refused(
         couple(beam, port, model=relabel)
 
 
+def test_a_complex_change_between_overlapping_bases_is_told_from_its_conjugate(port):
+    """The Grams of two bases related by c' = M c obey M^H Q' M = Q, bin by bin."""
+    n_omega = port.grid.n_omega
+    rng = np.random.default_rng(5)
+    parts = rng.normal(size=(2, 3, 2, 2, n_omega))
+    change, seed, _ = np.moveaxis(parts[0] + 1j * parts[1], 0, 0)
+    change = change + 3 * np.eye(2)[:, :, None]
+    target_gram = np.einsum("abw,cbw->acw", seed, seed.conj())
+    target_gram = target_gram + np.eye(2)[:, :, None]
+    source_gram = np.einsum("baw,bcw,cdw->adw", change.conj(), target_gram, change)
+    source = capillary(modes=2)
+    plane = dataclasses.replace(
+        modal_plane(source, [1.0, 0.5j]),
+        metric=PlaneMetric("dense", matrix=source_gram),
+        profiles=None,
+    )
+    changed = basis_identity("modal", {"changed": True})
+    target = dataclasses.replace(
+        source.input_port(),
+        basis=PlaneBasis("modal", changed),
+        metric=PlaneMetric("dense", matrix=target_gram),
+    )
+
+    def launched(matrix):
+        declared = BasisChange(matrix, identity_of(plane), changed)
+        model = CouplingModel("same_basis", basis_change=declared)
+        return couple(plane, target, model=model)
+
+    result = launched(change)
+    np.testing.assert_allclose(
+        result.launch.samples[:, 0],
+        np.einsum("tsw,sw->tw", change, plane.samples[:, 0]),
+        rtol=1e-13,
+    )
+    assert result.report.launched_energy == pytest.approx(plane.energy(), rel=1e-12)
+    for wrong in (change.conj(), np.swapaxes(change, 0, 1)):
+        with pytest.raises(CouplingError):
+            launched(wrong)
+
+
 def test_an_exact_copy_and_a_report_refuse_inconsistent_shapes(port):
     """A plane of the port's basis but not its shape is no copy; a report's per-bin
     arrays are finite."""

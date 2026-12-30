@@ -807,16 +807,26 @@ def check_same_medium(source: PlaneMetric, target: PlaneMetric) -> None:
             continue
         mine = cast("np.ndarray", mine)
         theirs = cast("np.ndarray", theirs)
-        scale = float(np.max(np.abs(theirs))) if theirs.size else 0.0
-        if mine.shape != theirs.shape or (
-            scale > 0.0
-            and float(np.max(np.abs(mine - theirs))) > METRIC_TOLERANCE * scale
-        ):
-            msg = (
-                f"the plane's {name} differs from the port's: a change of medium "
-                "needs an interface, not a relaunch"
-            )
-            raise CouplingError(msg)
+        scale = max(float(np.max(np.abs(one), initial=0.0)) for one in (mine, theirs))
+        if mine.shape == theirs.shape:
+            differs = np.abs(mine - theirs) > METRIC_TOLERANCE * scale
+            if not np.any(differs):
+                continue
+            if name == "admittance" and not np.any(
+                differs & np.any(mine != 0, axis=0) & np.any(theirs != 0, axis=0)
+            ):
+                msg = (
+                    "the plane's medium is evaluated on another active band than the "
+                    "port's: put the plane on the port's grid, "
+                    "solprop.coupling.regrid(plane, port.grid). One loaded from a file "
+                    "needs its medium for that, load_field_plane(path, medium=...)"
+                )
+                raise CouplingError(msg)
+        msg = (
+            f"the plane's {name} differs from the port's: a change of medium "
+            "needs an interface, not a relaunch"
+        )
+        raise CouplingError(msg)
     if not math.isclose(source.scale, target.scale, rel_tol=1e-15):
         msg = "the plane's metric scale is not the port's"
         raise CouplingError(msg)
