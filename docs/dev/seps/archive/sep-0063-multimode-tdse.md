@@ -12,7 +12,7 @@
 | **Type** | Feature |
 | **Created** | 2026-12-22 |
 | **Resolution** | Accepted 2026-12-24 by John Travers in pull request [#1070](https://github.com/LupoLab/solprop/pull/1070), after the AI review and his own review recorded in Part III. |
-| **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, its atomic window and its edge-free source); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the response on native: the host source and the provider worker); [SEP 56](../sep-0056-argon-tdcis-target.md) (the drive band and the complement policy, whose assembly this SEP runs at several modes); SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
+| **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, its atomic window and its edge-free source); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the response on native: the host source and the provider worker); [SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0056-argon-tdcis-target.md) (the drive band and the complement policy, whose assembly this SEP runs at several modes); SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
 | **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0063-multimode-tdse`, stacked on the branch that takes version 2 of the helium haCC presets into [#986](https://github.com/LupoLab/solprop/pull/986); phases 1 to 3 in pull request [#1080](https://github.com/LupoLab/solprop/pull/1080), 2026-12-25 |
@@ -857,6 +857,10 @@ with the pull requests it is stacked on, #1079 and #986.
   evaluations outlived a session on a backend kept for another.
   The node ladder's script did not convert its saved planes to the engine's amplitude, and
   the ladder was run again (Part II, Phase 3).
+- 2026-12-30: The haCC basis record gained a field for haCC(5)'s excited-ion channels
+  (#1079), so every haCC identity moved. The hashes of Part II are those of the commit it
+  names; no numbers changed. The radial-nodes guide now separates the counts for a
+  propagated result (8 to 12 nodes) from this SEP's gate (24, for every mode's source).
 
 ### AI review — 2026-12-22
 

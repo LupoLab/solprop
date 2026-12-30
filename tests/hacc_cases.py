@@ -42,7 +42,7 @@ tests of the held source, and those whose fake provider reports no norm, name th
 
 PRESET_IDENTITIES = {
     1: "hacc-helium-1-v2-254fab52fa87802d",
-    2: "hacc-helium-5-v2-e207732c61a81ea0",
+    2: "hacc-helium-5-v2-1e08eb9be2444e51",
 }
 """The provider's version-2 preset identities (SEP 20 section 5.7, C2)."""
 
@@ -56,7 +56,10 @@ PRESET_NUMERICS = (125.0, 0.065, 0.996)
 """The helium presets' cut (hartree), ``rk84`` step ceiling (au) and step margin."""
 
 PRESET_ANGULAR_ORDER = {"standard": 90, "fast": 50}
-"""Each variant's largest particle angular momentum, all that differs between them."""
+"""Each variant's largest particle angular momentum."""
+
+PRESET_EXCITED_ORDER = 40
+"""The standard haCC(5) preset's largest one on the channels with an excited ion."""
 
 PRESET_INTENSITY = {"standard": 8.0e18, "fast": 2.0e18}
 """Each variant's largest qualified peak intensity in W/m^2."""
@@ -160,6 +163,9 @@ def preset_basis(ions: int = 1, variant: str = "standard") -> HaccBasis:
         PRESET_NUMERICS[0] * AU_ENERGY,
         PRESET_NUMERICS[1],
         "rk84",
+        excited_order=(
+            PRESET_EXCITED_ORDER if (ions, variant) == (2, "standard") else None
+        ),
         source="provider preset evidence (contract test copy)",
         preset=(PRESET_IDENTITIES if variant == "standard" else FAST_PRESET_IDENTITIES)[
             ions
@@ -340,6 +346,7 @@ class FakeArgon:
 class FakeAngularLimit:
     particle: int | None = None
     total: int | None = None
+    excited: int | None = None
 
 
 @dataclass(frozen=True)
@@ -893,11 +900,12 @@ class FakeArgonPreset:
 
 def fake_objects(basis: HaccBasis | TDCISBasis):
     """Return the fake provider objects describing a haCC or TDCIS basis."""
-    angular = (
-        FakeAngularLimit(particle=basis.angular_order)
-        if isinstance(basis, TDCISBasis) or basis.angular_limit == "particle"
-        else FakeAngularLimit(total=basis.angular_order)
-    )
+    if isinstance(basis, TDCISBasis):
+        angular = FakeAngularLimit(particle=basis.angular_order)
+    elif basis.angular_limit == "particle":
+        angular = FakeAngularLimit(basis.angular_order, excited=basis.excited_order)
+    else:
+        angular = FakeAngularLimit(total=basis.angular_order)
     native = FakeBasis(
         FakeRadialBasis(basis.radial_edges, basis.radial_orders),
         FakeScaling(

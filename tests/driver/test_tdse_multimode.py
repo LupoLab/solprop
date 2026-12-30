@@ -486,8 +486,8 @@ def test_one_mode_keeps_its_identities_and_numbers(fake, ndarrays_regression):
     )
 
 
-_IDENTITY = "9c7e7912230e3b7a2890fce08722a0cc83e3fe53baf81aea9e0c62efb0c40b61"
-_CONFIGURATION = "807dfe8f728fb2d03eccaa211757b30f8df9a254264cf6c1df99dacebaff937f"
+_IDENTITY = "06a7ff5f1de81543cb318b99af31bb90693104a24bc85f2c70656b8df21329b4"
+_CONFIGURATION = "e62b0098bcf1bee76868e49e9c747b781a2e99f8b19361f6dd84b33f12b40169"
 
 
 # --- T6: the one-mode machinery at two modes ------------------------------------------

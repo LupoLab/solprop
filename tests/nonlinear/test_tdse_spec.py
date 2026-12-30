@@ -420,6 +420,26 @@ def test_hacc_basis_axis_and_gauge_rules():
     assert dataclasses.replace(basis, angular_limit="total").angular_limit == "total"
 
 
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"excited_order": 0}, "excited_order"),
+        ({"excited_order": 3}, "<= angular_order"),
+        ({"ions": 1, "excited_order": 1}, "needs haCC"),
+        ({"angular_limit": "total", "excited_order": 1}, "particle limit"),
+    ],
+)
+def test_hacc_basis_admits_an_excited_limit_only_where_it_means_something(
+    changes, message
+):
+    five = dataclasses.replace(_hacc(), ions=2)
+    lower = dataclasses.replace(five, excited_order=1)
+    same = dataclasses.replace(five, excited_order=five.angular_order)
+    assert len({five.identity, lower.identity, same.identity}) == 3
+    with pytest.raises(MaterialError, match=message):
+        dataclasses.replace(five, **changes)
+
+
 def test_hacc_basis_normalises_numbers_and_stays_immutable():
     basis = _hacc()
     integral = dataclasses.replace(
@@ -457,12 +477,15 @@ def test_hacc_basis_variant_is_read_from_the_preset_identity():
         "angular_order",
         "preset",
     }
+    # haCC(5) standard also has a lower limit beside its excited ions.
+    assert preset_basis(2).excited_order == 40
+    assert preset_basis(2, "fast").excited_order is None
 
 
 # The identities below are the SHA-256 of the canonical record; they change only
 # if a field of the record or its canonical form changes (item 2).
-_CUSTOM_IDENTITY = "702005f6706b2bce35e45d946111b302efc5827cf877778a504c4b25b321bfe7"
-_PRESET_IDENTITY = "741f5e708897163f98c1ad823f17254314da3a56c9fb3301b857ba411ab8a7bf"
+_CUSTOM_IDENTITY = "e73049d155eee85459b48d38693ae9fd6ca352061d8cf39479139b0af28dfa50"
+_PRESET_IDENTITY = "e59c23782854c826d36fcbdc7bcef71b898b725304663ed4710674e3c40c6a36"
 
 
 def test_hacc_identity_is_a_stable_literal_for_preset_and_custom_records():

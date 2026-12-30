@@ -419,7 +419,8 @@ class HaccPreset:
         Frozen copy of the preset's model and basis, with its provider identity.
     variant : {'standard', 'fast'}
         The provider's numerics variant: ``'standard'`` (the active electron's angular
-        momentum up to 90) or ``'fast'`` (up to 50, with a smaller
+        momentum up to 90, and up to 40 beside an excited ion in haCC(5)) or
+        ``'fast'`` (up to 50 on every channel, with a smaller
         ``max_peak_intensity``), each with its own identity. Nothing else differs.
     step_margin : float
         The step ceiling over the largest stable step of the preset's stepper,
@@ -528,10 +529,12 @@ def hacc_preset(ions: Literal[1, 2], variant: _HaccVariant = "standard") -> Hacc
         1 for haCC(1) (the He+ 1s channel), 2 for haCC(5) (He+ n <= 2).
     variant : {'standard', 'fast'}, optional
         The provider's numerics variant (``hacc.helium_preset(ions, variant)``).
-        ``'standard'`` keeps the active electron's angular momentum up to 90 and
-        holds for whole pulses of 5 to 25 fs up to 8e18 W/m^2. ``'fast'`` keeps it
-        up to 50, everything else the same, and takes about half the time with
-        haCC(5). It holds for such pulses up to 2e18 W/m^2, and beyond that only on
+        ``'standard'`` keeps the active electron's angular momentum up to 90 (in
+        haCC(5), up to 40 on the channels with an excited ion) and holds for whole
+        pulses of 5 to 25 fs up to 8e18 W/m^2. ``'fast'`` keeps it up to 50 on
+        every channel, everything else the same: it takes less time with haCC(1)
+        and as long as the standard one with haCC(5), where there is no reason to
+        use it. It holds for such pulses up to 2e18 W/m^2, and beyond that only on
         the compressed, sub-cycle fields the provider tested: a whole pulse at 6e18
         changes its nonlinear source by up to 20% of the peak. A run that exceeds
         the limit is flagged, not refused. The variant has its own identity, so its

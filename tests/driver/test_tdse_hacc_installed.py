@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.bounds import UNIT_ROUNDOFF, step_budget
 
 pytestmark = pytest.mark.medium
 
@@ -145,6 +146,30 @@ def _provider_installed() -> bool:
     return probe.returncode == 0 and bool(probe.stdout.strip())
 
 
+# Roundings of one step of the provider's march on the tiny bases of these tests, per
+# element of the state and with their margin: four applications of the Hamiltonian
+# and the combination of the stages. An application sums at most 256 terms for an
+# element: the band of an order-6 radial element (13), the couplings to the
+# neighbouring channels, and the exchange products over at most 54 radial nodes and
+# four frozen orbitals (216). The count is taken from the bases' sizes, not from the
+# provider's code.
+_STEP_ROUNDINGS = 4 * 256 + 8
+# The reduction that turns the state into one sample of a current or of the escaped
+# norm: at most 54 radial nodes and twelve channels.
+_OUTPUT_ROUNDINGS = 54 * 12
+
+
+def _march_bound(steps: int) -> float:
+    """Bound two evaluations of one march by the provider, relative to the peak.
+
+    The binding's call and a direct call of the same plan are two computations of the
+    same method on the same inputs, which may run on different thread counts (class R
+    of ``docs/dev/testing.md`` section 3). The march is linear in the state and its
+    absorber only removes norm, so the roundings of the steps add.
+    """
+    return step_budget(_STEP_ROUNDINGS, steps) + _OUTPUT_ROUNDINGS * UNIT_ROUNDOFF
+
+
 def _environment() -> dict[str, str]:
     root = Path(__file__).resolve().parents[2]
     return {
@@ -173,7 +198,7 @@ def test_installed_provider_resolves_presets_and_runs_a_tiny_custom_call():
     report = json.loads(completed.stdout.strip().splitlines()[-1])
     presets = report["presets"]
     assert presets["1-standard"]["identity"] == "hacc-helium-1-v2-254fab52fa87802d"
-    assert presets["2-standard"]["identity"] == "hacc-helium-5-v2-e207732c61a81ea0"
+    assert presets["2-standard"]["identity"] == "hacc-helium-5-v2-1e08eb9be2444e51"
     assert presets["1-fast"]["identity"] == "hacc-helium-1-fast-v2-8723f4fcee3607cc"
     assert presets["2-fast"]["identity"] == "hacc-helium-5-fast-v2-b268296e13a2b491"
     assert all(record["equal"] for record in presets.values())
