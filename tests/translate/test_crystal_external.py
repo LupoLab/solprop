@@ -2868,3 +2868,21 @@ def test_a_pulse_is_built_once_for_its_launch(monkeypatch):
     )
     _realise(_external(30e-6, propz=1e-4))
     assert built == [PULSE]
+
+
+# ----------------------------------------------------------------- the signs of s and p
+
+
+def test_s_and_p_flip_through_normal_incidence_and_a_jones_vector_does_not():
+    def axis(tilt, polarisation):
+        return np.real(central_polarisation(ExternalBeam((tilt, 0.0), polarisation)))
+
+    for tilt in (-1e-9, 1e-9):
+        sign = math.copysign(1.0, tilt)
+        for polarisation, expected in (
+            ("s", (0.0, sign)),
+            ("p", (sign, 0.0)),
+            ((1.0, 0.0), (1.0, 0.0)),
+        ):
+            found = axis(tilt, polarisation)
+            np.testing.assert_allclose(found, expected, rtol=0, atol=1e-15)

@@ -256,7 +256,12 @@ towards $+x$ with `psi=math.pi`.
 - **`polarisation`** is `"s"`, `"p"`, or two complex components $(x', y')$ in the beam's own
   transverse axes, which are $x$ and $y$ turned with the beam, in the optics convention
   ($e^{-i\omega t}$). Only their ratio matters: the energy is the beam's. At normal
-  incidence s is along $y$ and p along $x$, unless `azimuth` says otherwise. With the optic
+  incidence s is along $y$ and p along $x$, unless `azimuth` says otherwise. For a tilt in
+  $x$, s points along $+y$ and p towards $+x$ when $\theta_x>0$, and along $-y$ and towards
+  $-x$ when $\theta_x<0$: in general s is along $\hat z\times\hat u$ and p along
+  $\hat s\times\hat u$, with $\hat u$ the beam's axis. Both signs flip as a tilt passes through
+  zero, so two beams crossed about $z$, both `"s"`, meet in antiphase. Where the relative
+  phase of two beams matters, give two components, whose axes do not flip. With the optic
   axis in the plane of incidence, s light becomes the ordinary wave and p light the
   extraordinary one. With the axis out of that plane each feeds both waves, and the account says
   in what shares.
