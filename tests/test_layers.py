@@ -76,7 +76,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("solprop.processing.modal", "solprop.translate.chebyshev"): (
         "a reference table's z span is clamped with the slack the run's tables use"
     ),
-    ("solprop.processing.planes", "solprop.translate.coupled"): _RECORD,
+    ("solprop.processing.planes", "solprop.translate.coupling"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.flux"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.general"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.spatial"): _RECORD,

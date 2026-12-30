@@ -231,7 +231,7 @@ what a file records the same way. `processing.planes` and `processing.beams` reb
 spatial plane's measure from the record with `translate.flux.flux_from_record` (and
 `processing.planes` with `translate.spatial.axial_admittance`, SEP 34), and
 `processing.planes` reuses `processing.modal`'s checked tables and evaluates a general
-basis Gram with `translate.coupled.metric_at`. These edges are deliberate (SEP 31): the
+basis Gram with `translate.coupling.modal_plane_metric`. These edges are deliberate (SEP 31): the
 measure a file records is rebuilt by the code that built it for the run, not by a second
 copy in **X**; `processing.crystal` rebuilds a crystal file's field map from its
 recorded permittivity with `translate.crystal`'s own functions in the same way (SEP 8),

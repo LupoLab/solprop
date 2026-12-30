@@ -19,8 +19,8 @@ from solprop.output.store import FieldRetention
 from solprop.processing import axes, fields
 from solprop.processing._examples import example_grid, example_output, gvd_phase
 from solprop.processing._saved import (
-    _position,
     nearest_plane_index,
+    one_position,
     selected_plane,
     stored_spectrum,
 )
@@ -185,11 +185,11 @@ def test_a_position_may_be_an_array_of_one_element():
     # The readers are annotated with a float, which these tests enforce, so the rule
     # they share is asked itself.
     for given in (np.array([0.1]), np.array([[0.1]]), np.array(0.1), np.float64(0.1)):
-        position = _position(given, OutputError)
+        position = one_position(given, OutputError)
         assert type(position) is float and position == 0.1
     for several in (np.array([0.1, 0.2]), np.array([])):
         with pytest.raises(ProcessingError, match="must be one position in m"):
-            _position(several, ProcessingError)
+            one_position(several, ProcessingError)
 
 
 def test_the_first_and_the_last_position_name_their_planes(output):

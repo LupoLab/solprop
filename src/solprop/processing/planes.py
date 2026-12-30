@@ -24,7 +24,7 @@ reads it, the recorded recipe's. The manual page is
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 from jaxtyping import Float
@@ -78,7 +78,6 @@ from solprop.spatial import (
 from solprop.translate.coupling import modal_plane_metric
 from solprop.translate.flux import flux_from_record
 from solprop.translate.general import GeneralModalRoute
-from solprop.translate.problem import PropagationProblem
 from solprop.translate.spatial import axial_admittance
 
 __all__ = ["PLANE_TOLERANCE", "FluenceMap", "field_plane", "fluence_map"]
@@ -403,7 +402,7 @@ def _general_parts(
         fourier.spectrum_to_optics(magnetic, kind=kind),
     )
     problem = cast("Callable[[], object]", _source_part(source, "translate"))()
-    return modal_plane_metric(cast("PropagationProblem", problem), z), nodal
+    return modal_plane_metric(cast("Any", problem), z), nodal
 
 
 def _outside_crystal(
