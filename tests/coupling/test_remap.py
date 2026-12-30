@@ -631,6 +631,43 @@ def test_a_metric_of_no_band_carries_all_the_light(kind):
     assert report.energy_in == report.energy_out
 
 
+def _analytic_plane(grid):
+    """A Gaussian beam sampled in a window that misses a share of it."""
+
+    def beam(r, omega):
+        spectral = np.exp(-(((omega - grid.omega0) * 2e-14) ** 2))
+        return np.exp(-((r / 48e-6) ** 2))[:, None] * spectral[None, :]
+
+    return FieldPlane.from_analytic(
+        grid,
+        PlaneGeometry(0.0),
+        beam,
+        space=RadialGrid(81e-6, 36),
+        medium=SpatialMedium(),
+    )
+
+
+@pytest.mark.parametrize("change", [{}, {"phase": 0.3}, {"method": "direct"}])
+def test_an_analytic_plane_keeps_the_error_of_its_window(change):
+    # The transverse nodes are the same, so what they miss is.
+    plane = _analytic_plane(envelope())
+    assert plane.analytic is not None and plane.analytic.error > 1e-3
+    moved, _ = regrid(plane, plane.grid, **change)
+    assert moved.analytic is not None
+    assert moved.analytic.error == pytest.approx(plane.analytic.error, rel=1e-9)
+
+
+def test_an_analytic_plane_s_error_is_of_the_energy_that_is_left():
+    plane = _analytic_plane(envelope())
+    assert plane.analytic is not None
+    red = envelope(wavelength=1e-6, limits=(880e-9, 1.2e-6))
+    moved, report = regrid(plane, red, crop_band=True)
+    assert moved.analytic is not None and 0.1 < report.band_loss < 0.9
+    assert moved.analytic.error == pytest.approx(
+        plane.analytic.error / (1 - report.band_loss), rel=1e-12
+    )
+
+
 def test_a_zero_plane_moves_to_zero_with_nothing_lost():
     source = envelope()
     basis = PlaneBasis("modal", basis_identity("modal", {"modes": ["test"]}))

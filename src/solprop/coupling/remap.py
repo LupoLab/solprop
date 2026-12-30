@@ -35,6 +35,7 @@ from jaxtyping import Complex, Float
 
 from solprop._display import Displayed, engineering, line
 from solprop.coupling.plane import (
+    AnalyticRecord,
     FieldPlane,
     NodalField,
     PlaneMetric,
@@ -268,6 +269,25 @@ def _covered(metric: PlaneMetric) -> np.ndarray | None:
     return metric.covered
 
 
+def _checked(plane: FieldPlane, lost: float) -> AnalyticRecord | None:
+    """Return an analytic plane's record for what a conversion keeps of it.
+
+    What the window misses and the nodes do not resolve is a matter of the transverse
+    grid, which stays. It is a share of the energy: the light removed may have had none
+    of the error, so that the share rises as the energy falls.
+
+    - ``lost``: the share of the record removed.
+    """
+    record = plane.analytic
+    if record is None or not 0.0 < lost < 1.0:
+        return record
+    return dataclasses.replace(
+        record,
+        domain_change=record.domain_change / (1.0 - lost),
+        resolution_change=record.resolution_change / (1.0 - lost),
+    )
+
+
 def _beyond_reason(metric: PlaneMetric, share: float) -> str:
     """Say why a table was not kept, and what to do."""
     if metric.kind == "dense":
@@ -491,6 +511,7 @@ def regrid(
         nodal,
         plane.provenance.then(history),
         plane.profiles if same else None,
+        _checked(plane, band_loss + window_loss),
     )
     # A copy adds no light, so a table that covered the source's covers it still.
     moved = moved if report_method == "copy" else _within_tables(moved)

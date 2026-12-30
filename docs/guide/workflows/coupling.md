@@ -172,6 +172,10 @@ an energy and says why, or the profiles are left out. A guide's Gram carries the
 bins where the guide was evaluated, `plane.metric.covered`, also through a file; one you state
 yourself, `PlaneMetric("dense", matrix=...)`, covers every bin unless you say otherwise.
 
+A plane from `FieldPlane.from_analytic` keeps its domain and resolution checks through `regrid`,
+since the transverse nodes do not change. Where light is removed they are taken relative to what
+is left. `transport` changes the field in the window, and its result carries no such checks.
+
 ```python
 from solprop.coupling import regrid
 from solprop.grid import FieldGrid
