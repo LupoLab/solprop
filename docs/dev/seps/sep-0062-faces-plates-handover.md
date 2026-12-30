@@ -4055,6 +4055,8 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   - A `LinearPlate`'s count of the light that leaves the time window no longer weighs each wave by what its
     faces pass. Behind tilted Fresnel faces the modes are not orthogonal, and that weight wrote echoes of the
     pulse into the record: up to $3\times10^{-5}$ of the energy was reported late where nothing was.
+  - `recentred_x` and `recentred_y` of a `LinearPlate` are the move that took the shift away, with the sign
+    that `Recentre` gives. They gave the shift itself.
 - **Open questions:** all are closed but two, which the proposal leaves to later work.
   - Q11, the rest: an exact rotation of a plane onto a tilted beam's own axis.
     [#1085](https://github.com/LupoLab/solprop/issues/1085).

@@ -233,7 +233,8 @@ def test_the_beam_leaves_where_the_ray_does(axis, towards, line, alpha):
     gone, realigned = run(plane, dataclasses.replace(tilted, displacement="recentre"))
     np.testing.assert_array_equal(gone.samples, held.samples)
     assert gone.geometry.held == (0.0, 0.0)
-    assert [realigned.diagnostics[f"recentred_{one}"] for one in "xy"] == moved
+    # The move that took it away, as Recentre reports one.
+    assert [-realigned.diagnostics[f"recentred_{one}"] for one in "xy"] == moved
     for one, side in ((report, moved), (kept, moved), (realigned, [0.0, 0.0])):
         assert [one.diagnostics[f"side_shift_{axis}"] for axis in "xy"] == side
     # The plane moves on by d cos(alpha), and the exit point lies d sin(alpha) aside.

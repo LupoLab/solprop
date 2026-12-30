@@ -201,7 +201,8 @@ class LinearPlate:
       index) and ``branch_kink_shift`` (rad), which are large at an optic axis;
     - ``axial_advance``; ``translation_x`` and ``_y``, the exit-face point's; and of the
       reference mode's shift ``held_shift_x``, ``side_shift_x`` (how far the beam moved
-      in space, zero when recentred) and ``recentred_x``, each with its ``_y``. On an
+      in space, zero when recentred) and ``recentred_x`` (the move that took the shift
+      away, against it, as :class:`Recentre` gives it), each with its ``_y``. On an
       optic axis the side shift is the modes' mean;
     - ``face_loss``, ``absorbed`` and ``totally_reflected``, which add up to the
       specified loss; ``out_of_range_energy`` where a medium has no real index or a
@@ -818,7 +819,10 @@ class LinearPlate:
             "translation": normal[:2],
             "held_shift": held,
             "side_shift": nowhere if recentred else frame.moved,
-            "recentred": frame.removed if recentred else nowhere,
+            # The move, as Recentre reports it: against the shift.
+            "recentred": tuple(0.0 - one for one in frame.removed)
+            if recentred
+            else nowhere,
         }
         return {"axial_advance": normal[2]} | {
             f"{name}_{axis}": pair[at]

@@ -451,10 +451,16 @@ def test_recentring_the_axial_ray_leaves_the_centroid_beside_it():
     out, report = transport(pulsed(SPACE, waist=100e-6), [tilted("recentre")])
     known = report.elements[0].diagnostics
     assert out.geometry.held == (0.0, 0.0)
-    assert known["recentred_x"] == pytest.approx(ray(), rel=1e-9)
+    assert known["recentred_x"] == pytest.approx(-ray(), rel=1e-9)
     assert known["side_shift_x"] == 0.0
     left = beam_centre(out)[0]
     assert left / ray() == pytest.approx(3.4e-6, rel=0.1)
+    # Recentre() behind the plate that keeps the shift makes the same move but for that.
+    whole, one = transport(pulsed(SPACE, waist=100e-6), [tilted("origin"), Recentre()])
+    assert whole.geometry.held == (0.0, 0.0)
+    assert one.elements[1].diagnostics["recentred_x"] == pytest.approx(
+        known["recentred_x"], rel=1e-5
+    )
     centred, report = transport(out, [Recentre(), Recentre()])
     first, second = (one.diagnostics["recentred_x"] for one in report.elements)
     # What is centred is the energy's flux: the second finds it on the axis, to 1e-12 of
