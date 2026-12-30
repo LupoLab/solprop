@@ -49,6 +49,7 @@ from solprop.crystal.face import Face
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver import runner as runner_module
 from solprop.driver.metadata import metadata_for
+from solprop.driver.plane_view import PlaneView
 from solprop.driver.routes import crystal_memory
 from solprop.driver.routes.crystal import collar_band
 from solprop.driver.routes.spatial import _is_multiple
@@ -70,6 +71,7 @@ from solprop.grid import (
     PlaneWaveGrid,
     TimeGrid,
 )
+from solprop.log import NullReporter
 from solprop.noise import NoiseRealisation
 from solprop.output import MemoryOutput, open_file
 from solprop.output.metadata import RunMetadata
@@ -771,6 +773,27 @@ def test_the_exit_of_a_handed_over_run_is_timed():
     assert planes[2].geometry.z == pytest.approx(2e-3 + 2 * LENGTH, rel=1e-12)
     # The second stage's plane names the run before it.
     assert len(planes[2].provenance.lineage) == len(planes[1].provenance.lineage) + 1
+
+
+@pytest.mark.medium
+def test_a_live_view_reads_its_plane_through_the_exit_face():
+    refused: list[str] = []
+    seen: list[FieldPlane] = []
+
+    class Watcher(NullReporter):
+        def observe_plane(self, z: float, plane: PlaneView) -> None:
+            with pytest.raises(ProcessingError, match="exit=Face") as raised:
+                plane.field_plane()
+            refused.append(str(raised.value))
+            seen.append(plane.field_plane(exit=FACE))
+
+    output = _parent().run(progress=Watcher())
+    assert len(refused) == len(seen) == 3
+    for index, plane in enumerate(seen):
+        saved = field_plane(output, index, exit=FACE)
+        np.testing.assert_array_equal(plane.samples, saved.samples)
+        assert plane.geometry == saved.geometry
+        assert plane.reference == saved.reference
 
 
 @pytest.mark.medium
