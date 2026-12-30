@@ -184,11 +184,11 @@ def modal_plane_metric(problem: PropagationProblem, z: float) -> PlaneMetric:
     matrix = metric_at(problem.linear.modal_metric, z)
     if matrix is None:
         return PlaneMetric("identity")
+    # Only a general guide's route has a Gram, and it always carries tables, on the fine
+    # grid. Off them the Gram is filled with the identity.
     tables = problem.transform.modal_tables
-    covered = None
-    if tables is not None:
-        # Tabulated on the fine grid. Off it the Gram is filled with the identity.
-        covered = np.all(tables.valid, axis=0)[:, problem.grids.crop_index]
+    assert tables is not None
+    covered = np.all(tables.valid, axis=0)[:, problem.grids.crop_index]
     # The state is internal-convention; a plane's samples are optics-convention, a
     # conjugation away, so the same quadratic form takes conj(W).
     return PlaneMetric("dense", matrix=np.conj(matrix), covered=covered)

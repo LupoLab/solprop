@@ -286,3 +286,12 @@ def test_another_active_band_is_told_from_another_medium():
     for pair in ((metrics[0], dark), (dark, metrics[0])):
         with pytest.raises(CouplingError):
             check_same_medium(*pair)
+
+
+def test_metrics_of_another_shape_are_refused():
+    two, three = (
+        PlaneMetric("dense", matrix=np.repeat(np.eye(n)[:, :, None], 4, axis=2) + 0j)
+        for n in (2, 3)
+    )
+    with pytest.raises(CouplingError, match="matrix differs from the port's"):
+        check_same_medium(two, three)

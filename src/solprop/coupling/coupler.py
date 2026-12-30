@@ -636,8 +636,6 @@ def _refuse_unknown_nodes(plane: FieldPlane, port: InputPort) -> None:
     space = plane.basis.space
     if port.reference is None or space is None or plane.exterior == "zero":
         return
-    if not isinstance(space, RadialGrid | FreeGrid):
-        return
     at = port.reference.node_xy - np.array(plane.geometry.held)
     if np.any(np.hypot(at[:, 0], at[:, 1]) > _window(space)):
         msg = (
