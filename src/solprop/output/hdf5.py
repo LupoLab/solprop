@@ -1778,8 +1778,16 @@ def _resume_refusal(
     path: Path | str, stored: RunMetadata, requested: RunMetadata
 ) -> str:
     """Return the message refusing a resume, naming what changed."""
+    again = ""
+    if any(one.endswith(".plane.digest") for one in stored.differences(requested)):
+        again = (
+            "The samples of the field plane the run was launched from are not the "
+            "stored run's. A plane computed again can differ in its last bits: launch "
+            "from the first one, kept with solprop.processing.save_field_plane.\n"
+        )
     return (
         f"{path} cannot be resumed; {stored.summarise_differences(requested)}.\n"
+        f"{again}"
         "A resume needs the same configuration hash: to change the physics or the "
         "numerics, launch a new segment from a saved plane, or write a new file."
     )

@@ -49,6 +49,7 @@ from solprop.driver import Simulation, SimulationSettings
 from solprop.driver import runner as runner_module
 from solprop.driver.metadata import metadata_for
 from solprop.driver.routes import crystal_memory
+from solprop.driver.routes.crystal import collar_band
 from solprop.exceptions import (
     BoundaryWarning,
     CouplingError,
@@ -498,6 +499,27 @@ def test_a_collar_made_for_another_launch_is_in_the_key(tmp_path):
     assert "collar_band" not in ramped.metadata().configuration
 
 
+def test_a_collar_s_band_is_keyed_to_forty_bits():
+    kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True)}
+    problem = _fresh(_collared(), GRID, COLLARED, **kept).translate()
+    route: Any = problem.route
+
+    def band(edge: float) -> list[float] | None:
+        design = dataclasses.replace(route.transverse, kappa_p=(edge,))
+        return collar_band(
+            dataclasses.replace(
+                problem, route=dataclasses.replace(route, transverse=design)
+            )
+        )
+
+    edge = 47140.0  # rad/m, near this collar's; exact at 40 bits
+    assert band(edge) == [edge]
+    # The last bit of 53 is rounded away; 1e-11 is above the 9e-13 that 40 bits keep.
+    assert band(math.nextafter(edge, math.inf)) == band(math.nextafter(edge, 0.0))
+    assert band(math.nextafter(edge, math.inf)) == [edge]
+    assert band(edge * (1 + 1e-11)) != [edge]
+
+
 def test_a_chain_of_launches_is_held_to_the_collar_s_own_band():
     kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True)}
     run = _fresh(_collared(), GRID, COLLARED, **kept)
@@ -697,6 +719,12 @@ def test_a_derived_run_resumes_and_refuses_another_launch(tmp_path):
         parent.with_input(launches["plane"]).run(part, progress=Interrupt(2))
     with pytest.raises(OutputError, match="configuration"):
         parent.with_input(launches["mixed"]).run(part, resume=True, progress="none")
+    # The same plane computed again, but for rounding that its digest does not absorb.
+    plane = _plane()
+    samples = plane.samples * (1 + 1e-9)
+    again = CrystalLaunch.plane(dataclasses.replace(plane, samples=samples))
+    with pytest.raises(OutputError, match="kept with solprop"):
+        parent.with_input(again).run(part, resume=True, progress="none")
     parent.with_input(launches["plane"]).run(part, resume=True, progress="none")
     with open_file(whole) as one, open_file(part) as other:
         assert one.n_saved == other.n_saved == 3

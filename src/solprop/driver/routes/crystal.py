@@ -3647,7 +3647,8 @@ def collar_band(problem: PropagationProblem) -> list[float] | None:
     Returns
     -------
     list of float or None
-        The protected band's edge per transverse axis, rad/m; None without a collar.
+        The protected band's edge per transverse axis, rad/m, rounded to 40 significant
+        bits; None without a collar.
 
     Examples
     --------
@@ -3663,7 +3664,16 @@ def collar_band(problem: PropagationProblem) -> list[float] | None:
     design = transverse_of(problem.route)
     if design is None or not design.has_collar:
         return None
-    return list(design.kappa_p)
+    # Read off the launch, so rounded as a digest's values are: another build may give
+    # another last bit.
+    return [_rounded(edge) for edge in design.kappa_p]
+
+
+def _rounded(value: float) -> float:
+    """Return a value to 40 significant bits, what a digest keeps of one."""
+    bits = 40  # as solprop.coupling.plane.quantised_digest
+    mantissa, exponent = math.frexp(value)
+    return math.ldexp(round(math.ldexp(mantissa, bits)), exponent - bits)
 
 
 def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
