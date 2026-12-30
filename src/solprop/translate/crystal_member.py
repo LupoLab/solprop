@@ -92,6 +92,9 @@ class MemberAccount(NamedTuple):
     outside_box : float
         The share of `given` that a field plane launches outside the product box; 0.0
         for any other member, which is cut there.
+    power : numpy.ndarray or None
+        A field plane's cycle-averaged power at each time sample of the run, where its
+        delay puts it, any unit, shape (n_t,); None for any other member.
 
     Examples
     --------
@@ -117,6 +120,7 @@ class MemberAccount(NamedTuple):
     removed_share: float
     cut: float = 0.0
     outside_box: float = 0.0
+    power: Float[np.ndarray, " n_t"] | None = None
 
     @property
     def crossed(self) -> bool:  # numpydoc ignore=RT01

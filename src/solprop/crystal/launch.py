@@ -1086,6 +1086,10 @@ class CrystalLaunch(Displayed):
         where it is requested relative to that axis and to the first plane's ``t = 0``,
         with the phase it states (SEP 62 section 4.8).
 
+        A run with a temporal absorber refuses a plane with more than 1e-4 of its energy
+        where the absorber acts, at the ends of the time window: move the pulse in the
+        window, or widen it, with :func:`~solprop.coupling.remap.regrid`.
+
         Build the run on ``dataclasses.replace(plane.grid, length=length)``: a crystal
         is as long as its grid says, and the plane's own grid has the length of the
         stage that made the plane.
