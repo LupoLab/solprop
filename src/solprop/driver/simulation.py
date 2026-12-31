@@ -3349,7 +3349,8 @@ class Simulation(Displayed):
             responses (SEP 20 section 5.2); ``plasma``, ``raman``, ``preionisation``,
             ``plasma_integration``, ``ionisation_field_range`` and ``thg`` must then
             be left unset and ``kerr`` true. ``backend="auto"`` resolves to
-            ``"numpy_ref"``, the only backend that executes it; statistics default to
+            ``"native"``, as for every run: the native CPU build and ``"numpy_ref"``
+            execute it, and a native GPU build refuses it; statistics default to
             those the route defines; omitted `save_planes` and `n_save` save only the
             final position beside every accepted step. An atomic window whose duration
             is unresolved takes `trange`. ``None`` keeps the rate-based responses.
