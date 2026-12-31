@@ -1283,8 +1283,9 @@ problem at preparation.
 
 **The provider worker** (`driver/_source_worker.py`, SEP 49 §6.5, ADR-078). The binding
 never imports the provider: it runs in a worker process, provider-agnostic, in which an
-*adapter* module runs it (`driver/_pyroraptor.py` for Pyroraptor; the tests run a
-manufactured one). The parent starts `sys.executable -m solprop.driver._source_worker
+*adapter* module runs it (`driver/_pyroraptor.py` for Pyroraptor, `driver/_external.py`
+for a user's own factory; the tests run a manufactured one). The one exception is an
+external atom of the law form (SEP 64), described at the end of this section. The parent starts `sys.executable -m solprop.driver._source_worker
 <adapter> <limit>` with `subprocess` (never `multiprocessing`, whose spawn re-imports
 the parent's `__main__` and whose fork inherits its runtimes) in a session of its own,
 so that a terminal's Ctrl-C or a scheduler's signal to the job reaches the parent alone,
@@ -1304,6 +1305,15 @@ even during a call.
   `{"$r": type, "f": fields, "c": computed}` a record (a dataclass or a plain object's
   attributes, received as a `Record`); any other object travels as its type and `repr`
   only (`Opaque`).
+
+**In process** (`driver/_in_process.py`, SEP 64 §6.3). An external atom declared with
+`form="law"` is a callable the run already holds, so its adapter runs in solprop's process
+on `InProcessChannel`: the same requests, every one and every reply encoded and decoded as
+above, and no process. Nothing can end a call. The binding polls the stop flag, and a
+signal the commit holds, before it charges each chunk and after it has archived and
+validated the reply; either raises there, releases the reservation and records the
+evaluation as interrupted. On native the law runs inside the hook, with the interpreter
+lock held.
 
 The backend independently projects macroscopic P and J with the existing modal
 weights and crop scale. It subtracts unscaled discrete shadows, then applies

@@ -632,6 +632,13 @@ _RULES: Final = (
         _CAPILLARY,
     ),
     Rule(
+        "tdse-law-form",
+        ("tdse", "tdse_law"),
+        "tdse_law is the callable of an external atom that tdse declares with "
+        "form='law', and only of that.",
+        _CAPILLARY,
+    ),
+    Rule(
         "tdse-multistep",
         ("tdse_execution", "integrator"),
         "The TDSE response steps with the Multistep integrator.",

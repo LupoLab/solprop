@@ -59,7 +59,10 @@ __all__ = [
     "WorkerError",
     "decode",
     "encode",
+    "error_report",
+    "read_message",
     "worker_environment",
+    "write_message",
 ]
 
 PROTOCOL_VERSION = 1
@@ -740,7 +743,7 @@ def _watch(inbound: int, limit: int, inbox: queue.Queue[tuple[str, object]]) -> 
     os._exit(_ORPHANED)
 
 
-def _error_report(error: BaseException, adapter: Adapter | None) -> dict[str, str]:
+def error_report(error: BaseException, adapter: Adapter | None) -> dict[str, str]:
     """Return an exception as type, message, classification and traceback text."""
     return {
         "type": _name(type(error)),
@@ -786,7 +789,7 @@ def main(argv: Sequence[str]) -> int:
             adapter = cast("Adapter", getattr(module, factory or "make_adapter")())
             identity = adapter.identity()
         except Exception as error:
-            _send("error", _error_report(error, None))
+            _send("error", error_report(error, None))
             return 1
         _send(
             "hello",
@@ -802,7 +805,7 @@ def main(argv: Sequence[str]) -> int:
                 # codec refuses is reported as an error, not half sent.
                 _send("reply", adapter.handle(kind, body), adapter)
             except Exception as error:
-                _send("error", _error_report(error, adapter))
+                _send("error", error_report(error, adapter))
 
 
 def _write_all(descriptor: int, data: bytes) -> None:

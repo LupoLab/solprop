@@ -53,6 +53,11 @@ A builder's omitted `backend` resolves to the native backend, as described in
 [backend choice and scan workers](../performance/resources.md#backend-choice-and-scan-workers), and
 every executor keeps that concrete choice.
 
+A run with [an external atom](../media/tdse.md#an-external-atom) in the law form,
+`tdse_law=`, scans on `Local` only. The other executors build each point in another
+process, which could import another version of the law without anything recording it, so
+such a point fails with a message naming the factory form, which every executor runs.
+
 ## Reuse a translated simulation
 
 Translation — the cumulative linear operator, the modal transform, the ionisation rate

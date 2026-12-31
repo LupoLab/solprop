@@ -80,6 +80,7 @@ from solprop.nonlinear.responses import (
     thg_carrier,
 )
 from solprop.nonlinear.tdse import (
+    ExternalAtom,
     HaccBasis,
     TDCISBasis,
     TDSEAtomicWindow,
@@ -99,6 +100,7 @@ __all__ = [
     "Domain",
     "EnvelopePlasmaResponse",
     "EnvelopePlasmaSources",
+    "ExternalAtom",
     "GnlseProblem",
     "HaccBasis",
     "IntermediateBroadening",

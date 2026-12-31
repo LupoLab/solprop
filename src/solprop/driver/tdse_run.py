@@ -25,7 +25,7 @@ import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -35,6 +35,11 @@ from solprop.backends.session import Start
 from solprop.boundaries import absorber as collar
 from solprop.boundaries import temporal_collar_rate
 from solprop.driver import tdse_consistency
+from solprop.driver._external_atom import (
+    check_law,
+    recorded_observation,
+    refuse_unidentified_resume,
+)
 from solprop.driver.routes.hollow import _group_delay_rates
 from solprop.driver.run import open_run
 from solprop.driver.settings import SimulationSettings, _scheme
@@ -44,7 +49,7 @@ from solprop.grid import TimeGrid
 from solprop.linear import Frame, frame_quantities
 from solprop.log import StopFlag
 from solprop.modes.quadrature import TransverseQuadrature
-from solprop.nonlinear.tdse import TDSEExecution, TDSEGasResponse
+from solprop.nonlinear.tdse import ExternalAtom, TDSEExecution, TDSEGasResponse
 from solprop.output.hdf5 import HDF5Output, ResumeState
 from solprop.output.metadata import RunMetadata
 from solprop.output.store import Output
@@ -100,6 +105,15 @@ def _prepare_atomic(
     execution = simulation.settings.tdse_execution
     if execution is None:
         raise DriverError("TDSE requires explicit tdse_execution settings")
+    atom = descriptor.response.basis
+    external: dict[str, object] = {}
+    if isinstance(atom, ExternalAtom):
+        external["law"] = simulation.settings.tdse_law
+        if context.state is not None:
+            refuse_unidentified_resume(atom, execution)
+            external["resumed"] = (
+                recorded_observation(_execution_records(context.state)) or {}
+            )
     _warn_tdse_cost(simulation.settings.quadrature, problem.shape[0], execution)
     # Opened and validated before any atomic work (SEP 20, 5.8).
     archive = _open_tdse_archive(
@@ -121,6 +135,7 @@ def _prepare_atomic(
             defer_plans=descriptor.whole_atom,
             archive=archive,
             stop=stop,
+            **cast("dict[str, Any]", external),
             group_delays=_group_delay_record(simulation, problem),
         )
     except BaseException as error:
@@ -198,7 +213,7 @@ def _consistency_gate(  # noqa: PLR0917 - called positionally
     metadata: RunMetadata,
     backend: Backend,
 ) -> None:
-    """Check a haCC run's weak-field linear response before propagating.
+    """Check a whole-atom run's weak-field linear response before propagating.
 
     The cached or computed result is attached to the binding's provenance, under
     ``tdse.consistency``. The binding was prepared with deferred plans, so the
@@ -274,6 +289,22 @@ def _same_file(first: Path, second: Path) -> bool:
     return first.resolve() == second.resolve()
 
 
+def _execution_records(state: ResumeState) -> list[Mapping[str, object]]:
+    """Return the execution records of a TDSE file being resumed, latest first."""
+    outcome = state.outcome
+    # `_validate_resume` has refused a TDSE file without its ledgers and outcome.
+    assert outcome is not None
+    records: list[object] = [outcome.execution]
+    records.extend(
+        previous.get("execution") for previous in reversed(outcome.previous_executions)
+    )
+    return [
+        cast("Mapping[str, object]", record)
+        for record in records
+        if isinstance(record, Mapping)
+    ]
+
+
 def _recorded_archive_uuid(state: ResumeState) -> str | None:
     """Return the archive run UUID a resumed optical file records, if any.
 
@@ -284,15 +315,8 @@ def _recorded_archive_uuid(state: ResumeState) -> str | None:
 
     - Returns: the UUID, or None when no execution of the run archived.
     """
-    outcome = state.outcome
-    # `_validate_resume` has refused a TDSE file without its ledgers and outcome.
-    assert outcome is not None
-    records: list[object] = [outcome.execution]
-    records.extend(
-        previous.get("execution") for previous in reversed(outcome.previous_executions)
-    )
-    for record in records:
-        tdse = cast("Mapping[str, object]", record).get("tdse")
+    for record in _execution_records(state):
+        tdse = record.get("tdse")
         archive = tdse.get("archive") if isinstance(tdse, Mapping) else None
         value = (
             cast("Mapping[str, object]", archive).get("run_uuid")
@@ -443,6 +467,7 @@ def _check_tdse_execution(
     simulation: "Simulation", settings: SimulationSettings
 ) -> None:
     """Refuse unsupported execution choices before any atomic preparation."""
+    check_law(simulation.responses, settings.tdse_law)
     atomic = any(isinstance(one, TDSEGasResponse) for one in simulation.responses)
     if not atomic:
         if settings.tdse_execution is not None:

@@ -5,70 +5,32 @@
 """Serve the TDSE binding's provider in this process, through the worker's codec.
 
 The binding talks to its provider through a worker process (SEP 49 section 6.5). Tests
-whose fake providers are built and altered in the test itself serve them here instead:
-the same adapter, every request and reply encoded to the protocol's bytes and decoded
-again, but no process. The worker itself is tested with an importable provider in
-``tests/driver/test_source_worker.py``.
+whose fake providers are built and altered in the test itself serve them here instead,
+on the in-process channel a law runs on (SEP 64): the same adapter, every request and
+reply encoded to the protocol's bytes and decoded again, but no process. The worker
+itself is tested with an importable provider in ``tests/driver/test_source_worker.py``.
 """
 
-import io
-
-from solprop.driver import _pyroraptor, _source_worker, tdse
-from solprop.driver._source_worker import RemoteError, WorkerError
+from solprop.driver import _pyroraptor, tdse
+from solprop.driver._in_process import InProcessChannel
 
 
-def _round_trip(value, computed=None):
-    """Return `value` as the other end of a pipe would read it."""
-    buffer = io.BytesIO()
-    _source_worker.write_message(buffer.write, "reply", value, computed)
-    buffer.seek(0)
-    message = _source_worker.read_message(buffer.read, 1 << 34)
-    assert message is not None
-    return message[1]
-
-
-def _remote(error, adapter):
-    report = _source_worker._error_report(error, adapter)
-    return RemoteError(
-        report["type"], report["message"], report["classification"], report["traceback"]
-    )
-
-
-class InProcessWorker:
-    """A worker's request protocol, its adapter served in this process."""
+class InProcessWorker(InProcessChannel):
+    """An in-process channel that remembers what it was asked."""
 
     def __init__(self, make=_pyroraptor.make_adapter):
-        try:
-            self._adapter = make()
-            self.identity = _round_trip(self._adapter.identity())
-        except Exception as error:
-            raise _remote(error, None) from error
         self.requests = []
-        self.closed = False
+        # The fakes return more than a prepared shape's bound admits.
+        super().__init__(make, 1 << 34)
 
     def request(self, kind, value=None):
-        if self.closed:
-            raise WorkerError("the source worker is not running")
-        self.requests.append(kind)
-        sent = _round_trip(value)
-        try:
-            reply = self._adapter.handle(kind, sent)
-        except Exception as error:
-            # As a real worker: never used again after a failure.
-            self.close()
-            raise _remote(error, self._adapter) from error
-        return _round_trip(reply, self._adapter.computed)
-
-    def close(self):
-        if not self.closed:
-            self.closed = True
-            self._adapter.close()
-
-    kill = close
+        if self.alive:
+            self.requests.append(kind)
+        return super().request(kind, value)
 
     @property
-    def alive(self):
-        return not self.closed
+    def closed(self):
+        return not self.alive
 
 
 def in_process(monkeypatch):

@@ -35,6 +35,7 @@ __all__ = [
     "interruptible",
     "poll",
     "raise_held",
+    "signal_held",
 ]
 
 
@@ -128,6 +129,11 @@ def raise_held() -> None:
     pending, _GUARD.pending = _GUARD.pending, None
     if pending is not None:
         raise pending
+
+
+def signal_held() -> bool:
+    """Whether the current commit holds a signal it will raise as it ends."""
+    return _GUARD.pending is not None
 
 
 def _handle(signal_number: int, frame: FrameType | None) -> None:

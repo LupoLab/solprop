@@ -46,6 +46,7 @@ from solprop.coupling import (
 from solprop.crystal import (
     CrystalLaunch,
 )
+from solprop.driver.atomic_provider import Law
 from solprop.driver.defaults import (
     DEFAULT_ATOL,
     INTERIOR_LAUNCH_NOISE,
@@ -597,8 +598,8 @@ class Simulation(Displayed):
         problem is cached, so an assignment that changes anything the translation
         consumed is refused, because it could no longer change the run. The execution
         settings, read when the run executes, may still change: ``backend``,
-        ``node_budget``, ``resume_history``, ``tdse_execution``, ``fields``,
-        ``field_planes`` and ``boundary_check``.
+        ``node_budget``, ``resume_history``, ``tdse_execution``, ``tdse_law``,
+        ``fields``, ``field_planes`` and ``boundary_check``.
 
         The settings the run is, or will be, translated with.
         """
@@ -3024,6 +3025,7 @@ class Simulation(Displayed):
         materials: MaterialSelection | None = None,
         tdse: TDSEGasResponse | None = None,
         tdse_execution: TDSEExecution | None = None,
+        tdse_law: Law | None = None,
     ) -> "Simulation":
         """Build a simulation of a pulse in a gas-filled hollow waveguide.
 
@@ -3344,7 +3346,8 @@ class Simulation(Displayed):
             ``None`` (the default) is ``MaterialSelection()``.
 
         tdse : solprop.nonlinear.tdse.TDSEGasResponse or None, optional
-            A TDSE response (helium SAE or haCC, or argon TDCIS) used as the complete
+            A TDSE response (helium SAE or haCC, argon TDCIS, or an external atom of
+            your own) used as the complete
             electronic response of the fill instead of the Kerr, plasma and Raman
             responses (SEP 20 section 5.2); ``plasma``, ``raman``, ``preionisation``,
             ``plasma_integration``, ``ionisation_field_range`` and ``thg`` must then
@@ -3360,6 +3363,11 @@ class Simulation(Displayed):
             Atomic runtime resources of `tdse`: device, memory limit, rows per call
             and call cap. ``None`` beside `tdse` takes ``TDSEExecution()``; refused
             without `tdse`.
+        tdse_law : callable or None, optional
+            The callable of an external atom declared with ``form="law"``:
+            ``law(fields, spacing)`` of the fields in V/m and their spacing in s,
+            returning a :class:`~solprop.driver.atomic_provider.AtomicResponse`
+            (SEP 64). Required beside such a `tdse` and refused beside any other.
 
         Returns
         -------

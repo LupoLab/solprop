@@ -114,6 +114,15 @@ under another gate or window, or from a held source to a
 [continued](../media/tdse.md#continuing-the-freed-electron-current) one
 ([the edge-free gated source](../media/tdse.md#the-edge-free-gated-source)).
 
+[An external atom](../media/tdse.md#an-external-atom) enters the key through its
+declaration, which does not identify its code. A run with a factory therefore also
+compares the digests of the factory's module and of the model's data with those the file
+recorded, and refuses to resume when one has changed. A run with an in-process law has
+no such digest to rely on and does not resume by default. In both cases
+`TDSEExecution(trust_declared_identity=True)` is your statement that the model is the
+same: the run resumes, and warns of a change it can see. The setting is not part of the
+key.
+
 A χ⁽²⁾ crystal run (SEP 8) keys on what its crystal record holds of the request and
 the exact inputs ([a crystal run's record](output.md#a-crystal-runs-record)). Those are
 the transverse grid and its columns, the permittivity at the active frequencies, the

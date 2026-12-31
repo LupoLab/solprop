@@ -134,7 +134,8 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
     assert argon_response(velocity, kerr_model="tdse_native").basis == velocity
     # Helium and SAE are not coupled-channel argon.
     assert hacc_response().whole_atom
-    assert tdse._TARGETS == {"sae": "helium", "hacc": "helium", "tdcis": "argon"}
+    targets = {name: tdse._TARGETS[name] for name in ("sae", "hacc", "tdcis")}
+    assert targets == {"sae": ("helium",), "hacc": ("helium",), "tdcis": ("argon",)}
 
 
 @pytest.mark.parametrize(

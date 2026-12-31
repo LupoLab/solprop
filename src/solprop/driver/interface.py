@@ -27,6 +27,7 @@ from jaxtyping import Float
 
 from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.coupling.models import CouplingModel
+from solprop.driver.atomic_provider import Law
 from solprop.driver.defaults import DEFAULT_ATOL, WAVEGUIDE_ATOL
 from solprop.driver.inputs import ModalLaunch
 from solprop.driver.settings import NoiseSetting, SimulationSettings
@@ -427,6 +428,7 @@ def prop_capillary(  # numpydoc ignore=PR01
     materials: MaterialSelection | None = None,
     tdse: TDSEGasResponse | None = None,
     tdse_execution: TDSEExecution | None = None,
+    tdse_law: Law | None = None,
     output: Output | Path | str | None = None,
     snapshots: SnapshotController | None = None,
     resume: ResumeChoice = False,
