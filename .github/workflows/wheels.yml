@@ -52,6 +52,9 @@ env:
   # it. These lanes use CI's wheel or need no native package, so each `uv sync` skips it
   # and this stops a later `uv run` from building it (`uv sync` ignores this setting).
   UV_NO_SYNC: "1"
+  # macOS 15's allocator for small blocks can give one block to two owners when threads
+  # race (its change counter wraps after 1024 changes). Other systems ignore this.
+  MallocNanoZone: "0"
   # FFTW's measured planning is slow and machine-specific; CI plans by estimate.
   SOLPROP_FFTW_PLAN: estimate
 

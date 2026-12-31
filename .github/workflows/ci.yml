@@ -23,6 +23,9 @@ env:
   UV_NO_SYNC: "1"
   # FFTW's measured planning is slow and machine-specific; CI plans by estimate.
   SOLPROP_FFTW_PLAN: estimate
+  # macOS 15's allocator for small blocks can give one block to two owners when threads
+  # race (its change counter wraps after 1024 changes). Other systems ignore this.
+  MallocNanoZone: "0"
 
 jobs:
   # Which lanes to run. A change confined to docs/ and Markdown files runs the static
