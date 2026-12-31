@@ -63,6 +63,7 @@ _CUBIC_ROUTE = "reduced"
 _HACC_PRESET_FIELDS = (
     "identity",
     "variant",
+    "stepper",
     "step_margin",
     "accuracy",
     "box_sensitivity",
@@ -73,10 +74,10 @@ _HACC_PRESET_FIELDS = (
     "device_admissible",
     "source",
 )
-# The argon preset has no variant and also records the sensitivity of the cubic
-# replacement's remainder.
+# The argon preset has no variant and names no stepper (it is for the default, RK4),
+# and also records the sensitivity of the cubic replacement's remainder.
 _TDCIS_PRESET_FIELDS = (
-    *(name for name in _HACC_PRESET_FIELDS if name != "variant"),
+    *(name for name in _HACC_PRESET_FIELDS if name not in ("variant", "stepper")),
     "remainder_accuracy",
 )
 
@@ -164,6 +165,11 @@ def _hacc_surface(provider: _Provider) -> _Native:
     """Return the provider's haCC namespace, refusing a build without it."""
     hacc = getattr(provider, "hacc", None)
     missing = [name for name in _HACC_SURFACE if not hasattr(hacc, name)]
+    # A build without this bound serves another haCC(5) standard preset, and would
+    # take a record's numerics without it.
+    limit = getattr(hacc, "AngularLimit", None)
+    if not missing and not hasattr(limit, "excited"):
+        missing = ["AngularLimit.excited"]
     if missing:
         raise BackendError(
             "the installed TDSE provider has no haCC consumer surface "
@@ -179,13 +185,15 @@ def _hacc_fields(  # noqa: PLR0917 - called positionally
     gauge: _Native,
     cut_energy: float,
     max_step_au: float,
+    stepper: str,
 ) -> dict[str, object]:
     """Convert provider haCC objects into the numeric fields of a ``HaccBasis``.
 
     - ``atom``, ``basis``, ``gauge``: provider objects, or the records of them a caller
       sent.
     - ``cut_energy``: spectral cut in J.
-    - ``max_step_au``: RK4 step ceiling in atomic units of time.
+    - ``max_step_au``: step ceiling of ``stepper`` in atomic units of time.
+    - ``stepper``: the provider's name of the time stepper.
     - Returns: every ``HaccBasis`` field but ``source`` and ``preset``.
     """
     if _is(atom, hacc.Argon):
@@ -216,6 +224,7 @@ def _hacc_fields(  # noqa: PLR0917 - called positionally
         "radial_orders": tuple(basis.radial.orders),
         "angular_limit": limit,
         "angular_order": angular.particle if limit == "particle" else angular.total,
+        "excited_order": angular.excited,
         "scaling_radius": float(scaling.radius),
         "scaling_angle": float(scaling.angle),
         "infinite_order": scaling.infinite_order,
@@ -223,6 +232,7 @@ def _hacc_fields(  # noqa: PLR0917 - called positionally
         "gauge_radius": gauge_radius,
         "cut_energy": float(cut_energy),
         "max_step_au": float(max_step_au),
+        "stepper": stepper,
     }
 
 
@@ -266,6 +276,23 @@ def _tdcis_fields(  # noqa: PLR0917 - called positionally
     }
 
 
+def basis_stepper(basis: HaccBasis | TDCISBasis) -> str:
+    """Return the time stepper a basis's step ceiling belongs to: RK4 for argon."""
+    return basis.stepper if isinstance(basis, HaccBasis) else "rk4"
+
+
+def _preset_stepper(preset: _Native) -> str:
+    """Return the stepper a helium preset's step is for, or refuse one without it."""
+    stepper = getattr(preset, "stepper", None)
+    if stepper is None:
+        raise BackendError(
+            "the installed Pyroraptor's helium haCC presets name no time stepper: "
+            "they predate version 2 of the presets, which this package needs; "
+            "install a provider that has them"
+        )
+    return stepper
+
+
 def _numeric_fields(basis: HaccBasis | TDCISBasis) -> dict[str, object]:
     """Return a basis record's fields without its provenance and preset identity."""
     record = asdict(basis)
@@ -282,7 +309,7 @@ def _hacc_objects(
         atom = hacc.Argon(basis.thresholds)
     else:
         angular = (
-            hacc.AngularLimit(particle=basis.angular_order)
+            hacc.AngularLimit(particle=basis.angular_order, excited=basis.excited_order)
             if basis.angular_limit == "particle"
             else hacc.AngularLimit(total=basis.angular_order)
         )
@@ -349,6 +376,7 @@ def check_info(
     spacing: float,
     outputs: str | None,
     cut_energy: float,
+    stepper: str,
     closure: bool,
     preset: bool,
     model_match: bool,
@@ -358,6 +386,7 @@ def check_info(
 
     - ``model_match``: whether ``info``'s atom, basis and gauge equal the model's, as
       the provider compares them (in the worker).
+    - ``stepper``: the time stepper asked for, which ``info`` must name.
     - ``preset``: whether the model is a qualified preset, which must close.
     - ``shadow_order``: the highest order asked for, 1 or 3; order 3 is asked for on
       the reduced route, which ``info`` must name.
@@ -371,6 +400,7 @@ def check_info(
         or info.outputs != outputs
         or not model_match
         or info.cut_energy != cut_energy
+        or getattr(info, "stepper", None) != stepper
     ):
         raise BackendError(
             "haCC plan metadata disagree with the prepared model or contract"
@@ -431,6 +461,7 @@ class _HaccModel:
             "spacing": float(spacing),
             "samples": samples,
             "max_step_au": float(self.basis.max_step_au),
+            "stepper": basis_stepper(self.basis),
             "field": "electric_field",
             "shadow_order": shadow_order,
             "norm_growth_limit": HACC_NORM_GROWTH_LIMIT,
@@ -498,6 +529,7 @@ class _HaccModel:
             spacing=spacing,
             outputs=self.outputs,
             cut_energy=self.basis.cut_energy,
+            stepper=basis_stepper(self.basis),
             closure=self.closure is True,
             preset=self.preset is not None,
             model_match=self.matches(plan.info),
@@ -647,6 +679,7 @@ class PyroraptorAdapter:
                 preset.gauge,
                 preset.cut_energy,
                 preset.max_step_au,
+                _preset_stepper(preset),
             ),
             "preset": {name: getattr(preset, name) for name in _HACC_PRESET_FIELDS},
         }
@@ -678,6 +711,7 @@ class PyroraptorAdapter:
             request["gauge"],
             request["cut_energy"],
             request["max_step_au"],
+            request["stepper"],
         )
 
     # -- a run ----------------------------------------------------------------------
@@ -865,23 +899,26 @@ class PyroraptorAdapter:
     def _verified_preset(self, hacc: _Native, basis: HaccBasis | TDCISBasis) -> _Native:
         """Refuse a preset the installed provider does not reproduce."""
         if isinstance(basis, TDCISBasis):
-            kind, fields = "argon TDCIS", _tdcis_fields
-            preset = _argon_preset(hacc)
+            kind, preset = "argon TDCIS", _argon_preset(hacc)
         else:
-            kind, fields = "haCC", _hacc_fields
-            preset = hacc.helium_preset(basis.ions, basis.variant)
+            kind, preset = "haCC", hacc.helium_preset(basis.ions, basis.variant)
         if preset.identity != basis.preset:
             raise BackendError(
                 f"the installed provider's {kind} preset is {preset.identity!r}, not "
                 f"the expected {basis.preset!r}; regenerate the record"
             )
-        found = fields(
+        definition = (
             hacc,
             preset.atom,
             preset.basis,
             preset.gauge,
             preset.cut_energy,
             preset.max_step_au,
+        )
+        found = (
+            _tdcis_fields(*definition)
+            if isinstance(basis, TDCISBasis)
+            else _hacc_fields(*definition, _preset_stepper(preset))
         )
         if found != _numeric_fields(basis):
             raise BackendError(
@@ -1006,9 +1043,9 @@ class PyroraptorAdapter:
         """Measure the prepared model's Kerr coefficient by the provider's protocol.
 
         The provider marches the model's first and third orders in its own pulse at
-        the wavelength asked for, on the model's reduced record and at the basis's
-        step, and returns the coefficient with its residual and protocol. The record
-        is returned as plain data.
+        the wavelength asked for, on the model's reduced record and with the basis's
+        step and stepper, and returns the coefficient with its residual and protocol.
+        The record is returned as plain data.
         """
         model = self._hacc
         if model is None:
@@ -1025,6 +1062,7 @@ class PyroraptorAdapter:
             model.model,
             wavelength=float(request["wavelength"]),
             max_step_au=float(model.basis.max_step_au),
+            stepper=basis_stepper(model.basis),
             **model.cache,
         )
         if not is_dataclass(result) or isinstance(result, type):

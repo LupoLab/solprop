@@ -118,7 +118,7 @@ _MAX_NEUTRAL_SQUARE = 7
 # preset-definition version and the first 16 hex digits of its SHA-256.
 # The provider's preset identities: ``hacc-helium-<1|5>-v<n>-<digest>`` for the
 # standard numerics and ``hacc-helium-<1|5>-fast-v<n>-<digest>`` for the fast variant
-# (cut 125 hartree, RK4 step 0.02045 au); the variant is part of the identity.
+# (a smaller angular limit); the variant is part of the identity.
 _PRESET_IDENTITY = re.compile(
     r"hacc-helium-([15])(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
 )
@@ -373,7 +373,8 @@ class HaccBasis:
     neutral_square : int
         Largest ``l`` of the correlated neutral's ``(l, l, 0)`` squares, 0 to 7.
     radial_edges : tuple of float
-        Element boundaries in m, from zero, strictly increasing.
+        Element boundaries in m, from zero, strictly increasing. Elements beyond
+        ``scaling_radius`` are complex-scaled and lie inside the infinite element.
     radial_orders : tuple of int
         Points per element, each 2 to 64.
     angular_limit : {'particle', 'total'}
@@ -395,7 +396,15 @@ class HaccBasis:
     cut_energy : float
         Positive spectral cut above the ground root in J.
     max_step_au : float
-        Positive largest RK4 step in atomic units of time.
+        Positive largest step of ``stepper`` in atomic units of time.
+    stepper : {'rk4', 'rk84'}
+        The provider's time stepper: classical RK4 (the default), or ``'rk84'``, whose
+        eight stages a step reach more than three times as far. The step and the
+        stepper belong together: RK4 is unstable at the step of an ``'rk84'`` preset.
+    excited_order : int or None
+        A lower bound on ``l`` for the channels whose ion is excited, 1 to
+        ``angular_order``; ``None`` (the default) gives them ``angular_order``. For
+        haCC(5) with a ``'particle'`` limit only: haCC(1) has no such channel.
     source : str
         Provenance: the preset's evidence, or the user's reasons for a custom basis.
     preset : str or None
@@ -435,7 +444,9 @@ class HaccBasis:
     gauge_radius: float | None
     cut_energy: float
     max_step_au: float
+    stepper: Literal["rk4", "rk84"] = "rk4"
     _: KW_ONLY
+    excited_order: int | None = None
     source: str
     preset: str | None = None
 
@@ -452,7 +463,17 @@ class HaccBasis:
         _count(self.angular_order, "angular_order")
         if self.angular_order > _MAX_HACC_ANGULAR:
             raise MaterialError("angular_order must be <= 120")
+        if self.excited_order is not None:
+            _count(self.excited_order, "excited_order")
+            if self.ions == 1 or self.angular_limit != "particle":
+                raise MaterialError(
+                    "excited_order needs haCC(5) (ions=2) and a particle limit"
+                )
+            if self.excited_order > self.angular_order:
+                raise MaterialError("excited_order must be <= angular_order")
         _absorber_and_gauge(self)
+        if self.stepper not in ("rk4", "rk84"):
+            raise MaterialError("HaccBasis stepper must be rk4 or rk84")
         if self.preset is not None:
             match = (
                 _PRESET_IDENTITY.fullmatch(self.preset)

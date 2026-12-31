@@ -375,6 +375,7 @@ def _hacc():
         ("cut_energy", math.inf, "cut_energy"),
         ("max_step_au", -0.05, "max_step_au"),
         ("max_step_au", True, "max_step_au"),
+        ("stepper", "euler", "stepper"),
         ("source", " ", "source"),
         ("preset", "hacc-helium-1-v1-28f0", "preset"),
         ("preset", "hacc-helium-2-v1-28f0eae146b1d665", "preset"),
@@ -419,6 +420,26 @@ def test_hacc_basis_axis_and_gauge_rules():
     assert dataclasses.replace(basis, angular_limit="total").angular_limit == "total"
 
 
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"excited_order": 0}, "excited_order"),
+        ({"excited_order": 3}, "<= angular_order"),
+        ({"ions": 1, "excited_order": 1}, "needs haCC"),
+        ({"angular_limit": "total", "excited_order": 1}, "particle limit"),
+    ],
+)
+def test_hacc_basis_admits_an_excited_limit_only_where_it_means_something(
+    changes, message
+):
+    five = dataclasses.replace(_hacc(), ions=2)
+    lower = dataclasses.replace(five, excited_order=1)
+    same = dataclasses.replace(five, excited_order=five.angular_order)
+    assert len({five.identity, lower.identity, same.identity}) == 3
+    with pytest.raises(MaterialError, match=message):
+        dataclasses.replace(five, **changes)
+
+
 def test_hacc_basis_normalises_numbers_and_stays_immutable():
     basis = _hacc()
     integral = dataclasses.replace(
@@ -449,20 +470,22 @@ def test_hacc_basis_variant_is_read_from_the_preset_identity():
     assert preset_basis(1).variant == preset_basis(2).variant == "standard"
     assert preset_basis(1, "fast").variant == preset_basis(2, "fast").variant == "fast"
     # The variant is not a field: a fast record differs from the standard one in its
-    # cut, step and identity only, and the standard identity is unchanged (below).
+    # angular limit and identity only.
     fields = dataclasses.asdict(preset_basis(1, "fast"))
     standard = dataclasses.asdict(preset_basis(1))
     assert {name for name in fields if fields[name] != standard[name]} == {
-        "cut_energy",
-        "max_step_au",
+        "angular_order",
         "preset",
     }
+    # haCC(5) standard also has a lower limit beside its excited ions.
+    assert preset_basis(2).excited_order == 40
+    assert preset_basis(2, "fast").excited_order is None
 
 
 # The identities below are the SHA-256 of the canonical record; they change only
 # if a field of the record or its canonical form changes (item 2).
-_CUSTOM_IDENTITY = "a1aa95166f634a14e5fa342809ccbcdb2ca0ddb48dc4d8fb0c3e9e470cd84aa1"
-_PRESET_IDENTITY = "0a029b10ae1b05194f7f7da3dc2d16c9bd449392c1add370c1c5e94e89159d0e"
+_CUSTOM_IDENTITY = "e73049d155eee85459b48d38693ae9fd6ca352061d8cf39479139b0af28dfa50"
+_PRESET_IDENTITY = "e59c23782854c826d36fcbdc7bcef71b898b725304663ed4710674e3c40c6a36"
 
 
 def test_hacc_identity_is_a_stable_literal_for_preset_and_custom_records():
@@ -484,6 +507,7 @@ def test_hacc_identity_is_a_stable_literal_for_preset_and_custom_records():
         ("gauge_radius", None),
         ("cut_energy", 1e-17),
         ("max_step_au", 0.04),
+        ("stepper", "rk84"),
         ("source", "another reason"),
     ],
 )
@@ -516,7 +540,8 @@ def test_hacc_identities_separate_models_presets_and_sae():
     )
     assert sae.identity != one.identity
     assert sae.identity != copy.identity
-    assert one.radial_edges[-1] == 80 * A0
+    # The axis reaches 20 bohr beyond the start of the complex scaling.
+    assert (one.scaling_radius, one.radial_edges[-1]) == (80 * A0, 100 * A0)
 
 
 def _hacc_response(**changes):

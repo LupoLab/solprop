@@ -99,6 +99,7 @@ def test_the_binding_measures_the_coefficient_in_one_charged_call(fake, tmp_path
         {
             "wavelength": _LAMBDA,
             "max_step_au": tiny_argon_basis().max_step_au,
+            "stepper": "rk4",
             "cache": None,
         }
     ]
