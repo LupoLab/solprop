@@ -187,11 +187,11 @@ $r/a$ for a sub-percent source.
 
 **For a [TDSE run of four modes](../media/tdse.md#several-modes), start with 8 Gauss nodes for
 scans and 12 for final results.** Take 24 if the weakest mode is itself the result. Each node is an
-atom in every call, so 24 nodes cost about three times as much as 8. Check the observable you
+atom in every call, so 24 nodes are three times the atoms of 8. Check the observable you
 report on a larger rule at one point of the scan, the most intense one.
 
 These counts come from one case, 5 fs and 1.25 mJ at 800 nm in helium in a 4.05 m capillary of
-265 µm radius, looked at in two ways.
+265 µm radius, looked at in three ways.
 
 *The output of a whole run,* with the built-in rate model at a uniform 140, 200 and 260 mbar:
 the largest error at the three pressures in the 90–200 nm light leaving the fibre, against
@@ -223,12 +223,25 @@ relative to its own norm:
 | 32 | 0.1% | 0.4% | 0.5% | 0.9% |
 | 48 | 0.01% | 0.04% | 0.06% | 0.1% |
 
-For one mode, a source error of 1–2% gave a comparable error in the ultraviolet
-([above](#how-the-rules-compare)), so expect errors of that size on 8 nodes. No propagated
-haCC run on two rules is in this comparison. [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md)
+[SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md)
 records the source ladder; its acceptance test asks for every mode within 1% over the whole
 band and 2% in the ultraviolet and the infrared, which takes 24 nodes. The convergence is not
 steady: at the first plane the worst mode is no better on 16 nodes than on 12.
+
+*The output of a whole haCC run,* with haCC(1) fast and four modes at a peak pressure of
+200 mbar, on a grid of 90 nm–1.6 µm: 8 nodes against 12. No finer rule was run, so this is the
+difference between the two and not the error of either.
+
+| Light leaving the fibre | Energy | Spectrum | Field |
+|---|---|---|---|
+| 90 nm–1.6 µm | −0.01% | 0.08% | 0.34% |
+| 90–200 nm | −0.06% | 0.4% | 0.9% |
+
+The spectrum is summed over the modes and compared by the integral of the absolute
+difference. The source errors above do not add up along the fibre to an error of their own
+size in the total. By mode, the energy in 90–200 nm differs by −0.2%, +1.0%, −0.4% and −11%
+from HE₁₁ to HE₁₄: the total is right on 8 nodes, HE₁₄ alone is not. A step on 12 nodes took
+about 1.3 times as long as on 8 (32 cores of an AMD EPYC 7763 each, on one shared machine).
 
 ## The plasma statistics and the axis
 
