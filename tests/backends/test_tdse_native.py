@@ -84,9 +84,14 @@ def _case(
     noise=None,
     window=None,
     sampling=None,
+    modes=1,
     **changes,
 ):
-    """A short helium capillary with a manufactured TDSE response."""
+    """A short helium capillary with a manufactured TDSE response.
+
+    ``modes`` HE_1m modes, launched in HE_11, share the default Gauss-Kronrod rule of
+    ``n_r = 4`` (five nodes).
+    """
     dz_max = changes.pop("dz_max", 1e-6)
     dz_init = changes.pop("dz_init", min(1e-6, dz_max))
     parent = Simulation.from_capillary(
@@ -99,7 +104,7 @@ def _case(
         trange=60e-15,
         fwhm=2e-15,
         energy=1e-12,
-        modes=1,
+        modes=modes,
         n_r=4,
         n_save=2,
         noise=noise,
@@ -290,6 +295,19 @@ def _pair(case, binding_class=Recording, *, limit=1000, **options):
     return runs
 
 
+@pytest.mark.parametrize("construct", [NumpyRefBackend, native.NativeBackend])
+def test_a_kept_backend_s_second_session_records_its_own_evaluations(construct):
+    problem, request, grid = _case()
+    bound = Recording(tdse_descriptor(problem.route), 2000)
+    backend = construct(problem, request, grid=grid, tdse_binding=bound)
+    try:
+        first, second = (_run(backend, problem, request)[1] for _ in range(2))
+    finally:
+        backend.close()
+    assert first["tdse_projection_extrema"]["accepted_evaluations"] > 0
+    assert second["tdse_projection_extrema"] == first["tdse_projection_extrema"]
+
+
 def _unsourced(case, budget, field, *, work_limit=256):
     """Assert that `field` is far from the run with no source: the comparison holds `F`.
 
@@ -451,9 +469,28 @@ def test_the_startup_evaluation_is_the_reference_s(
 
 
 @pytest.mark.parametrize("formulation", ["interaction", "exponential"])
-def test_the_call_sequence_ledgers_and_metadata_are_the_reference_s(formulation):
+@pytest.mark.parametrize("modes", [2, 3])
+def test_several_modes_start_with_the_reference_s_evaluation(
+    modes, formulation, monkeypatch
+):
+    """Item 1 for HE_11 to HE_1M (SEP 63): the engine hands every mode's column to the
+    host source, column slowest, and takes every mode's source back."""
+    case = _case(formulation, modes=modes, absorber=None)
+    expected = _reference_startup(case, monkeypatch)
+    ours = _native_startup(case)
+    assert ours["field"].shape == (modes * case[0].shape[-1],)
+    np.testing.assert_array_equal(ours["field"], expected["field"])
+    np.testing.assert_array_equal(ours["source"], expected["source"])
+    rows = ours["source"].reshape(modes, -1)
+    assert np.all(np.any(rows != 0, axis=1))
+    assert ours["attempts"] == expected["attempts"] == 1
+
+
+@pytest.mark.parametrize("modes", [1, 2])
+@pytest.mark.parametrize("formulation", ["interaction", "exponential"])
+def test_the_call_sequence_ledgers_and_metadata_are_the_reference_s(formulation, modes):
     """Item 2 on a normal run, PEC: every call in the same order on both."""
-    runs = _pair(_case(formulation))
+    runs = _pair(_case(formulation, modes=modes))
     reference, ours = runs["numpy_ref"], runs["native"]
     assert [call[:2] for call in ours[2].calls] == [
         call[:2] for call in reference[2].calls
@@ -472,7 +509,7 @@ def test_the_call_sequence_ledgers_and_metadata_are_the_reference_s(formulation)
     # The fields the sequences came from, within the per-attempt budget (below).
     budget = ours[0].status.attempts * 16 * EPS
     assert_within(ours[0].fields[-1], reference[0].fields[-1], budget, what="run")
-    _unsourced(_case(formulation), budget, ours[0].fields[-1])
+    _unsourced(_case(formulation, modes=modes), budget, ours[0].fields[-1])
 
 
 def test_a_budget_refusal_stops_both_at_the_same_step_with_the_same_charges():
@@ -489,10 +526,11 @@ def test_a_budget_refusal_stops_both_at_the_same_step_with_the_same_charges():
     assert ours[0].terminal.error.calls == reference[0].terminal.error.calls
 
 
+@pytest.mark.parametrize("modes", [1, 2])
 @pytest.mark.parametrize("binding_class", [Recording, Interrupted])
-def test_a_failed_evaluation_keeps_the_last_accepted_state(binding_class):
+def test_a_failed_evaluation_keeps_the_last_accepted_state(binding_class, modes):
     """Item 3: a provider failure, or a signal at the boundary, before commit."""
-    runs = _pair(_case(), binding_class, fail_evaluation=12)
+    runs = _pair(_case(modes=modes), binding_class, fail_evaluation=12)
     reference, ours = runs["numpy_ref"], runs["native"]
     positions = []
     for run, _, binding, _ in (reference, ours):
@@ -566,14 +604,15 @@ def _held_signal_run(case) -> tuple[float, weakref.ref]:
     return run.terminal.z, weakref.ref(binding)
 
 
-def test_a_held_signal_stops_a_native_evaluation_before_its_commit():
+@pytest.mark.parametrize("modes", [1, 2])
+def test_a_held_signal_stops_a_native_evaluation_before_its_commit(modes):
     """Item 3 and section 6.7: a real SIGTERM inside the session's commit is held, and
     the session's ``interruptible`` scope lets the evaluation's wait raise it.
 
     The closed backend leaves nothing the collector cannot see: the binding, in a
     cycle through the kept exception's traceback, is freed.
     """
-    case = _case()
+    case = _case(modes=modes)
     z, binding = _held_signal_run(case)
     gc.collect()
     assert binding() is None
@@ -652,8 +691,9 @@ def _agreement(case, work_limit):
     return fields["native"], fields["numpy_ref"], ledgers["native"][1]
 
 
+@pytest.mark.parametrize("modes", [1, 3])
 @pytest.mark.parametrize("work_limit", [1, 256])
-def test_eight_steps_agree_within_the_eight_step_budget(work_limit):
+def test_eight_steps_agree_within_the_eight_step_budget(work_limit, modes):
     """Item 4: eight steps, one attempt per call and the production bound.
 
     Without the in-stage absorber's collar the steps reach their cap. Cap and length
@@ -661,7 +701,7 @@ def test_eight_steps_agree_within_the_eight_step_budget(work_limit):
     with no split final step: each one stage of the one-step budget, 16 eps,
     accumulated linearly to 128 eps.
     """
-    case = _case(length=2.0**-24, dz_max=2.0**-27, absorber=None)
+    case = _case(length=2.0**-24, dz_max=2.0**-27, absorber=None, modes=modes)
     ours, reference, attempts = _agreement(case, work_limit)
     # Eight accepted steps; the startup sample is evaluated inside the first.
     assert attempts == 8
@@ -741,8 +781,9 @@ def test_a_tdse_problem_needs_its_binding_and_a_binding_its_problem():
         native.NativeBackend(problem, request, grid=grid)
 
 
-def test_the_memory_ledger_lists_the_host_rows_and_the_binding_s():
-    problem, request, grid = _case()
+@pytest.mark.parametrize("modes", [1, 2])
+def test_the_memory_ledger_lists_the_host_rows_and_the_binding_s(modes):
+    problem, request, grid = _case(modes=modes)
     binding = ManufacturedBinding(tdse_descriptor(problem.route), 10, _law)
     binding.memory_ledger = lambda: {"transport.solprop": 64}
     backend = native.NativeBackend(problem, request, grid=grid, tdse_binding=binding)
@@ -751,8 +792,8 @@ def test_the_memory_ledger_lists_the_host_rows_and_the_binding_s():
     finally:
         backend.close()
     n = problem.grids.n_omega
-    # The field and source rows, each one complex128 spectrum.
-    assert ledger["host_source"] == 2 * 16 * n
+    # The field and source rows, each one complex128 spectrum per mode.
+    assert ledger["host_source"] == 2 * 16 * n * modes
     assert ledger["tdse_transport.solprop"] == 64
 
 

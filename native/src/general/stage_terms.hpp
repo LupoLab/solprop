@@ -71,9 +71,9 @@ struct StageTerms {
   ComplexView2 current, fine, whole, solution, error, stage_phase, stage_inverse, noise;
   ComplexView2 flow_input, flow_lab, flow_drive, general_scaled, general_source;
   ComplexView2 projected, absorber;
-  // A host source's rows (solprop SEP 49), `(1, n_omega)`: the lab-frame field the
-  // entry writes for it, and its source, read in place of the projected response, when
-  // `hosted`.
+  // A host source's rows (solprop SEP 49), `(columns, n_omega)`: the lab-frame field
+  // the entry writes for it, and its source, read in place of the projected response,
+  // when `hosted`.
   ComplexView2 host_spectrum, host_input;
   // solprop SEP 57's radial remainder, `(columns, n_omega)`: the stage input's bins
   // mixed by `F diag(u) F^-1` (`remainder_gather`) and their column factor, which the

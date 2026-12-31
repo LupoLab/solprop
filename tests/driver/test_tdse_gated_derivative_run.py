@@ -282,7 +282,16 @@ def test_the_edge_entry_is_the_last_evaluation_and_keeps_no_history(bindings):
     assert after["edge_norm"] == pytest.approx(
         3 * before["edge_norm"], rel=4 * before["edge_floor"] / before["edge_norm"]
     )
-    assert set(first) == set(second) == {"purpose", "z", "projection"}
+    assert (
+        set(first)
+        == set(second)
+        == {
+            "purpose",
+            "z",
+            "projection",
+            "window_field_share",
+        }
+    )
     assert not any(isinstance(value, list) for value in after.values())
     assert first["z"] < second["z"]
 

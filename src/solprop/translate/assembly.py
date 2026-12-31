@@ -1600,7 +1600,10 @@ def assemble(  # noqa: PLR0912, PLR0915 - one keyword per physics object of a ru
             channel_mask=channel_mask,
             tdse=None
             if tdse is None
-            else TDSESource(descriptor=tdse, current_numerator=current_numerator(grid)),
+            else TDSESource(
+                descriptor=tdse,
+                current_numerator=current_numerator(grid, state.shape[0]),
+            ),
             flux=flux,
             transverse=design,
         ),

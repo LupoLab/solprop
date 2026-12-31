@@ -472,7 +472,8 @@ class NativeBackend:
         """Form a start's load as a fresh backend's (SEP 22 4.7).
 
         The field and the noise realisation (:func:`solprop_native._load.load`) and the
-        Adams record's history and accounting started afresh; the workspace takes the
+        Adams record's history and accounting started afresh, as is the record of TDSE
+        evaluations; the workspace takes the
         load with the run's start (`_run_start`), which puts the stages' collar back
         in, drops the recycled stage and binds no monitor before a session or a timing
         probe goes on from it.
@@ -493,6 +494,8 @@ class NativeBackend:
             self._adams.reset()
             self._adams.begin_run()
         self._low_storage_evaluations = 0
+        if self._host_source is not None:
+            self._host_source.log = tdse_source.EvaluationLog()
         return loaded
 
     def _restore(self, start: Start, loaded: Loaded) -> _Restored:
@@ -1046,7 +1049,7 @@ class NativeBackend:
             # As the reference records them (solprop SEP 49 section 5.1).
             work["atomic_calls"] = dataclasses.asdict(self._tdse_binding.ledger)
             work["tdse_execution"] = dict(self._tdse_binding.metadata())
-            work["tdse_last_evaluation"] = dict(self._host_source.last)
+            work |= self._host_source.log.metadata()
             work["tdse_source"] = tdse_source.source_record(self._problem)
         return {
             **work,
@@ -1173,7 +1176,7 @@ class NativeBackend:
         if self._tdse_binding is not None:
             # The host source's field and source rows (SEP 49), before a run binds
             # them, so that an estimate made before the run counts them.
-            ledger.setdefault("host_source", 2 * 16 * int(self._problem.shape[-1]))
+            ledger.setdefault("host_source", 2 * 16 * math.prod(self._problem.shape))
             ledger |= {
                 f"tdse_{name}": int(size)
                 for name, size in self._tdse_binding.memory_ledger().items()

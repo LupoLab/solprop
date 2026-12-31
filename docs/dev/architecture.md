@@ -73,7 +73,8 @@ and [backends.md](backends.md) record the qualified scope.
 
 **Optional atomic response** ([SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md)).
 A scalar helium `TDSEGasResponse` owns
-the gas nonlinearity. Its immutable specification becomes a `TDSEDescriptor`;
+the gas nonlinearity, over one HE₁₁ mode or HE₁₁ to HE₁ₘ of one capillary (SEP 63), with
+one atom per radial node driven by the field of every mode. Its immutable specification becomes a `TDSEDescriptor`;
 the driver lazily owns native plans and stable radial chunks and passes a narrow
 host binding explicitly to NumPy. The optical march uses Adams. Atomic device
 execution is independent of the optical backend. The native CPU build executes this

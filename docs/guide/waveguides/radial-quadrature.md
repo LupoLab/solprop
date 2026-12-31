@@ -157,13 +157,91 @@ far from full at 33 rows, so fewer rows save little there (1.2–2.2× on the me
 cards); the same budget may be better spent on more rows.
 
 **What the rules refuse.** The field-scale rules need exactly one Marcatili HE₁₁ mode:
-several modes, a higher HE₁ₘ mode, or a mode whose radial profile is not $J_0$ are
+several modes ([below](#several-modes)), a higher HE₁ₘ mode, or a mode whose radial profile is not $J_0$ are
 refused by name, because the field at a node is then no longer one waveform times a
 scale. They have no embedded coarse rule, so the quadrature alarm is off, as with
 `"gauss"`. Their area weights integrate the *source*, not the area: five Gauss nodes'
 weights sum to 0.96 of the core, and integrated quantities such as the ionised inventory
 `species_ionisation_energy` carry that quadrature error and need their own check. The
 Radau rule needs at least four nodes; one node is admitted for `"field_scale"` alone.
+
+## Several modes
+
+With several HE₁ₘ modes the field at a node is a sum of waveforms with different
+profiles, so the nodes differ in shape and not only in scale, and there is no field-scale
+rule. The rule is Gauss or Gauss–Kronrod in $r/a$, and its integrand holds every mode's
+profile. For a cubic response it is a quartic of the profiles. The largest error over all
+combinations of the modes, relative to the largest overlap, falls with the Gauss nodes as
+
+| Modes | 8 nodes | 12 nodes | 16 nodes | 20 nodes | 24 nodes |
+|---|---|---|---|---|---|
+| 2 | $9.3\times10^{-4}$ | $3.8\times10^{-8}$ | $5.5\times10^{-14}$ | rounding | rounding |
+| 3 | $5.0\times10^{-2}$ | $3.2\times10^{-4}$ | $4.6\times10^{-8}$ | $6.0\times10^{-13}$ | rounding |
+| 4 | $1.9\times10^{-1}$ | $1.8\times10^{-2}$ | $1.2\times10^{-4}$ | $3.3\times10^{-8}$ | $1.3\times10^{-12}$ |
+| 6 | $2.3\times10^{-1}$ | $1.7\times10^{-1}$ | $8.8\times10^{-2}$ | $3.6\times10^{-3}$ | $1.7\times10^{-5}$ |
+
+This worst case is an overlap of the highest mode with itself. It is no tolerance for a
+weak mode, nor for an observable with cancellation, and a TDSE current is not a
+polynomial in the field: on one waveform with one mode it needed 15 to 20 Gauss nodes in
+$r/a$ for a sub-percent source.
+
+**For a [TDSE run of four modes](../media/tdse.md#several-modes), start with 8 Gauss nodes for
+scans and 12 for final results.** Take 24 if the weakest mode is itself the result. Each node is an
+atom in every call, so 24 nodes are three times the atoms of 8. Check the observable you
+report on a larger rule at one point of the scan, the most intense one.
+
+These counts come from one case, 5 fs and 1.25 mJ at 800 nm in helium in a 4.05 m capillary of
+265 µm radius, looked at in three ways.
+
+*The output of a whole run,* with the built-in rate model at a uniform 140, 200 and 260 mbar:
+the largest error at the three pressures in the 90–200 nm light leaving the fibre, against
+four modes on 48 nodes. The field error is the relative $L_2$ norm over all modes.
+
+| Modes | Gauss nodes | Energy | Field | Energy in HE₁₄ |
+|---|---|---|---|---|
+| 1 | 48 | 15% | 87% | -- |
+| 2 | 8 | 3.5% | 43% | -- |
+| 3 | 8 | 0.23% | 12% | -- |
+| 4 | 8 | 0.02% | 0.8% | 11% |
+| 4 | 10 | 0.01% | 0.05% | 0.5% |
+| 4 | 12 | < 0.01% | 0.01% | 0.02% |
+
+Leaving modes out costs far more than taking few nodes. HE₁₄ needs more nodes than the rest
+because it varies fastest with radius; it holds less than 0.5% of this light.
+
+*The source at three planes of the 200 mbar run,* with haCC(1) fast, whose current has
+structure in the local intensity that a rate model lacks. The largest difference from a
+64-node rule's, for the source summed over the modes and for the worst single mode, each
+relative to its own norm:
+
+| Gauss nodes | All modes, 90 nm–3.2 µm | All modes, 90–200 nm | Worst mode, 90 nm–3.2 µm | Worst mode, 90–200 nm |
+|---|---|---|---|---|
+| 8 | 1.2% | 2.1% | 4.0% | 5.6% |
+| 12 | 0.5% | 1.4% | 1.5% | 2.4% |
+| 16 | 0.3% | 0.9% | 1.3% | 2.3% |
+| 24 | 0.2% | 0.5% | 0.4% | 0.8% |
+| 32 | 0.1% | 0.4% | 0.5% | 0.9% |
+| 48 | 0.01% | 0.04% | 0.06% | 0.1% |
+
+[SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md)
+records the source ladder; its acceptance test asks for every mode within 1% over the whole
+band and 2% in the ultraviolet and the infrared, which takes 24 nodes. The convergence is not
+steady: at the first plane the worst mode is no better on 16 nodes than on 12.
+
+*The output of a whole haCC run,* with haCC(1) fast and four modes at a peak pressure of
+200 mbar, on a grid of 90 nm–1.6 µm: 8 nodes against 12. No finer rule was run, so this is the
+difference between the two and not the error of either.
+
+| Light leaving the fibre | Energy | Spectrum | Field |
+|---|---|---|---|
+| 90 nm–1.6 µm | −0.01% | 0.08% | 0.34% |
+| 90–200 nm | −0.06% | 0.4% | 0.9% |
+
+The spectrum is summed over the modes and compared by the integral of the absolute
+difference. The source errors above do not add up along the fibre to an error of their own
+size in the total. By mode, the energy in 90–200 nm differs by −0.2%, +1.0%, −0.4% and −11%
+from HE₁₁ to HE₁₄: the total is right on 8 nodes, HE₁₄ alone is not. A step on 12 nodes took
+about 1.3 times as long as on 8 (32 cores of an AMD EPYC 7763 each, on one shared machine).
 
 ## The plasma statistics and the axis
 

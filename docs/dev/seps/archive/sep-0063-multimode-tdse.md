@@ -6,7 +6,7 @@
 | **Title** | The TDSE response over several HE₁ₘ modes of one capillary |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-22) |
-| **Status** | Accepted |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | GPT-6 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, its atomic window and its edge-free source); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the response on native: the host source and the provider worker); [SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0056-argon-tdcis-target.md) (the drive band and the complement policy, whose assembly this SEP runs at several modes); SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
-| **Manual pages** | — |
+| **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0063-multimode-tdse`, stacked on the branch that takes version 2 of the helium haCC presets into [#986](https://github.com/LupoLab/solprop/pull/986); phases 1 to 3 in pull request [#1080](https://github.com/LupoLab/solprop/pull/1080), 2026-12-25 |
+| **Manual pages** | [TDSE response](../../../guide/media/tdse.md#several-modes) (several modes: scope, nodes, walk-off, records), [Radial nodes](../../../guide/waveguides/radial-quadrature.md#several-modes) (the measured counts) |
 
 ## Part I — Proposal
 
@@ -117,7 +117,7 @@ SEP 61's (section 3.4).
 #### 3.1 What `main` does today
 
 At `1949f412` (2026-12-20) the TDSE response is one scalar HE₁₁ mode on a field grid
-([the manual page](../../guide/media/tdse.md), "Scope"):
+([the manual page](../../../guide/media/tdse.md), "Scope"):
 
 - `solprop.translate.tdse_source.admit_tdse` refuses a state whose first two
   dimensions are not `(1, 1)` ("TDSE requires a scalar one-mode field grid"), a mode
@@ -253,7 +253,7 @@ identity holds only in a limit.
 Let $e_m(r)$ be mode $m$'s profile, $N_m$ its normalisation, $U_{qm}=e_m(r_q)/\sqrt{N_m}$
 its normalised value at node $q$ and $A_q$ the rule's area weight. With the modal
 amplitude $a_m(t)$ as a physical time series on the fine lattice, in $\sqrt{\rm W}$
-([conventions](../conventions.md) §4), the field that drives the atom at node $q$ is
+([conventions](../../conventions.md) §4), the field that drives the atom at node $q$ is
 
 $$
 E(r_q,t)=\sum_{m=1}^{M}U_{qm}\,a_m(t).
@@ -366,7 +366,7 @@ exact to $10^{-12}$ in absolute terms while the worst case is $1.2\times10^{-4}$
 **What it does not bound.** The atomic current is not a polynomial in the field. The
 one-mode study behind the field-scale rules found structure of about 2% along
 $\eta^2$ needing 15 to 20 Gauss nodes in $r/a$ for a sub-percent source
-([radial nodes](../../guide/waveguides/radial-quadrature.md)), on one waveform and
+([radial nodes](../../../guide/waveguides/radial-quadrature.md)), on one waveform and
 one SAE setup (#250). Several modes add the modes' radial oscillation and a waveform
 that differs from node to node in shape and not only in scale.
 
@@ -540,7 +540,7 @@ that the two accepted sequences of positions are equal and then compares at equa
 planes, whatever retries or diagnostic calls differ. Equality bit for bit is asserted
 only of copied data and identities (stored maps, row labels, hashes, descriptor
 strings). Anything recomputed, a restart included, is held to a rounding bound
-derived as [testing.md](../testing.md) §3 and SEP 25 require.
+derived as [testing.md](../../testing.md) §3 and SEP 25 require.
 
 | | Test | Quantity and acceptance |
 |---|---|---|
@@ -596,11 +596,11 @@ three quarters of a four-mode run; Q3's atomic runs are production runs.
 
 ### 8. Documentation
 
-- [The TDSE page](../../guide/media/tdse.md): the scope and entry-point statements, a
+- [The TDSE page](../../../guide/media/tdse.md): the scope and entry-point statements, a
   subsection "Several modes" (what is synthesised and projected, one fill, the
   admitted rules and policies, calls per evaluation, walk-off and what the window
   record is and is not, the continuation's role), and the limitations list.
-- [Radial nodes](../../guide/waveguides/radial-quadrature.md): a multimode row with
+- [Radial nodes](../../../guide/waveguides/radial-quadrature.md): a multimode row with
   its measured counts, their fields and the warning that they are one case's.
 - The `from_capillary` docstring; `kernel-contract.md` (the hook's rows);
   `architecture.md` where it says one mode.
@@ -697,7 +697,128 @@ criteria of section 7.3 as written.
 
 ## Part II — Implementation record
 
-*Empty: no phase has started.*
+### Phase 1 — admission and the native rows (2026-12-25)
+
+**What was built.** Section 5 for the native remainder. `translate/tdse_source.py` admits
+HE₁₁ to HE₁ₘ of one untapered capillary with one fill, on a radial Gauss or
+Gauss–Kronrod rule; one mode keeps its own checks and messages. The node synthesis, the
+subtraction, the gate and the projection of `backends/tdse_source.py` already ran over
+nodes and modes, so the source needed no new arithmetic. New there are the per-mode
+comparison with the embedded rule, its extrema over the accepted trials, and the
+window's field share. In the native engine the host source's two rows became one row per
+mode column. The driver records each mode's group delay with the integral the
+capillary's walk-off warning already used, and the archive's context holds the modes'
+profiles and the two maps.
+
+**What was tested.** T1 to T7 and T9 to T11 of section 7.1, on both backends where the
+table says so. One mode is unchanged: a one-mode coupled-channel run has the descriptor
+identity and the configuration hash it had before this branch, and the final field
+stored by the earlier code to the last bit on the machine that wrote it (the test allows
+the rounding bound).
+
+**Differences from Part I.**
+
+- Section 5 says that one mode admits an explicit response density and several do not.
+  `translate/validation.py` already refuses one beside every TDSE response, so nothing
+  was added.
+- The per-mode floors are the source's own rounding floors of that mode, so a mode's
+  relative difference is `null` exactly when its rows cancel to rounding.
+
+### Phase 2 — composition (2026-12-25)
+
+**What was built.** Argon's `optmat_cubic` and `optmat_complement` are admitted at
+several modes, with a drive band. No source code was needed for these or for the
+continuation: each is formed node by node before the projection.
+
+**What was tested.** T8 of section 7.1 with references the test assembles itself: (a) a
+cubic atom in the closing taper, (b) both argon policies with light beyond the band's stop
+and light in a taper, (c) free charges for windows of 40, 60 and 80 fs with HE₁₂ behind
+HE₁₁. T1 was added for the manufactured providers of the single-active-electron model and
+of argon's. SEP 64 is not on `main`, so the joint test of one law at two modes is its to
+add.
+
+### Phase 3 — the node ladder (2026-12-25)
+
+**Q1 is met: 24 Gauss nodes, on rate-model planes.** `scripts/research/sep63_node_ladder.py`
+runs the parent, chooses the planes by the rule of section 7.3, evaluates and scores:
+
+```text
+uv run python scripts/research/sep63_node_ladder.py --output DIR --cache DIR
+```
+
+**The parent** is the built-in rate model on native at 48 Gauss nodes: HE₁₁ to HE₁₄ of a
+265 µm capillary 4.05 m long, a uniform 200 mbar of helium, 5 fs and 1.25 mJ at 800 nm,
+90 nm to 3.2 µm, 82 saved planes. The lossless collar at the grid's long-wavelength end
+removed 1.1e-3 of the launched energy, which the run warns of. Configuration hash
+`27e00d1f4a32`.
+
+| Plane | $z$ | Peak power | Energy in HE₁₁, HE₁₂, HE₁₃, HE₁₄ (µJ) | SHA-256 |
+|---|---|---|---|---|
+| a quarter of the length | 1.00 m | 0.268 TW | 1187, 3.7, 2.1, 0.06 | `b4c999c05c8a` |
+| largest peak power | 2.05 m | 0.396 TW | 1047, 7.7, 4.2, 0.20 | `18857c4fa426` |
+| largest ultraviolet rise | 3.00 m | 0.334 TW | 821, 28, 8.9, 0.92 | `42721d635fc7` |
+
+**The ladder**: haCC(1) fast, version 2, a 60 fs window with its continuation, one call an
+evaluation. An entry is the largest difference from the reference over the total and the
+four modes, all of which are scored everywhere, in percent: whole band / 90–200 nm /
+900 nm–3.2 µm. The criterion is 1 / 2 / 2.
+
+| Nodes | A quarter | Peak power | Ultraviolet rise | Met |
+|---|---|---|---|---|
+| 8 | 1.56 / 2.60 / 1.02 | 3.98 / 5.64 / 1.68 | 3.47 / 5.43 / 1.22 | no |
+| 12 | 0.98 / 1.70 / 0.42 | 1.51 / 2.36 / 0.78 | 0.16 / 0.25 / 0.14 | no |
+| 16 | 1.33 / 2.32 / 0.38 | 0.45 / 0.71 / 0.28 | 0.20 / 0.33 / 0.08 | no |
+| 24 | 0.43 / 0.75 / 0.12 | 0.23 / 0.36 / 0.13 | 0.03 / 0.04 / 0.01 | **yes** |
+| 32 | 0.49 / 0.86 / 0.11 | 0.23 / 0.37 / 0.10 | 0.02 / 0.03 / < 0.01 | yes |
+| 48 | 0.06 / 0.11 / < 0.01 | 0.01 / 0.02 / < 0.01 | < 0.01 | yes |
+
+- **The reference is 64 nodes.** Against 48 the ladder was not yet stable: 32 nodes differed
+  from it by 0.54% at the first plane, where a fifth of the criterion is 0.2%. It was
+  extended by 16 as specified, and 48 against 64 is stable.
+- **The worst mode is HE₁₄** in nearly every entry. The total over modes is within 0.5% at
+  12 nodes and 0.17% at 24.
+- **The convergence is not steady at the first plane**: 16 nodes are worse than 12, and 32 no
+  better than 24. The nodes' escaped norms there lie on one curve for every rule, and the
+  slope of the norm at the window's end oscillates along it, so the rules seem to be
+  resolving a rapid dependence of the atom on the local intensity, not disagreeing about it.
+  This was seen in those records and not tested further.
+- **Scoring.** The $10^{-3}$ of section 7.3 is applied to the source's $L_2$ norm, which
+  scores more than its square would. Nothing fell below either threshold.
+- **The preset.** Every plane exceeds the 2 × 10¹⁴ W/cm² at which version 2's fast variant
+  holds for a pulse of any length, and every call was flagged for it. As an extra beyond
+  Q1, the standard variant was run at 24 nodes on all three planes: the fast one differs from
+  it by at most 1.4e-4, 1.4e-5 and 3.8e-7 at the three planes in any mode and band, far below
+  the ladder's own differences. The limit concerns whole pulses, not these fields.
+
+**Q8 in part.** Seconds a call, mean of the three planes, on 32 cores of an AMD EPYC 7763
+shared with other jobs: 177 for 8 rows, 125 for 12, 170 for 16, 254 for 24, 410 for 32, 369
+for 48 and 476 for 64. An earlier run of the same calls took 77 s for 8 rows and 722 for 64:
+the machine's other load weighs as much as the row count, so treat them as an order. The
+standard variant took 397 s for 24 rows. Set-up was 220 to 420 s with a warm cache, and 440 s
+without one.
+
+**Provenance.** The implementation and the script are at `7bdbe2f8b`, the provider at
+Pyroraptor `31ccce5`, the response's descriptor `cc4737899b1c`. Configuration hashes for 8 to
+64 nodes: `43bd1a1f2010`, `55209063d233`, `c80bb3d3855a`, `7b73066b1226`, `91b5cba0da48`,
+`ca6826e4fcd5`, `5abd88a197d6`. This is the second run of the ladder. The first handed the
+saved planes to the source as true-power amplitudes, without the conversion to the engine's
+own, which the automated review found. That is 3e-6 of the driving spectrum here: the second
+run changed no source by more than 4.3e-5 in any mode and band, and no digit of the table.
+
+**Section 7.2's check passes** with the installed provider: a two-mode run of a small custom
+basis on three nodes, stopped at three calls and resumed to five, on both backends, agrees
+at equal planes within 10⁻⁹. It is a test (`tests/driver/test_tdse_hacc_installed.py`), which
+CI skips for want of the provider.
+
+**Not done here**, and moved to [#246](https://github.com/LupoLab/solprop/issues/246) with
+their criteria: Q1 on planes of a real-atom parent, Q2 to Q6, and Q8 in production runs. The
+count is therefore for these fields, this preset and this window, and for a source at a
+plane, not for a propagated spectrum.
+
+**Completion.** Both backends run the feature, and share the module that forms the source;
+section 7.1's tests and section 7.2's check compare them. Section 12's Q6, a rule in the area
+coordinate, is [#1076](https://github.com/LupoLab/solprop/issues/1076). This SEP is merged
+with the pull requests it is stacked on, #1079 and #986.
 
 ## Part III — History
 
@@ -727,6 +848,19 @@ criteria of section 7.3 as written.
   coordinate) stays with its recommendation: an issue. Accepted.
 - 2026-12-24: Q1 of section 12 reworded before the merge, at the maintainer's
   instruction: #1029 had been merged into #986's branch, so the base is #986.
+- 2026-12-25: Implemented in pull request #1080. The gate of section 12's Q2 is met (Part II,
+  Phase 3). Status set to Final, the remaining checks moved to #246, and this document moved
+  to the archive; merging the pull request is the maintainer's approval.
+- 2026-12-25: The automated review of pull request #1080 raised three points, all right and
+  all corrected there. The group-delay record took the frame's slope at the grid's reference
+  frequency, which is wrong for a frame with a reference of its own. The record of
+  evaluations outlived a session on a backend kept for another.
+  The node ladder's script did not convert its saved planes to the engine's amplitude, and
+  the ladder was run again (Part II, Phase 3).
+- 2026-12-30: The haCC basis record gained a field for haCC(5)'s excited-ion channels
+  (#1079), so every haCC identity moved. The hashes of Part II are those of the commit it
+  names; no numbers changed. The radial-nodes guide now separates the counts for a
+  propagated result (8 to 12 nodes) from this SEP's gate (24, for every mode's source).
 
 ### AI review — 2026-12-22
 

@@ -171,9 +171,7 @@ class StageSource:
         self._raman_kernel: Complex[np.ndarray, "... n_omega_doubled"] | None = None
         self._raman_transforms = 0
         self._alarm = math.nan
-        self._tdse_last_purpose: TDSEPurpose | None = None
-        self._tdse_last_z: float | None = None
-        self._tdse_last_projection: dict[str, object] | None = None
+        self.tdse_log = tdse_source.EvaluationLog()
 
     @property
     def alarm(self) -> float:  # numpydoc ignore=RT01
@@ -198,15 +196,6 @@ class StageSource:
     def spatial_absorber_bytes(self) -> int:  # numpydoc ignore=RT01
         """The radial collar's matrix size, which the memory ledger names."""
         return self._spatial_absorber.nbytes
-
-    @property
-    def tdse_last_evaluation(self) -> dict[str, object]:  # numpydoc ignore=RT01
-        """The bound TDSE response's last evaluation: purpose, position, projection."""
-        return {
-            "purpose": self._tdse_last_purpose,
-            "z": self._tdse_last_z,
-            "projection": self._tdse_last_projection,
-        }
 
     def close(self) -> None:
         """Release the caches. Idempotent."""
@@ -381,8 +370,12 @@ class StageSource:
                 fields, result, problem, bundle
             ),
         )
-        self._tdse_last_purpose, self._tdse_last_z = purpose, bundle.z1
-        self._tdse_last_projection = projection
+        self.tdse_log.evaluated(
+            purpose,
+            bundle.z1,
+            projection,
+            tdse_source.window_field_share(problem, lab, fields),
+        )
         return stage_output(
             source,
             np.ones_like(source),

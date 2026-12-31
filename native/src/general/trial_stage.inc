@@ -433,21 +433,24 @@ void GeneralWorkspace::bind_host_source(std::shared_ptr<HostSource> source) {
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   throw BackendRefusal("a host source runs on the native CPU build only");
 #else
-  if (general_ || problem_.has_transverse_grid() || problem_.n_columns() != 1 ||
+  if (general_ || problem_.has_transverse_grid() || problem_.dims.n_pol_state != 1 ||
       problem_.dims.family != FieldFamily::field_real)
-    throw BackendRefusal("a host source takes one real-field column of a modal route");
+    throw BackendRefusal(
+        "a host source takes the real fields of a modal route in one polarisation");
+  // One row per mode column, the column slowest and contiguous as the host reads it.
+  const auto columns = problem_.n_columns();
   const auto n = problem_.dims.n_omega;
-  host_input_ = ComplexView2("solprop_native.host_source.field", 1, n);
-  host_spectrum_ = ComplexView2("solprop_native.host_source.spectrum", 1, n);
+  host_input_ = ComplexView2("solprop_native.host_source.field", columns, n);
+  host_spectrum_ = ComplexView2("solprop_native.host_source.spectrum", columns, n);
   host_source_ = std::move(source);
 #endif
 }
 
 // solprop SEP 49: the stage core of a host source. The stage's entry kernel left the
-// lab-frame field, unscaled and with any noise added, in the host source's field row
+// lab-frame field, unscaled and with any noise added, in the host source's field rows
 // (`StageTerms::combine`); the in-stage absorber is formed from the modal time field
 // as on every route; and the host evaluates the source from the thread that called the
-// march, outside every parallel region, into the row the finish reads. Both rows are
+// march, outside every parallel region, into the rows the finish reads. Both are
 // host memory on the CPU builds that admit a host source. Host builds only.
 void GeneralWorkspace::host_core() {
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
@@ -462,13 +465,14 @@ void GeneralWorkspace::host_core() {
   }
   // The entry kernel's row and the absorber's work, on every instance, are done.
   Kokkos::fence("solprop_native.host_source.entry");
-  const auto n = problem_.dims.n_omega;
   // Kokkos::complex<double> and std::complex<double> share one layout, two doubles.
   static_assert(sizeof(Complex) == sizeof(std::complex<double>));
   const std::span<const std::complex<double>> field(
-      reinterpret_cast<const std::complex<double>*>(host_input_.data()), n);
+      reinterpret_cast<const std::complex<double>*>(host_input_.data()),
+      host_input_.size());
   const std::span<std::complex<double>> source(
-      reinterpret_cast<std::complex<double>*>(host_spectrum_.data()), n);
+      reinterpret_cast<std::complex<double>*>(host_spectrum_.data()),
+      host_spectrum_.size());
   host_source_->evaluate(field, host_z_, host_purpose_, source);
 #endif
 }

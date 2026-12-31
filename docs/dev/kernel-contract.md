@@ -1265,13 +1265,15 @@ from the thread that called `advance`, outside every parallel region, holding th
 interpreter lock for each. `begin(cost)` reserves an attempt's calls after the march's
 budget check; `evaluate(field, z, purpose, out)` receives, read-only, the lab-frame
 spectrum the engine would hand its own source pass, unscaled and with any noise added,
-which the stage's entry kernel writes into the hook's field row, and writes `F`, the projected source before the
+which the stage's entry kernel writes into the hook's field rows, and writes `F`, the projected source before the
 spectral collar, which the shared assembly (`solprop.backends.tdse_source`) forms as
 the reference does; `end(outcome)` records an accepted or rejected attempt after its
 decision, and after its commit for an accepted one, then releases the reservation, and
 an attempt that leaves before a decision only releases it. The engine's own response
 pass does not run; its stage finish applies the spectral collar, the in-stage absorber
-and the propagator. The hook's two rows, the field and `F`, are allocated when it is
+and the propagator. The hook's field and `F` are one row each per mode column, `(n_modes,
+n_omega)` with the column slowest (the TDSE route carries HE₁₁ to HE₁ₘ in one
+polarisation, SEP 63); they are allocated when it is
 bound, handed to it in place, and listed as `host_source` in the memory ledger. An exception in an entry point is kept on the
 Python side and reported to the march as a host failure: before the commit the
 attempt is abandoned, after it the committed attempt is returned with the failure,
