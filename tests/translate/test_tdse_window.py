@@ -9,6 +9,7 @@ The binding's slicing, padding and causal-stopping checks are in
 """
 
 import dataclasses
+import hashlib
 import json
 import math
 
@@ -22,6 +23,8 @@ from solprop.exceptions import TranslationError
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import TDSEAtomicWindow
 from solprop.translate.tdse import (
+    CONTINUATION_RECORD,
+    CONTINUATION_WEIGHT_ERROR,
     TDSEDescriptor,
     lattice_times,
     resolve_atomic_window,
@@ -94,11 +97,14 @@ def test_window_on_non_aligned_bounds_and_wider_references():
         )
         assert window.t_s >= -duration / 2 > window.t_s - _GRID.dt_fine
         assert window.t_e <= duration / 2 < window.t_e + _GRID.dt_fine
+    # The held source: a continued window must lie inside the collar's plateau.
     narrow = TDSEDescriptor.from_response(
-        hacc_response(atomic_window=TDSEAtomicWindow(60e-15)), _GRID
+        hacc_response(atomic_window=TDSEAtomicWindow(60e-15, continuation="none")),
+        _GRID,
     )
     wide = TDSEDescriptor.from_response(
-        hacc_response(atomic_window=TDSEAtomicWindow(100e-15)), _GRID
+        hacc_response(atomic_window=TDSEAtomicWindow(100e-15, continuation="none")),
+        _GRID,
     )
     assert narrow.identity != wide.identity
     lattices = [
@@ -161,3 +167,128 @@ def test_descriptor_gate_is_read_only_and_cached_per_configuration():
     window = descriptor.atomic_window
     assert window is not None
     assert_array_equal(gate, window.gate_values(_GRID.t_fine))
+
+
+def _continued(duration=40e-15, taper=5e-15):
+    """Return a haCC response whose window continues the escaped electrons."""
+    return hacc_response(
+        atomic_window=TDSEAtomicWindow(duration, taper, "escaped_electrons")
+    )
+
+
+@pytest.mark.parametrize(
+    ("duration", "taper"),
+    [(40e-15, 2e-15), (40e-15, 5e-15), (60e-15, 5e-15), (60e-15, 10e-15)],
+)
+def test_continuation_weight_completes_the_squared_gate(duration, taper):
+    """SEP 60 T3: ``g^2 + c = g_L`` from the window's centre, and ``c = 0`` before.
+
+    The window lies inside the collar's plateau, so ``g_L`` is exactly one wherever
+    the gate is not zero and the sum rounds once: ``fl(1 - g^2) + g^2`` is within one
+    ulp of one. After the window the weight is the collar itself, bitwise.
+    """
+    descriptor = TDSEDescriptor.from_response(_continued(duration, taper), _GRID)
+    assert descriptor.continuation == "escaped_electrons"
+    weight, gate = descriptor.continuation_weight(), descriptor.source_gate()
+    assert weight is not None and gate is not None
+    assert not weight.flags.writeable and descriptor.continuation_weight() is weight
+    times, collar = _GRID.t_fine, _GRID.t_window_fine
+    leading, plateau = times < 0, gate == 1
+    assert np.any(plateau) and np.all(weight[leading | plateau] == 0)
+    trailing = ~leading
+    inside = trailing & (gate > 0)
+    assert np.all(collar[inside] == 1)
+    assert_allclose(
+        gate[inside] ** 2 + weight[inside], 1.0, rtol=0, atol=np.finfo(float).eps
+    )
+    after = trailing & (gate == 0)
+    assert np.any(after) and np.any(collar[after] < 1)
+    assert_array_equal(weight[after], collar[after])
+    # The weight rises monotonically through the trailing taper.
+    assert np.all(np.diff(weight[inside]) >= 0)
+    # On the lattice refined twofold the even samples are the fine lattice's.
+    refined = descriptor.continuation_weight(2)
+    assert refined is not None and refined.shape == (2 * _GRID.n_to,)
+    assert not refined.flags.writeable
+    assert_array_equal(refined[0::2], weight)
+    assert np.all((refined >= 0) & (refined <= 1))
+    # Its rounding bound covers the samples after the plateau and no others.
+    bound = descriptor.continuation_weight_error()
+    assert bound is not None and not bound.flags.writeable
+    window = descriptor.atomic_window
+    assert window is not None
+    late = times > window.gate[2]
+    assert np.all(bound[late] == CONTINUATION_WEIGHT_ERROR)
+    assert np.all(bound[~late] == 0) and np.all(weight[~late] == 0)
+
+
+def test_the_continuation_is_recorded_and_enters_the_identity():
+    held = TDSEDescriptor.from_response(
+        hacc_response(atomic_window=TDSEAtomicWindow(40e-15, continuation="none")),
+        _GRID,
+    )
+    continued = TDSEDescriptor.from_response(_continued(), _GRID)
+    full = TDSEDescriptor.from_response(hacc_response(atomic_window=None), _GRID)
+    assert held.identity != continued.identity
+    records = [json.loads(one.configuration_json) for one in (held, continued, full)]
+    assert records[0]["lattice"]["continuation"] is None
+    assert records[1]["lattice"]["continuation"] == CONTINUATION_RECORD
+    assert "continuation" not in records[2]["lattice"]
+    assert records[0]["response"]["atomic_window"]["continuation"] == "none"
+    assert (
+        records[1]["response"]["atomic_window"]["continuation"] == "escaped_electrons"
+    )
+    for one in (held, full):
+        assert one.continuation == "none" and one.continuation_weight() is None
+        assert one.continuation_weight_error() is None
+    # The identity is stable: the same declaration resolves to the same descriptor.
+    assert TDSEDescriptor.from_response(_continued(), _GRID).identity == (
+        continued.identity
+    )
+
+
+@pytest.mark.parametrize("duration", [70e-15, 100e-15])
+def test_a_continued_window_must_lie_inside_the_collar_plateau(duration):
+    """SEP 60 section 5: the new rule; the held source keeps the same window."""
+    with pytest.raises(TranslationError, match="inside the plateau"):
+        TDSEDescriptor.from_response(_continued(duration), _GRID)
+    TDSEDescriptor.from_response(
+        hacc_response(atomic_window=TDSEAtomicWindow(duration, continuation="none")),
+        _GRID,
+    )
+    # The default is the continued source, so it is refused in the same way.
+    with pytest.raises(TranslationError, match="inside the plateau"):
+        TDSEDescriptor.from_response(
+            hacc_response(atomic_window=TDSEAtomicWindow(duration)), _GRID
+        )
+
+
+@pytest.mark.parametrize(
+    "mutation", ["unresolved", "dropped", "relabelled", "added", "widened"]
+)
+def test_a_descriptor_refuses_a_tampered_continuation(mutation):
+    descriptor = TDSEDescriptor.from_response(_continued(), _GRID)
+    if mutation == "added":
+        descriptor = TDSEDescriptor.from_response(
+            hacc_response(atomic_window=TDSEAtomicWindow(40e-15, 5e-15, "none")),
+            _GRID,
+        )
+    record = json.loads(descriptor.configuration_json)
+    if mutation == "unresolved":
+        record["response"]["atomic_window"]["continuation"] = None
+    elif mutation == "dropped":
+        del record["lattice"]["continuation"]
+    elif mutation == "relabelled":
+        record["lattice"]["continuation"]["field"] = "whole"
+    elif mutation == "added":
+        record["lattice"]["continuation"] = dict(CONTINUATION_RECORD)
+    else:
+        # A collar whose plateau no longer holds the window.
+        record["lattice"]["time_collar"]["one_high"] = 10e-15
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(TranslationError, match="invalid"):
+        dataclasses.replace(
+            descriptor,
+            configuration_json=encoded,
+            identity=hashlib.sha256(encoded.encode()).hexdigest(),
+        )

@@ -212,6 +212,17 @@ def test_results_own_every_array_and_keep_unscaled_sources():
     assert native.third_order_current is None
     compact = _result(third_order_dipole=None)
     assert compact.third_order_dipole is None
+    # The escaped norm is optional and owned like the currents (SEP 60).
+    assert result.escaped_norm is None
+    norm = np.linspace(-1e-13, 1e-3, 12).reshape(3, 4)
+    escaped = _result(escaped_norm=norm)
+    norm[:] = -99
+    assert escaped.escaped_norm is not None
+    assert_array_equal(
+        escaped.escaped_norm, np.linspace(-1e-13, 1e-3, 12).reshape(3, 4)
+    )
+    assert escaped.escaped_norm.flags.owndata
+    assert not escaped.escaped_norm.flags.writeable
 
 
 def test_result_refuses_invalid_rows_shapes_missing_orders_and_nonfinite_values():
@@ -229,6 +240,10 @@ def test_result_refuses_invalid_rows_shapes_missing_orders_and_nonfinite_values(
         _result(shadow_orders=(1,), third_order_current=None)
     with pytest.raises(BackendError, match="nonfinite"):
         _result(total_current=np.full((3, 4), np.nan))
+    with pytest.raises(BackendError, match="escaped_norm must be float64 with shape"):
+        _result(escaped_norm=np.zeros((3, 3)))
+    with pytest.raises(BackendError, match="escaped_norm contains nonfinite"):
+        _result(escaped_norm=np.full((3, 4), np.inf))
     with pytest.raises(BackendError, match="identities"):
         _result(input_identity="")
 
@@ -460,7 +475,7 @@ def _expected_descriptor_json(response, refined):
     assert record["drive_band"] is None
     assert record["cubic_ratio"] is None
     record = {
-        "schema": "solprop.tdse-descriptor.v6",
+        "schema": "solprop.tdse-descriptor.v7",
         "response": record,
         "setup": {
             "initial_l": 0,
@@ -586,22 +601,32 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
         )
 
 
-# The identities and response-record digests of three native descriptors in the
-# version-6 layout, pinned so that any later change to either layout is a deliberate
-# one. Version 6 added ``drive_band`` and ``cubic_ratio``, recorded at their defaults,
-# so both digests of every descriptor changed with them (a listed break).
+# The identities and response-record digests of five native descriptors, pinned so
+# that any later change to either layout is a deliberate one. Version 6 added
+# ``drive_band`` and ``cubic_ratio``, recorded at their defaults, so both digests of
+# every descriptor changed with them (a listed break). The two ``_default`` cases
+# leave the window's continuation unset: it resolves to the continued source
+# (SEP 60), whose digests differ from the held source's beside them.
 _PINNED = {
     "sae_collar": (
-        "94bc62f4bbe14a36364d842264bac4e5642a0ec51929f44e069329c58a55d421",
+        "36b4e2ad47bdd3ea5cd8ee18c0682348a26eca7afd92cdf6507745858bd4df77",
         "259a0bf73fbe422163eea472f2c5b431b59bef6f0eb1f5984d529092539c9231",
     ),
     "sae_window": (
-        "3563b3129c8ed1d42ee623d322835272485ad6969b5e11f46a6de9fbfd2e34db",
-        "324eb0e326843de602473d8ec1cf02a2d7f5f00b33b5b2cc70cab88fe3c92742",
+        "f30902dab8628126f1498712284f58665be50d5108a440a6c2002ac246c01941",
+        "35d9ce86dfbc5cc89550344e9763b5978c4528d19c2720d7c47cf449806f19bf",
     ),
     "hacc_window": (
-        "aa41ca0869621564cb7bf56da56c6acc1bedaa19b2533ca3c677a34bc68efbe6",
-        "3e1da8aad916f2e0d443ccc9f25ca1d0ebe4fd6496bffc8006501b70ae0a6ccd",
+        "0568762753afc69c0c7c3018dbbaaf26ae96d63b0e5cd1365270279416d202ed",
+        "a5e8bf66536f307c3867d53dd97d43f93d94fd66d15273a382088082dc61bfaf",
+    ),
+    "sae_window_default": (
+        "b405fdb0836aa265d89234169e7c818e5a7f1879217ae37e79d2c85db47959bf",
+        "a1e8fc7f66cad3237541486cdde6783baca879b2e3f01bffe4c09eaf9348e66b",
+    ),
+    "hacc_window_default": (
+        "05555580090b17d6a7577c7652a3d2d65fd93ab4326840f55caba30bad34debb",
+        "7cda52dccbf2fb96763574b191d0f01915c27ee37103162e0ecca9116b0eb9a2",
     ),
 }
 
@@ -616,9 +641,18 @@ def test_native_descriptors_keep_their_pinned_identities(grid, response, kind):
     declared = {
         "sae_collar": native,
         "sae_window": dataclasses.replace(
-            native, atomic_window=TDSEAtomicWindow(40e-15, 5e-15)
+            native, atomic_window=TDSEAtomicWindow(40e-15, 5e-15, "none")
         ),
         "hacc_window": hacc_response(
+            preset_basis(1),
+            sampling=TDSESampling(4),
+            atomic_window=TDSEAtomicWindow(40e-15, 5e-15, "none"),
+        ),
+        # The default continuation, which is the continued source (SEP 60).
+        "sae_window_default": dataclasses.replace(
+            native, atomic_window=TDSEAtomicWindow(40e-15, 5e-15)
+        ),
+        "hacc_window_default": hacc_response(
             preset_basis(1),
             sampling=TDSESampling(4),
             atomic_window=TDSEAtomicWindow(40e-15, 5e-15),
@@ -654,7 +688,7 @@ def test_a_windowed_descriptor_round_trips_each_response_kind(grid, response, ki
         )
     descriptor = TDSEDescriptor.from_response(declared, grid)
     record = json.loads(descriptor.configuration_json)
-    assert record["schema"] == "solprop.tdse-descriptor.v6"
+    assert record["schema"] == "solprop.tdse-descriptor.v7"
     assert descriptor.gated
     assert _response_from_json(descriptor.configuration_json) == declared
     assert descriptor.response == declared
@@ -690,7 +724,7 @@ def test_a_windowed_descriptor_round_trips_each_response_kind(grid, response, ki
 def test_unwindowed_hacc_descriptor_keeps_the_grid_collar_as_its_gate(grid):
     descriptor = _hacc_descriptor(grid, atomic_window=None)
     record = json.loads(descriptor.configuration_json)
-    assert record["schema"] == "solprop.tdse-descriptor.v6"
+    assert record["schema"] == "solprop.tdse-descriptor.v7"
     assert descriptor.gated
     assert descriptor.atomic_window is None and descriptor.source_gate() is None
     assert "atomic_window" not in record["lattice"]

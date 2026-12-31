@@ -72,6 +72,7 @@ __all__ = [
     "TDSEArchiveError",
     "TDSEConsistencyError",
     "TDSEConsistencyWarning",
+    "TDSEContinuationWarning",
     "TDSECostWarning",
     "TDSEDomainWarning",
     "TDSEUnqualifiedModelWarning",
@@ -703,6 +704,10 @@ class TDSEDomainWarning(SolpropWarning):
 
 class TDSEConsistencyWarning(SolpropWarning):
     """A haCC weak-field linear check warned, or was skipped at the caller's request."""
+
+
+class TDSEContinuationWarning(SolpropWarning):
+    """A continued TDSE source's window ends before ionisation has (SEP 60)."""
 
 
 class TDSEUnqualifiedModelWarning(SolpropWarning):

@@ -27,6 +27,7 @@ from solprop.exceptions import (
 )
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import (
+    TDSEAtomicWindow,
     TDSEBasis,
     TDSECalibration,
     TDSEExecution,
@@ -85,6 +86,11 @@ class _Full(SimpleNamespace):
 
 class _Compact(SimpleNamespace):
     pass
+
+
+def _norm(fields):
+    """A manufactured escaped norm in [0, 1): a contract oracle, not an atom."""
+    return np.abs(fields) / (1 + np.abs(fields))
 
 
 class _Handle:
@@ -148,8 +154,11 @@ class _Plan(_Handle):
             }
             raw = _Full(
                 **common,
+                outside=_norm(fields),
                 plasma=SimpleNamespace(
-                    total_current=total, neglected_current_bound=np.zeros_like(fields)
+                    radius=1e-9,
+                    total_current=total,
+                    neglected_current_bound=np.zeros_like(fields),
                 ),
                 shadow=SimpleNamespace(
                     orders=orders, component=lambda name, order: components[name, order]
@@ -164,6 +173,8 @@ class _Plan(_Handle):
                     [first] if orders == (1,) else [first, third], axis=1
                 ),
                 neglected_current_bound=np.zeros_like(fields),
+                escaped_norm=_norm(fields),
+                escaped_radius=1e-9,
             )
         if self.provider.failure == "row":
             raw.valid[0, -1] = False
@@ -324,7 +335,11 @@ def _basis():
     return TDSEBasis("contract-test", (0.0, 1e-9), (4,), 3, 1e-17, source="synthetic")
 
 
-def _descriptor(model: TDSEKerrModel = "optmat_cubic", basis: TDSEBasis | None = None):
+def _descriptor(
+    model: TDSEKerrModel = "optmat_cubic",
+    basis: TDSEBasis | None = None,
+    window: TDSEAtomicWindow | None = None,
+):
     basis = _basis() if basis is None else basis
     response = TDSEGasResponse(
         "helium",
@@ -342,6 +357,7 @@ def _descriptor(model: TDSEKerrModel = "optmat_cubic", basis: TDSEBasis | None =
         ),
         TDSESampling(),
         cubic_scale=1.5 if model == "tdse_shadow" else None,
+        atomic_window=window,
     )
     return TDSEDescriptor.from_response(response, _GRID)
 
