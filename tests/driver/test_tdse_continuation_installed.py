@@ -8,8 +8,9 @@ Skipped unless Pyroraptor is importable. The check runs in a subprocess, as the 
 installed-provider tests do. For a small haCC(1) basis and the tiny argon TDCIS basis
 it makes one call of a continued, windowed source through the binding and the same
 rows on the provider itself: the norm must reach the source as the provider returned
-it, zero outside the window, and the provider's radius must be the one the basis
-implies. It qualifies nothing about the atomic physics.
+it, within the rounding of the two evaluations, zero outside the window, and the
+provider's radius must be the one the basis implies. It qualifies nothing about the
+atomic physics.
 
 The haCC basis is the tiny one extended to 24 bohr, with its closure sphere at
 16 bohr. On the tiny basis itself the sphere lies at 2 bohr, inside the atom, where the
@@ -22,7 +23,11 @@ import subprocess
 import sys
 
 import pytest
-from tests.driver.test_tdse_hacc_installed import _environment, _provider_installed
+from tests.driver.test_tdse_hacc_installed import (
+    _environment,
+    _march_bound,
+    _provider_installed,
+)
 
 from solprop.driver.tdse import ESCAPE_RADIUS_TOLERANCE
 
@@ -49,6 +54,11 @@ grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
 t = grid.t_fine
 provider = _pyroraptor._load_provider()
 window = TDSEAtomicWindow(8e-15, 1e-15, "escaped_electrons")
+
+
+def departure(actual, expected):
+    # The largest difference as a fraction of the reference's peak.
+    return float(np.max(np.abs(actual - expected)) / np.max(np.abs(expected)))
 
 
 def call(response, amplitude):
@@ -80,10 +90,11 @@ def call(response, amplitude):
     return {
         "continuation": descriptor.continuation,
         "shape": list(norm.shape),
-        "same": bool(np.array_equal(norm[:, span], direct.escaped_norm)),
-        "current": bool(
-            np.array_equal(result.total_current[:, span], direct.total_current)
-        ),
+        "apart": [
+            departure(norm[:, span], direct.escaped_norm),
+            departure(result.total_current[:, span], direct.total_current),
+        ],
+        "steps": max(int(one["steps"]) for one in plans.values()),
         "outside": float(np.max(np.abs(norm[:, outside]))),
         "range": [float(np.min(norm)), float(np.max(norm))],
         "last": [float(x) for x in norm[:, record.last]],
@@ -141,9 +152,9 @@ def test_installed_provider_s_escaped_norm_reaches_a_continued_source_unchanged(
         assert record["shape"] == [2, 64]
         assert record["closed"] and all(record["closed"])
         # The binding hands the provider the gated rows of the window and returns
-        # what the provider returns, so with one thread count the comparison is of
-        # bits.
-        assert record["same"] and record["current"]
+        # what the provider returns: the same march evaluated twice with one thread
+        # count, so the norm and the current agree within the march's rounding.
+        assert max(record["apart"]) <= _march_bound(record["steps"])
         assert record["outside"] == 0.0
         # The stronger row frees more of the atom than the row at half its field.
         assert record["last"][0] > record["last"][1] > 0

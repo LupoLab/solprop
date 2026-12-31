@@ -287,7 +287,7 @@ In a propagation the term makes the result less dependent on the window, or leav
 that dependence where it was. Each model was propagated over a capillary segment with
 two windows, with the held and with the continued source, and the exit spectra
 compared: argon TDCIS over the segment of
-[SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0056-argon-tdcis-target.md),
+[SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0056-argon-tdcis-target.md),
 and the two helium models over the last 8 cm of the helium capillary of the
 research settings below, on a time grid wide enough for the longer window. Each cell
 is the relative difference of the two exit spectra over the band / in the
@@ -381,7 +381,10 @@ is refused. A preset supplies its basis, its atomic step with the time stepper i
 record.
 
 The variants differ in the largest angular momentum of the active electron: 90, or 50 for
-the fast one, which takes about half the time with haCC(5). Both are qualified for an
+the fast one. The standard haCC(5) preset keeps only 40 on the channels whose ion is
+excited (`HaccBasis.excited_order`), which hold little of the freed electron, so it is as
+fast as the fast one: **use the standard variant with haCC(5).** With haCC(1), which has no
+such channels, the fast one takes less time. Both are qualified for an
 800 nm drive below the helium threshold, whole pulses of 5 to 25 fs, up to
 $8\times10^{14}$ W/cm² for the standard variant and $2\times10^{14}$ W/cm² for the fast one.
 **Beyond its limit the fast variant depends on the pulse's shape as well as its
@@ -497,9 +500,9 @@ several modes on both backends:
 ```text
 simulation = Simulation.from_capillary(
     265e-6, 4.05, "He", fill, wavelength=800e-9, fwhm=5e-15, energy=1.25e-3,
-    modes=4, radial_rule="gauss", n_r=24, noise=None,
+    modes=4, radial_rule="gauss", n_r=12, noise=None,
     trange=60e-15, wavelength_limits=(9e-8, 3.2e-6),
-    tdse=response, tdse_execution=TDSEExecution(max_batch_rows=24),
+    tdse=response, tdse_execution=TDSEExecution(max_batch_rows=12),
 )
 ```
 
@@ -530,7 +533,8 @@ Two things are yours to check.
 of the local field, and the run cannot certify it: a result is converged in nodes only
 when the observable has been shown not to move on a larger rule. [Radial
 nodes](../waveguides/radial-quadrature.md#several-modes) gives counts measured on one
-four-mode case, where 24 nodes were needed. A
+four-mode case: start with 8 Gauss nodes for scans and 12 for final results, and take 24
+if the weakest mode is itself the result. A
 Gauss–Kronrod rule adds an indicator at no atomic cost: the embedded Gauss rule's
 projection of the same node currents, compared mode by mode in the last-evaluation
 diagnostic. The run's `tdse_projection_extrema` keeps each mode's largest relative
@@ -613,7 +617,8 @@ and a largest angular momentum of 30.
 
 The provider's qualification is of the atom's numerics for that one quantity. It
 says nothing of how well TDCIS describes argon, and this package's own checks of the
-route in a propagation are not complete. Treat a result as a model study.
+route in a propagation are one segment at one pressure and pulse energy
+([below](#the-demonstration-segment)). Treat a result as a model study.
 
 The route needs a Pyroraptor that has that preset and reports its closure as
 `total_current_closed`. No release has them yet: the provider is built from source,
@@ -1010,6 +1015,60 @@ provider measures the coefficient for wavelengths from 400 nm to 1,600 nm: a run
 this policy at a reference wavelength outside that range is refused before any
 provider call, and needs `enforce=False`, which also skips the linear check.
 
+### The demonstration segment
+
+The route has been run over one segment: a 113 µJ, 800 nm pulse over the last
+1.4 m of a 2.6 m hollow fibre of 125 µm core radius filled with 42.7 mbar of
+argon, from a plane before its compression point to the exit, on a grid with a 125 nm limit and the
+[drive band](#the-drive-band), with the provider's preset, six rows, a 60 fs
+[atomic window](#the-atomic-window) with the continued source and the
+[cubic complement](#the-cubic-complement). Thirteen more runs changed one
+setting each, or the window together with the continued source. The measure is the largest change over the saved planes, in the field's
+relative norm and in the energy between 120 and 260 nm, set against the difference
+between the argon run and a run with the default ionisation rate: 0.65 in the
+field, and 2.9% of the pulse energy in that band, each the largest over the planes.
+A change below one fifth of that difference was the criterion.
+
+| Changed | Field | Energy, of the difference from the default rate |
+|---|---|---|
+| Box, 80 to 120 bohr | 0.2% | 0.4% |
+| Absorber's infinite order, 16 to 24 | 0.05% | 0.1% |
+| Gauge radius, 16 to 24 bohr | 2.0% | 0.1% |
+| Spectral cut and step, 1.2 times the steps | 0.001% | below 0.001% |
+| Rows, six to eight | 0.1% | 0.1% |
+| Drive band, pass and stop from 137 and 124.5 nm to 145 and 131 nm | 1.0% | 2.7% |
+| Window, 40 or 80 fs for 60 fs | 1.7%, 1.2% | below 0.1% |
+| Window without the continued source, 40 or 80 fs | 22%, 19% | below 0.1% |
+| Hartree-Fock for the measured thresholds | 9.2% | 27% |
+
+The tolerance of the step controller, halved, changes the field by 0.2% and the
+energy by 0.6% on these measures. A change below that is not resolved: the box,
+the infinite order, the cut and the rows on both measures, and the energy for the
+gauge radius and the window.
+
+- **What passes.** Every setting but the thresholds, the window with the continued
+  source included, is below the criterion on both measures.
+- **The window needs the continued source.** Without it a 40 or an 80 fs window
+  changes the exit field by a fifth.
+- **The thresholds are the route's accuracy.** With Hartree-Fock thresholds in
+  place of the measured ones the energy between 120 and 260 nm at the exit changes
+  by 14%, which is as much as the argon run differs there from the run with the
+  default rate. That is a property of the model, not of its numerics.
+- **The balance of the source's work was not closed.** Summed over the segment
+  the work is 0.5% from the change of the pulse energy relative to a run without
+  the atom. The comparison did not account for the different linear loss of the
+  two spectra, to which a rough estimate attributes most of the 0.5%. The
+  tolerance the check set, the energy error of a relaunch ($9\times10^{-7}$), was
+  missed by three orders of magnitude
+  ([#1072](https://github.com/LupoLab/solprop/issues/1072)).
+- **Cost.** The baseline made 3.8 evaluations of the source per centimetre at about
+  510 s each on 16 cores of a node with two AMD EPYC 7763 processors: 75 hours for
+  the 1.4 m. An 80 fs window cost about 780 s a step and eight rows about 900 s. The nodes
+  were shared, so these are costs and not timings.
+- **Not covered.** One pulse energy over the whole segment (a second, 155 µJ, over
+  14 cm for the step record), one pressure, no window beyond 80 fs, no run on a
+  GPU, and no comparison with a measurement.
+
 ## An external atom
 
 The atom need not be the provider's. `model="external"` takes the two currents from a
@@ -1316,8 +1375,9 @@ against an exact solution.
 
 - **Research status.** Every calibration record is `status="research"`, with no assigned
   uncertainty. Propagation has been demonstrated over short segments, about 8 cm each,
-  near the end of helium capillary compressors, not over a full capillary, and an
-  optical-tolerance study exists only for one of them.
+  near the end of helium capillary compressors, and over the last 1.4 m of one argon
+  capillary ([above](#the-demonstration-segment)), not over a full capillary, and an
+  optical-tolerance study exists only for one of the helium segments.
 - **The atomic window.** After the window the atom is no longer driven. By default
   the [continued source](#continuing-the-freed-electron-current) keeps the current
   of the electrons freed inside it; the held source (`continuation="none"`) loses
@@ -1363,4 +1423,5 @@ See also §10.6 of the primer's [ionisation chapter](../../primer/ionisation.md)
 [radial nodes for expensive responses](../waveguides/radial-quadrature.md), and the API
 reference of {mod}`solprop.nonlinear.tdse`, {mod}`solprop.driver.tdse` and
 {mod}`solprop.driver.tdse_consistency`. The native backend's TDSE response and the provider's
-worker process are [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md).
+worker process are [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md);
+the argon TDCIS route is [SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0056-argon-tdcis-target.md).

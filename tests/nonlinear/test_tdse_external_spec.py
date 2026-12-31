@@ -191,8 +191,8 @@ def test_the_other_models_keep_the_identities_they_had():
             "5ff90909e405b67b165bcd2ddc5124563affe4d9669fde0f31a821dc2ad9998b",
         ),
         "hacc": (
-            "741f5e708897163f98c1ad823f17254314da3a56c9fb3301b857ba411ab8a7bf",
-            "da0e674a71686deb5c587a34a5397ecd0c15f4f85b1a307cd301b9dd2c09ab08",
+            "e59c23782854c826d36fcbdc7bcef71b898b725304663ed4710674e3c40c6a36",
+            "c49320e8eeb9701a9834a2dc3c7bad8a4a48b1a2d8bfa7a19b6158cbc225bab9",
         ),
         "tdcis": (
             "626530742c7178f3cd84b8142436d344b7055f1d96215f0185b7f3ac8181663c",

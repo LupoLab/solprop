@@ -6,7 +6,7 @@
 | **Title** | Argon TDCIS target for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-05) |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); Fable 5.2 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the TDSE response route and its Kerr policies); [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and the consistency check); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the gated, edge-free source) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Fable 5.2 (AI) for John Travers. Phase 1 on the branches of [#969](https://github.com/LupoLab/solprop/pull/969) and [#977](https://github.com/LupoLab/solprop/pull/977), merged 2026-12-09 (Q5); phases 2 to 4 on `feature/sep-0056-argon-tdcis-target`; started 2026-12-09 |
-| **Manual pages** | — |
+| **Implementation** | Fable 5.2 (AI) for John Travers. Phase 1 on the branches of [#969](https://github.com/LupoLab/solprop/pull/969) and [#977](https://github.com/LupoLab/solprop/pull/977), merged 2026-12-09 (Q5); phases 2 to 4 in pull request [#986](https://github.com/LupoLab/solprop/pull/986), whose branch also carries [SEP 60](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0060-freed-electron-continuation.md) from pull request [#1029](https://github.com/LupoLab/solprop/pull/1029); started 2026-12-09; Final set 2026-12-29 |
+| **Manual pages** | [TDSE response](../../../guide/media/tdse.md#argon-tdcis) (the route, the grid and the model's first line, the drive band, the cubic complement, the demonstration segment) |
 
 ## Part I — Proposal
 
@@ -102,7 +102,7 @@ Out of scope:
 ### 3. Context
 
 The TDSE response route is described in the manual page
-[TDSE response](../../guide/media/tdse.md). SEP 12 defined the route and its Kerr
+[TDSE response](../../../guide/media/tdse.md). SEP 12 defined the route and its Kerr
 policies, among them `optmat_cubic`, the cubic replacement, for the single-active-
 electron model. SEP 20 added helium haCC through the provider's coupled-channel plan,
 with `tdse_native` only, a fixed scale of one, the atomic window and the weak-field
@@ -1265,7 +1265,7 @@ campaign records.
 
 ### 8. Documentation
 
-The manual page [TDSE response](../../guide/media/tdse.md) carries the section
+The manual page [TDSE response](../../../guide/media/tdse.md) carries the section
 "Argon TDCIS" from the draft implementation, with a runnable example, the limits and
 the grid rule with its measurements. The draft of #977 adds the section "The cubic
 complement": the source, the reference comparison inside and beyond the data, and
@@ -1927,7 +1927,7 @@ acceptance. State on 2026-12-08:
   provider, check 14 for the complement and check 5 in a form for the pump's
   band are carried to it.
 
-### Phase 3 — The band rule and the measured ratio (in progress)
+### Phase 3 — The band rule and the measured ratio
 
 - **Scope:** phase 3 of §11, from 2026-12-15, on `feature/sep-0056-band-rule`, a
   branch from the branch of pull request
@@ -2233,13 +2233,14 @@ acceptance. State on 2026-12-08:
   The maintainer has not yet reviewed the phase.
 - **Sources checked:** none in this phase.
 
-### Phase 4 — The demonstration and its sensitivities (runs set, no result yet)
+### Phase 4 — The demonstration and its sensitivities
 
 - **Scope:** phase 4 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers, who authorised the runs that day. This entry is written before
   any of its runs has produced a number: it fixes the runs and how they are
   scored. The results, the cost record and the manual section follow in this
-  entry.
+  entry, from *The runs as made* on, written on 2026-12-26 when the last run
+  had ended.
 - **The segment:** the relaunch of section 3 and check 10: the 113 µJ pulse from
   the default-rate parent's plane at 1.20 m to the exit at 2.60 m, saved every
   2 cm, on the 125 nm grid with the drive band (pass 137 nm, stop 124.5 nm), six
@@ -2295,8 +2296,211 @@ acceptance. State on 2026-12-08:
   125 nm grid with the drive band above, and on a 150 nm grid without a band.
   The rule holds if the first run rejects no step and its mean step is at least
   half of the second's (the criterion of section 7).
-- **Not yet done:** every result; the demonstration's report and cost record;
-  the manual section.
+- **The runs as made.** All sixteen ran between 16 and 26 December 2026 and all
+  fourteen runs of the segment reached the exit at 2.60 m. No run rejected a
+  step. The two runs of check 9 ended at their 60 calls, as set. The baseline
+  made 526 steps and 527 evaluations of the source. Runs warned as set up to:
+  the baseline that 0.0095 of the escaped norm arrived through the window's
+  trailing taper at one plane (limit 0.008; 0.0137 with Hartree-Fock
+  thresholds, 0.0083 with the larger box), and the Hartree-Fock run that its
+  linear response is 12.6% from the reference at 500 nm (warning level 10%).
+- **Check 10.** $D$, the largest difference between the baseline and the
+  default-rate relaunch over the 70 planes after the launch, is 0.647 in the
+  field (at 2.58 m) and, in the energy between 120 and 260 nm, 2.9% of the pulse
+  energy (at 2.14 m, where the band holds 4.6% of the pulse in the baseline and
+  1.6% in the default-rate run); the energies below are in units of it. The limit $D/5$ is 0.129 in
+  the field and 0.2 in the energy. The integration noise, from the tolerance
+  run, is $1.9\times10^{-3}$ in the field and 0.0064 in the energy: below the
+  limit on both measures, so a sensitivity below the noise counts as acceptable.
+  Each row gives the largest difference from its reference over the planes, with
+  the plane in brackets.
+
+  | Run | Field | Of the limit | Energy, of $D$ | Of the limit | Result |
+  |---|---|---|---|---|---|
+  | Box, 120 bohr | $1.7\times10^{-3}$ (2.60 m) | 0.01 | 0.0040 (2.60 m) | 0.02 | acceptable; neither resolved |
+  | Infinite order, 24 | $4.8\times10^{-4}$ (2.60 m) | 0.00 | 0.0014 (2.60 m) | 0.01 | acceptable; neither resolved |
+  | Gauge radius, 24 bohr | $2.0\times10^{-2}$ (2.60 m) | 0.16 | 0.0013 (2.20 m) | 0.01 | acceptable; energy not resolved |
+  | Cut and step | $1.0\times10^{-5}$ (2.60 m) | 0.00 | $4.5\times10^{-6}$ (2.50 m) | 0.00 | acceptable; neither resolved |
+  | Rows, eight | $1.3\times10^{-3}$ (2.54 m) | 0.01 | 0.0012 (1.78 m) | 0.01 | acceptable; neither resolved |
+  | Band stop, 131 nm | $9.7\times10^{-3}$ (2.60 m) | 0.07 | 0.027 (2.34 m) | 0.13 | acceptable |
+  | Thresholds, Hartree-Fock | $9.2\times10^{-2}$ (2.60 m) | 0.71 | 0.27 (2.60 m) | 1.35 | field acceptable; energy not |
+  | 40 fs against 60 fs, term on | $1.7\times10^{-2}$ (2.60 m) | 0.13 | 0.0004 (1.86 m) | 0.00 | acceptable; energy not resolved |
+  | 80 fs against 60 fs, term on | $1.2\times10^{-2}$ (2.60 m) | 0.09 | 0.0005 (2.60 m) | 0.00 | acceptable; energy not resolved |
+  | 40 fs against 60 fs, term off | 0.22 (2.60 m) | 1.68 | 0.0006 (1.86 m) | 0.00 | field not acceptable; energy not resolved |
+  | 80 fs against 60 fs, term off | 0.19 (2.60 m) | 1.47 | 0.0006 (2.44 m) | 0.00 | field not acceptable; energy not resolved |
+
+  - *With the continued source every setting but the thresholds passes*, the
+    window included. The largest is the gauge radius, 0.16 of the limit in the
+    field.
+  - *Without the term the window fails in the field*, by 1.5 to 1.7 times the
+    limit, as it did with the first form of the source (section 7). That is the
+    case for the term as the default, which SEP 60 decided on these runs.
+  - *The thresholds are the route's stated accuracy.* Hartree-Fock in place of
+    the measured thresholds changes the exit field by 9% and the energy between
+    120 and 260 nm at the exit by 14%. That is 0.27 of $D$, above the limit,
+    and it is as large as the whole difference between the argon run and the
+    default-rate run at the exit, which is 0.27 of $D$ there. Part I lists the
+    thresholds among the provider's numerical terms; they are a choice of
+    model, and a result of this route depends on them to that degree.
+  - *At the exit plane alone*, as Part I first wrote the criterion, every
+    result is the same: the thresholds are at 5.0 times that limit in the
+    energy, the band stop at 0.42, and the windows without the term at 1.69
+    and 1.48 in the field.
+  - The window is compared at 40 and 80 fs alone. A window beyond 80 fs was not
+    run; the provider's preset is qualified for a march of at most 90 fs.
+- **The measured ratios** (section 4.7). Each run on another basis measured its
+  ratio at 800 nm before its first step and declared it to four figures. The
+  box, the infinite order, the gauge radius and the cut each gave 0.46818, so
+  those runs declared the preset's 0.4682. With Hartree-Fock thresholds the
+  measurement gave 0.43169: the check refused the preset's 0.4682 there, as it
+  should, and the run declared 0.4317.
+- **Check 7** (source work), on the two 60 fs runs, is in SEP 60's Phase 3 with
+  its table by band. It was not formed from the runs' archives, which hold the
+  band-limited drive and not the field: the source was evaluated afresh at each
+  of the 71 saved planes, from that plane's stored spectrum, and the work
+  summed by the trapezoid rule over the planes. Summed over the segment the
+  work is $-0.4098$ of the pulse energy without the term and $-0.4116$ with it,
+  negative at every plane. Against the change of the energy relative to the
+  Kerr-only run the sums are low by 0.0019 and 0.0024, about 0.5% of the sum.
+  - *The tolerance.* Check 7's is the energy error of the default-rate relaunch
+    against its parent. At the exit that error is $8.9\times10^{-7}$ (the two
+    fields differ by $6.1\times10^{-5}$ in relative norm). **The tolerance is
+    not met**: the gaps are 2,100 and 2,600 times it.
+  - *This evaluation could not have met it.* Its quadrature estimate
+    ($6\times10^{-5}$) and the step error of the runs ($1.6\times10^{-4}$) are
+    70 and 180 times the tolerance.
+  - *It is not the comparison section 7 defines.* The linear loss, the collars
+    and the flux out of the band were not accounted for: the Kerr-only run was
+    taken to carry them, and its spectrum differs from an argon run's. An
+    estimate made in the independent review of this entry, from the fibre's
+    loss weighted by each stored spectrum, puts the Kerr-only run's loss above
+    each argon run's own by 0.0022 and 0.0026, which would leave about 0.0003
+    in both runs. The same estimate leaves 0.0013 unexplained in the Kerr-only
+    run itself, so it is indicative only, and it was not repeated by the
+    author. The balance is open
+    ([#1072](https://github.com/LupoLab/solprop/issues/1072)).
+  - The work within 1 eV of the line was not evaluated on its own: those bins
+    lie below 125 nm, where each source's work sums to $+0.0009$.
+- **Check 9, the second case.** At 155 µJ, over the first 59 steps from 1.20 m:
+  on the 125 nm grid with the drive band no step was rejected and the mean step
+  was 2.415 mm; on the 150 nm grid without a band, none rejected and 2.712 mm.
+  The ratio is 0.89, above one half: the rule holds on the second case. It is
+  one more pulse energy at the same pressure, over 14 cm.
+- **Cost record** (the benchmarks of section 7). Each run had 16 cores of a node
+  with two AMD EPYC 7763 processors that other jobs shared, so these are costs
+  and not timings. A run whose cores were spread over both processors cost more
+  per step: 35% between the two 60 fs runs. A step is one evaluation of the
+  source; seconds per call were not recorded apart from it.
+
+  | Run | Wall time | Steps | Wall time per step |
+  |---|---|---|---|
+  | 40 fs, term off / on | 52.5 h / 58.9 h | 523 | 361 s / 405 s |
+  | 60 fs, term on (baseline) | 74.7 h | 526 | 511 s |
+  | 60 fs, term off | 100.8 h | 526 | 690 s |
+  | 60 fs, tolerance $5\times10^{-4}$ | 84.8 h | 595 | 513 s |
+  | 80 fs, term off / on | 132.2 h / 113.7 h | 526 | 905 s / 778 s |
+  | Box, 120 bohr | 98.7 h | 526 | 676 s |
+  | Infinite order, 24 | 97.0 h | 526 | 664 s |
+  | Gauge radius, 24 bohr | 78.3 h | 525 | 537 s |
+  | Cut and step | 103.7 h | 526 | 709 s |
+  | Thresholds, Hartree-Fock | 104.2 h | 496 | 757 s |
+  | Rows, eight | 130.6 h | 525 | 895 s |
+  | Band stop, 131 nm | 71.9 h | 515 | 502 s |
+  | 155 µJ, each of the two | 10.5 h | 59 | 640 s, 639 s |
+
+  The baseline made 3.8 evaluations per centimetre at 510 s each. The sixteen
+  runs took 1,323 hours of wall time, 21,200 core-hours. The times with the term
+  off at 60 and 80 fs are not the cost of leaving it off: those runs had the
+  worse placements.
+- **Deviations from the proposal.**
+  - Check 10 is scored over the planes and not at the exit alone, with the
+    denominator and the gauge radii of the rulings of 16 December 2026 (Phase 3).
+  - The cut and step are one rung of 1.2 times the steps, not the provider's own
+    rung of 2.3 times, for its cost.
+  - Check 7 is taken from SEP 60's evaluation: fresh evaluations of the source
+    from the stored spectra at the saved planes and a trapezoid over them, not
+    the runs' archives (which the first part of this entry named) and not a
+    sum over the calls. The accounting of the loss that section 7 specifies was
+    not made, and the work near the line was not separated.
+  - The thresholds are reported as a choice of model, where Part I lists them
+    among the provider's numerical terms. Their row is scored as written.
+  - The benchmarks are per step; section 7 asks for seconds per call.
+  - The second case of check 9 is another pulse energy alone, over its first 60
+    calls.
+  - The runs were made at solprop `40cb9529` and the provider's `302e6de`. The
+    provider has since changed its argon currents by about $10^{-8}$ of their
+    peak (a correction of a drift of the norm without a field); nothing was run
+    again on it.
+- **Verification.** The scores are from a script written before any result,
+  run on copies of the runs' outputs; the script and the outputs are kept with
+  the campaign's records, not in this repository. The repository's tests are
+  those of the earlier phases; this phase adds no code.
+- **Not done:** a second pressure; a window beyond 80 fs; the cubic replacement,
+  which is not run again by decision (§11); a run on a GPU; a closed balance of
+  the source's work, and that work near the line (check 7).
+- **Sources checked:** none in this phase.
+- **Cost in lines, against section 6.** Phase 1 was 3,759 lines added and 378
+  removed. Phases 2 to 4, on this branch against `main`: 2,209 added and 114
+  removed under `src`, 3,936 and 124 under `tests`, 3,764 and 911 under `docs`.
+  Section 6 had the two drafts of phase 1 at 3,205 added and estimated the
+  band rule at 150 lines of code and 500 of tests; it did not estimate the
+  measured ratio or the installed-provider tests, which are most of the rest.
+  This phase adds no code.
+- **Manual:** the section "Argon TDCIS" of the
+  [TDSE response page](../../../guide/media/tdse.md#the-demonstration-segment) gains
+  "The demonstration segment", and its notice of the route's status is brought
+  up to date.
+- **Open questions:** none new. Q6 (the default window) is answered by this
+  phase: with the continued source the 40 and 80 fs windows are within the
+  criterion of the 60 fs default, which stays. Q2 (what limits the step) stays
+  answered in part, as section 12 records it.
+- **Completion (2026-12-29).** The maintainer was told on 26 December that
+  check 7 stands as not met and asked on 29 December for Final with it so
+  recorded; this commit sets it, in pull request
+  [#986](https://github.com/LupoLab/solprop/pull/986), so the SEP and its code
+  reach `main` together when that pull request is merged.
+  - *Backends.* The route runs on `numpy_ref` and on the native CPU build, and
+    their parity is check 8 (Phase 3): to rounding on a run without the time
+    window's collar, and to the controller's tolerance with it. A native GPU
+    build refuses a TDSE response by name, as for helium.
+  - *Checks not met as written*, each reported where it was scored and none
+    changed to pass:
+    - check 5, the third harmonic with the complement, against the proposal's
+      criterion; the maintainer ruled the difference a result (Phase 2);
+    - check 5 at the pump, by 1.2% of its tolerance, accepted by the
+      maintainer's ruling of 16 December as the route's stated accuracy there
+      (Phase 3);
+    - check 7, the source work, by three orders of magnitude against a
+      tolerance its evaluation could not have met, in a comparison that is not
+      the one the check defines (this phase);
+    - check 10 for the thresholds, in the energy between 120 and 260 nm,
+      reported as the route's stated accuracy (this phase);
+    - check 10 for the window without the continued source, which is not the
+      default (this phase).
+
+    Checks 4 and 5 were not run for the cubic replacement (Phase 2).
+  - *Status of the route.* Research status. Every argon run is recorded as
+    unqualified, and the manual's notice says what was and was not shown.
+  - *Open points, moved to issues.* The balance of the source's work:
+    [#1072](https://github.com/LupoLab/solprop/issues/1072). What this SEP left
+    unrun (a second pressure or capillary, a window beyond 80 fs, the window's
+    end warning, the thresholds and the third harmonic against a measurement,
+    the controls of Phase 2 beyond one case, seconds per call, qualification):
+    [#1084](https://github.com/LupoLab/solprop/issues/1084). The cubic
+    replacement in a propagation and the installed-provider tests under the
+    continued source: [#1073](https://github.com/LupoLab/solprop/issues/1073).
+    The cubic replacement with the dispersive Kerr response:
+    [#983](https://github.com/LupoLab/solprop/issues/983).
+  - *Review.* The Phase 4 entry had one independent AI review, by the drafting
+    model in a clean context, and its answers have not been read by a reviewer
+    (Part III). The maintainer's review is that of pull request #986.
+  - Verified for this commit: `tests/test_seps.py` and codespell on the changed
+    documents on an Apple M5 Max. The documentation build and the full gate are
+    the pull request's CI.
+- **Handoff:** [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0063-multimode-tdse.md)
+  and [SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0064-external-atom.md)
+  build on this route. The provider's preset identity is checked at the start
+  of a run, so a change of the preset there needs the tests' copy here to follow.
 
 ## Part III — History
 
@@ -2483,6 +2687,14 @@ acceptance. State on 2026-12-08:
   gauge-radius comparison is 16 against 24 bohr (Part II, Phase 3).
 - 2026-12-16: the maintainer authorised the Phase 4 runs. Their list and
   scoring were recorded before any of them produced a number (Part II, Phase 4).
+- 2026-12-26: the last of the Phase 4 runs ended and the phase's results, cost
+  record and manual section were written (Part II). An independent AI review of
+  that entry followed the same day; its findings and the answers are below
+  ("AI review — 2026-12-26").
+- 2026-12-29: The maintainer asked for Final with check 7 recorded as not met.
+  `main` was merged into the branch of pull request #986, the open points were
+  moved to issues #1072, #1084, #1073 and #983, the status was set to Final and
+  this document moved to the archive (Part II, Phase 4, *Completion*).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -2985,3 +3197,82 @@ reading. Check 11 was corrected once more after his reply of 9 December (see the
 history), and he accepted that correction the same day. He accepts the proposal with
 the merge of pull request [#973](https://github.com/LupoLab/solprop/pull/973), as the
 text stands there.
+
+### AI review — 2026-12-26 — Fable 5.2 (the Phase 4 entry)
+
+A separate Claude Fable 5.2 session with a clean context and no part in the work
+reviewed the Phase 4 results and the manual's new section at commit 8480ea019
+against the runs' outputs and records, the scoring script, the criteria of section 7
+and SEP 60. It is the drafting model, so this is not a review by a different model.
+It ran the scoring script again and reproduced the scores exactly, and it read the
+runs' files with short scripts of its own; it built and ran nothing else. Its
+verdict: the check 10 table, the ratios, check 9 and the cost record are right
+against the files and every verdict in the table follows the criterion as written;
+the paragraph on check 7 and the statement of the Hartree-Fock result needed
+rewriting. Nothing private had leaked.
+
+- **P4-R1. Check 7's tolerance was a bound, not the tolerance (must fix).** The entry
+  compared the gap with a bound on the relaunch's energy error, $1.2\times10^{-4}$,
+  and called the miss "a factor of 16 to 20". The error itself is in the stored
+  files: $8.9\times10^{-7}$. Against it the gaps are 2,100 and 2,600 times the
+  tolerance, and the evaluation's own errors are 70 and 180 times it.
+- **P4-R2. The deviation on check 7 contradicted SEP 60 (must fix).** The work was
+  not formed from the archives: it was evaluated afresh at the saved planes.
+- **P4-R3. The comparison is not the one check 7 defines.** The loss was not
+  accounted for; the Kerr-only run stood in for it. The reviewer's own estimate of
+  the two runs' losses accounts for most of the gap and leaves about 0.0003, with
+  0.0013 unexplained by the same estimate in the Kerr-only run.
+- **P4-R4. The Hartree-Fock result was understated.** At the exit the change is 14%
+  of the band's energy and as large as the whole difference from the default-rate
+  run there; $D$ for the energy was in no unit a reader could use; the manual called
+  $D$ "the whole effect of the atom".
+- **P4-R5. "Every numerical parameter passes" rested on calling the thresholds a
+  choice of model**, which Part I lists among the numerical terms, without a
+  deviation.
+- **P4-R6. "This grid cannot hold a longer window" was not supported.** The runs'
+  time grid holds 100 fs; the limit is the preset's validity.
+- **P4-R7. "Not done" and the deviations were incomplete:** the work near the line,
+  the closed balance, seconds per call, and the scores at the exit plane alone
+  (which it computed: no verdict changes).
+- **P4-R8. Structure:** no history line, no "Sources checked", no totals against
+  section 6, and Phase 3's heading still said "in progress".
+- **Minor (P4-R9 to R18).** Seconds per step off by one in five rows; the baseline's
+  call count (527 evaluations of the source; 528 was the archive's count); the
+  placement penalty (35% between the 60 fs runs, not 15 to 25%, and at 40 fs the run
+  with the term had the worse placement); "energy not resolved" missing from two
+  rows; the manual's band-stop row omitted the pass edge; "a call" for a step; the
+  segment's pressure, radius and length; the Hartree-Fock run's warning on the
+  linear check; the order of two cost rows; the manual's status lines.
+
+Checked by it and found right: every figure of the check 10 table, $D$, the noise
+and the labels; that each run's configuration differs from the baseline only in
+what its row names; the ratios and the refusal of 0.4682 on the Hartree-Fock basis;
+check 9; the wall times, steps and totals; the figures quoted from SEP 60. Not
+checked by it: the docs build, the provider's later change, SEP 60's figures against
+their per-plane records, and the placements of runs without an allocation record.
+
+### Response to review — 2026-12-26
+
+All findings are accepted and answered in the next commit. The author recomputed
+from the runs' files, before using them, the relaunch's energy error, the scores at
+the exit plane, the Hartree-Fock figures at the exit, $D$ as a fraction of the pulse
+energy, the seconds per step and the baseline's call counts; they agree with the
+review. The estimate of the losses in P4-R3 was not repeated and is reported as the
+reviewer's.
+
+- **P4-R1, R2, R3.** The check 7 bullet is rewritten: how the work was evaluated,
+  the tolerance as section 7 defines it and the miss against it, that this
+  evaluation could not have met it, and that the comparison is not the one the check
+  defines, with the reviewer's estimate. The deviation is corrected, and the manual
+  now says that the balance was not closed and why.
+- **P4-R4.** The exit figures and $D$ in units of the pulse energy are in the entry;
+  the manual's sentence is replaced.
+- **P4-R5.** The headline reads "every setting but the thresholds", and the
+  reclassification is a listed deviation.
+- **P4-R6.** The sentence is replaced by the preset's limit of 90 fs.
+- **P4-R7, R8.** "Not done", the deviations, a paragraph on the exit plane alone,
+  "Sources checked", the totals in lines, the history line and Phase 3's heading
+  are added or corrected.
+- **Minor.** All corrected as found, in the entry and the manual.
+
+The answers have not been read by a reviewer.

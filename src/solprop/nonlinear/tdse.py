@@ -416,6 +416,10 @@ class HaccBasis:
         The provider's time stepper: classical RK4 (the default), or ``'rk84'``, whose
         eight stages a step reach more than three times as far. The step and the
         stepper belong together: RK4 is unstable at the step of an ``'rk84'`` preset.
+    excited_order : int or None
+        A lower bound on ``l`` for the channels whose ion is excited, 1 to
+        ``angular_order``; ``None`` (the default) gives them ``angular_order``. For
+        haCC(5) with a ``'particle'`` limit only: haCC(1) has no such channel.
     source : str
         Provenance: the preset's evidence, or the user's reasons for a custom basis.
     preset : str or None
@@ -457,6 +461,7 @@ class HaccBasis:
     max_step_au: float
     stepper: Literal["rk4", "rk84"] = "rk4"
     _: KW_ONLY
+    excited_order: int | None = None
     source: str
     preset: str | None = None
 
@@ -473,6 +478,14 @@ class HaccBasis:
         _count(self.angular_order, "angular_order")
         if self.angular_order > _MAX_HACC_ANGULAR:
             raise MaterialError("angular_order must be <= 120")
+        if self.excited_order is not None:
+            _count(self.excited_order, "excited_order")
+            if self.ions == 1 or self.angular_limit != "particle":
+                raise MaterialError(
+                    "excited_order needs haCC(5) (ions=2) and a particle limit"
+                )
+            if self.excited_order > self.angular_order:
+                raise MaterialError("excited_order must be <= angular_order")
         _absorber_and_gauge(self)
         if self.stepper not in ("rk4", "rk84"):
             raise MaterialError("HaccBasis stepper must be rk4 or rk84")

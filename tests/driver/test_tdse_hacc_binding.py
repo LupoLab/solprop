@@ -198,6 +198,42 @@ def test_a_preset_record_with_another_stepper_is_refused(fake):
     assert fake.plan_arguments == []
 
 
+def test_the_excited_channels_limit_reaches_the_provider(fake):
+    # Dropping it would run every channel at l = 90 under the preset's identity.
+    basis = tdse.hacc_preset(2).basis
+    assert (basis.angular_order, basis.excited_order) == (90, 40)
+    binding = _bind(_descriptor(preset_basis(2)))
+    binding.close()
+    limit = hacc_cases.FakeAngularLimit(particle=90, excited=40)
+    assert fake.prepared[-1][1].angular == limit
+    others = (
+        tdse.hacc_preset(1),
+        tdse.hacc_preset(1, "fast"),
+        tdse.hacc_preset(2, "fast"),
+    )
+    assert [preset.basis.excited_order for preset in others] == [None] * 3
+
+
+def test_a_preset_record_without_its_excited_limit_is_refused(fake):
+    record = dataclasses.replace(preset_basis(2), excited_order=None)
+    with pytest.raises(BackendError, match="does not reproduce"):
+        _bind(_descriptor(record))
+    assert fake.prepared == [] and fake.plan_arguments == []
+
+
+def test_a_provider_without_the_excited_limit_is_refused(fake, monkeypatch):
+    @dataclasses.dataclass(frozen=True)
+    class Older:
+        particle: int | None = None
+        total: int | None = None
+
+    monkeypatch.setattr(hacc_cases.FakeHacc, "AngularLimit", Older)
+    with pytest.raises(BackendError, match=r"missing AngularLimit\.excited"):
+        tdse.hacc_preset(2)
+    with pytest.raises(BackendError, match=r"missing AngularLimit\.excited"):
+        _bind(_descriptor(preset_basis(1)))
+
+
 def test_a_provider_whose_presets_name_no_stepper_is_refused(fake):
     fake.preset_changes = {"stepper": None}
     with pytest.raises(BackendError, match="name no time stepper"):
@@ -878,6 +914,15 @@ def test_hacc_basis_converts_provider_objects_into_a_custom_record(fake):
         source=expected.source,
     )
     assert total.angular_limit == "total"
+    lower = tdse.hacc_basis(
+        FakeHelium(2, 1),
+        dataclasses.replace(native, angular=hacc_cases.FakeAngularLimit(4, None, 3)),
+        gauge,
+        expected.cut_energy,
+        expected.max_step_au,
+        source=expected.source,
+    )
+    assert (lower.angular_order, lower.excited_order) == (4, 3)
 
 
 @pytest.mark.parametrize(
