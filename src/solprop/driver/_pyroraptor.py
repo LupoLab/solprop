@@ -167,7 +167,8 @@ def _hacc_surface(provider: _Provider) -> _Native:
     missing = [name for name in _HACC_SURFACE if not hasattr(hacc, name)]
     # A build without this bound serves another haCC(5) standard preset, and would
     # take a record's numerics without it.
-    if not missing and not hasattr(hacc.AngularLimit, "excited"):
+    limit = getattr(hacc, "AngularLimit", None)
+    if not missing and not hasattr(limit, "excited"):
         missing = ["AngularLimit.excited"]
     if missing:
         raise BackendError(
