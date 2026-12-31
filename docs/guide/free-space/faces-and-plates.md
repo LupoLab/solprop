@@ -919,4 +919,4 @@ To go on into a fibre, or to bring in a second beam, see
 [coupling simulations](../workflows/coupling.md#composing-simulations).
 
 The model, its derivation and the checks behind it are
-[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md).
+[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0062-faces-plates-handover.md).

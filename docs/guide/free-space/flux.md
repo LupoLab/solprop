@@ -188,7 +188,7 @@ for name, jones in (("p", (1.0, 0.0)), ("s", (0.0, 1.0))):
 ```
 
 The slab amplitudes of a planar run have no field plane, and keep their own measure. The
-derivation is in [SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md), section 4.2.
+derivation is in [SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0062-faces-plates-handover.md), section 4.2.
 
 ## The discrete measure, endpoints and noise
 
@@ -545,4 +545,4 @@ wave numbers.
 The design of the medium flux, the radial amplitude correction and its certificate is
 [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md), and that of
 the exact energy of a field plane is
-[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md).
+[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0062-faces-plates-handover.md).

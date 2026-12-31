@@ -2627,7 +2627,7 @@ Withdrawn (development-process record, not a design decision).
 ## ADR-083 — A field plane's energy is its exact axial Poynting flux
 
 - **Status:** accepted (Chris Brahms), 2026-12-21, as Q9 and Q14 of
-  [SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md); the rescaling of `from_pulse`
+  [SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0062-faces-plates-handover.md); the rescaling of `from_pulse`
   2026-12-28. Replaces the plane statistic of
   [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md), and nothing else of it.
 - **Context:** SEP 34 weighs each stored field component with the medium's axial

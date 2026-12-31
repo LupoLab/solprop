@@ -1438,4 +1438,4 @@ print(ledger.specified_loss, ledger.removed, second.report.efficiency)
 Field planes, coupling models and their budgets, and transport between planes were
 proposed and carried out by [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md). The
 interface at an angle, the plate, the held shift, line planes and the hand-over into a crystal are
-[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md).
+[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0062-faces-plates-handover.md).

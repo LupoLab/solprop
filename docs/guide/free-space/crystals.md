@@ -2084,4 +2084,4 @@ An envelope run rebuilt from its file states its frame
 The model, its derivations and the record of how the route was built and verified are
 [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md).
 Its launches from outside, from sampled fields and from earlier stages, and the exit, are
-[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md).
+[SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0062-faces-plates-handover.md).

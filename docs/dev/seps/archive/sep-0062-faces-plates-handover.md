@@ -6,7 +6,7 @@
 | **Title** | Faces, linear plates and hand-over between stages |
 | **Author** | Chris Brahms |
 | **Drafting agent** | Claude Opus 5.5 (2026-12-18) |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Astra 6.3 (AI); Opus 5.6 (AI); Chris Brahms (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phases 1 to 4 built and reported (2026-12-28), Phases 5 and 6 (2026-12-29) |
-| **Manual pages** | — |
+| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`, pull request [#1083](https://github.com/LupoLab/solprop/pull/1083); complete 2026-12-31 in six phases, reported in Part II. Native runs the crystal route on field grids only; envelope grids are in [#1053](https://github.com/LupoLab/solprop/issues/1053) |
+| **Manual pages** | [Faces and plates](../../../guide/free-space/faces-and-plates.md), the page this SEP produced; its parts of [χ⁽²⁾ crystals](../../../guide/free-space/crystals.md), [Coupling simulations](../../../guide/workflows/coupling.md) and [Energy and flux in a medium](../../../guide/free-space/flux.md); the gallery examples `plot_01_crossed_beam_frog` and `plot_02_frequency_tripler` and the tutorial `plot_16_wedge_interferometer` |
 
 ## Part I — Proposal
 
@@ -163,7 +163,7 @@ Cholesky step. The table `ForwardBranches` holds $k_{z,j}$, $\mathbf e_j$ and
 $\mathbf h_j$ of the forward pair. The backward eigenvectors are not formed.
 
 **Coupling** ([SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md),
-[coupling simulations](../../guide/workflows/coupling.md)). A `FieldPlane`
+[coupling simulations](../../../guide/workflows/coupling.md)). A `FieldPlane`
 (`src/solprop/coupling/plane.py`) holds a field's native coefficients in the optics
 convention, referenced to the window centre, with a `PlaneReference` (phase and delay,
 and which of them is calibrated), a `PlaneGeometry` (position, origin, normal and axes)
@@ -192,7 +192,7 @@ error, and refuses a plane that is not in its first medium, so that a Fresnel fa
 applied once. `Mirror` uses the frame $(\hat p,\hat s,\hat k)$ with
 $\hat p=\hat s\times\hat k$, in which a dielectric at normal incidence has $r_p=-r_s$.
 
-**The flux measure** ([energy and flux in a medium](../../guide/free-space/flux.md),
+**The flux measure** ([energy and flux in a medium](../../../guide/free-space/flux.md),
 SEP 34). A free-space plane's energy is $U=\tfrac12\sum Y_z|E|^2$ over columns,
 components and bins, with the axial admittance $\mathcal Y_c=\varepsilon_0c^2k_z/\omega$
 and $Y_z={\rm Re}\,\mathcal Y_c$. The manual states that the admittance is applied to each
@@ -232,7 +232,7 @@ every launch SEP 8 defines and for the requested launches of this SEP.
 ### 4. Theory
 
 Equations are in SI units and in the optics convention of
-[conventions §2](../conventions.md): plane waves $e^{i(\mathbf k\cdot\mathbf r-\omega t)}$,
+[conventions §2](../../conventions.md): plane waves $e^{i(\mathbf k\cdot\mathbf r-\omega t)}$,
 and $\mathbf q=(k_x,k_y)$ is the physical transverse wavevector, as in SEP 8 §4.0. Two
 bookkeeping rules of conventions §2 apply where a quantity reaches stored arrays, and
 they are restated where they bite: the kernel and `SpatialState` hold the internal
@@ -2467,12 +2467,12 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   positions relative to that axis, so that a pump realigned onto a displaced beam is
   placed at the displacement the plate reports; that a launch from a plane is exempt
   from the product box.
-- [Coupling simulations](../../guide/workflows/coupling.md): line planes in `transport`,
+- [Coupling simulations](../../../guide/workflows/coupling.md): line planes in `transport`,
   the crystal port, the oblique `PlanarInterface`, the plate; that the two storage modes
   sample a sharp edge at different points, and how to check a result through one for
   convergence (V26); that a plane declared in a port's geometry is taken at its word, so
   that a wrong geometry overrides the path the elements gave it (§4.8).
-- [Energy and flux in a medium](../../guide/free-space/flux.md): the p-wave difference of
+- [Energy and flux in a medium](../../../guide/free-space/flux.md): the p-wave difference of
   §4.2, with its size at a given tilt.
 - Docstrings on every public name.
 - Three gallery examples: crossed-beam SHG FROG on a line grid; a two-stage OPA with a
@@ -3998,14 +3998,14 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   gallery), 483e7e016 (a word in the manual), a280f19ad (the architecture page), 36792a236 (a
   test's name), the merges between them and the commits of this report.
 - **Delivered:**
-  - A manual page, [Faces and plates](../../guide/free-space/faces-and-plates.md), with every point
+  - A manual page, [Faces and plates](../../../guide/free-space/faces-and-plates.md), with every point
     that §8 lists for it. It ends with a chain that runs in seconds: a pump from air through two
     BBO crystals with a tilted delay plate between them.
-  - The [crystals](../../guide/free-space/crystals.md) and
-    [coupling](../../guide/workflows/coupling.md) pages keep the calls, one runnable block for each
+  - The [crystals](../../../guide/free-space/crystals.md) and
+    [coupling](../../../guide/workflows/coupling.md) pages keep the calls, one runnable block for each
     and links; the explanations moved to the new page. The coupling page now says how to check a
     sharp edge for convergence (V26), and that a plane declared in a port's geometry is taken at its
-    word. The [flux](../../guide/free-space/flux.md) page gives the difference for p-polarised light.
+    word. The [flux](../../../guide/free-space/flux.md) page gives the difference for p-polarised light.
   - Three gallery pages, each with its committed output: the crossed-beam FROG trace of a chirped
     30 fs pulse in BBO on a line grid, a frequency tripler, and the delay scan of a
     translating-wedge interferometer (V24). The last one is a tutorial, since it runs in seconds.
@@ -4547,6 +4547,10 @@ its runs. "Measured" means a run of this code; what is inferred is said to be.*
   SEP too: native refuses the crystal route on envelope grids, launches and stages from a plane
   included, until [#1053](https://github.com/LupoLab/solprop/issues/1053) is built. `numpy_ref`
   runs them. Part I is unchanged. Recorded by Claude (Opus 5.6), an AI.
+- 2026-12-31: Final. Implementation and Manual pages filled in; the file moved to the archive
+  with its index row, and the links to it from the manual and the decision log follow it. In
+  Part I only the targets of its relative links changed, one level deeper for the move.
+  Recorded by Claude (Opus 5.6), an AI.
 
 ### AI review — 2026-12-21
 
