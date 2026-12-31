@@ -18,6 +18,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 from tests.hacc_cases import (
+    HELD_WINDOW,
     alpha_law,
     hacc_response,
     install,
@@ -66,7 +67,7 @@ def fake(monkeypatch):
 def _simulation(basis=None, *, limit=1000, **changes):
     response = hacc_response(
         preset_basis(1) if basis is None else basis,
-        atomic_window=changes.pop("atomic_window", "auto"),
+        atomic_window=changes.pop("atomic_window", HELD_WINDOW),
         consistency=changes.pop("consistency", TDSEConsistency()),
     )
     values = {
@@ -114,7 +115,7 @@ def test_hacc_run_records_model_window_consistency_and_ledger(fake, cache, windo
     assert output.metadata is not None
     assert output.metadata.schema_version == SCHEMA_VERSION == 4
     descriptor = json.loads(plain(output.metadata.tdse)["configuration_json"])
-    assert descriptor["schema"] == "solprop.tdse-descriptor.v6"
+    assert descriptor["schema"] == "solprop.tdse-descriptor.v7"
     assert descriptor["response"]["model"] == "hacc"
     assert descriptor["response"]["basis"]["preset"] == preset_basis(1).preset
     record = _execution(output)

@@ -1313,7 +1313,7 @@ cubic and takes a declared share of it out of the atom's current before the gate
 always gated and edge-free (SEP 26; `TDSEDescriptor.gated`); a
 cubic replacement's is gated only under an atomic window (argon TDCIS).
 
-Every descriptor has one layout, `solprop.tdse-descriptor.v6`; any other schema tag is
+Every descriptor has one layout, `solprop.tdse-descriptor.v7`; any other schema tag is
 refused. Its response record holds every
 response field but the consistency policy: `response.model`, a haCC basis tagged
 `kind="hacc_helium"` or an argon TDCIS basis tagged `kind="tdcis_argon"`,
@@ -1326,12 +1326,21 @@ exact Planck breakpoints in seconds and `lattice.tail_policy="unchanged"` the
 untouched raw history; the seam checks the collar against the actual fine-grid gate,
 so a collar change changes the scientific identity. A windowed response's
 `lattice.atomic_window` records the resolved duration, taper, nominal bounds, retained
-sample range, `t_s`, `t_e` and the gate's Planck breakpoints; a haCC `setup` is the
+sample range, `t_s`, `t_e` and the gate's Planck breakpoints, and its
+`response.atomic_window.continuation` the resolved continuation (`"none"` or
+`"escaped_electrons"`, SEP 60); `lattice.continuation` is `null` for the held source
+and, for a continued one, the definition of the term's coefficient, field and weight.
+A haCC `setup` is the
 pinned record `{"initial": "ground_root", "restart": "every_evaluation", "growing":
 "refuse_below_cut", "norm_growth_limit": 2.0}`. The binding drives the atom with the
 retained samples multiplied by the gate and pads the returned currents with zeros;
-`TDSEResult` keeps its full-lattice shape. The consistency policy of a haCC response
-never enters the descriptor.
+`TDSEResult` keeps its full-lattice shape. For a continued source the binding also
+returns `TDSEResult.escaped_norm`, the provider's escaped norm on the retained samples,
+unchanged and padded with zeros, and the backend adds
+`rho s (e^2/m_e) c n E_d` over `i omega` on the active bins, with `c` from
+`TDSEDescriptor.continuation_weight()` and `n` held from the window's last sample
+(`solprop.backends.tdse_source.atomic_continuation_source`). The consistency policy of
+a haCC response never enters the descriptor.
 
 For a gated source the gate is the atomic window's when one is set, else
 `lattice.time_collar`. The backend forms `S = j_total - j1`, the gated current `g S`
