@@ -99,7 +99,15 @@ frame. These quantities are distinct from the input pulse's duration and spectra
 width.
 
 Choose a wavelength range that contains both the input and the expected generated
-light. Choose a time window that contains the pulse throughout propagation,
+light. **The limits are where absorption starts, not where it is complete**: with the
+default collar, light 10% beyond the long-wavelength limit loses about 40% of its power
+over a run of any length, and light 15% beyond it loses 96%
+([the table](../numerics/boundaries.md#light-beyond-the-requested-band)). So choose the
+long-wavelength limit where the spectrum at the *end* of the run is negligible, not the
+input's, and check it by moving it: a pulse that compresses itself makes a red wing that
+the input does not have.
+
+Choose a time window that contains the pulse throughout propagation,
 including dispersion, splitting, and the relative delay of different components.
 The [dispersive-wave example](../../introduction/lessons/plot_01_rdw.rst)
 shows why a generated pulse may move away from the pump in time.

@@ -401,6 +401,37 @@ strength stays what it is for that reason: weak light that walks far needs its m
    fig.tight_layout()
 ```
 
+### Light beyond the requested band
+
+Over a whole run the field is multiplied by $W$
+`boundary_N` times, so its power by $W^{40}$ at the default `boundary_N = 20`, whatever the
+length. On the long-wavelength side the taper falls from one at the requested limit
+$\lambda_{\max}$ to zero at twice it, and the loss is nearly complete 15% beyond the
+limit:
+
+| $\lambda/\lambda_{\max}$ | 1.05 | 1.08 | 1.10 | 1.15 | 1.20 | 1.25 |
+|---|---|---|---|---|---|---|
+| $\alpha\ell$ | 1.7e-4 | 7.6e-3 | 2.8e-2 | 0.16 | 0.40 | 0.72 |
+| power left after the run | 0.997 | 0.86 | 0.58 | 0.040 | 3e-4 | 5e-7 |
+
+```python
+import numpy as np
+from solprop.boundaries import absorber
+from solprop.constants import C
+from solprop.grid import FieldGrid
+
+grid = FieldGrid.from_limits(1.0, 800e-9, (400e-9, 1.6e-6), 2e-12)
+beyond = 2 * np.pi * C / (np.array([1.10, 1.15]) * 1.6e-6)  # rad/s
+rate = np.interp(beyond, grid.omega, absorber(grid).spectral_rate)
+assert np.allclose(np.exp(-rate * grid.length), [0.58, 0.040], rtol=0.02)
+```
+
+Nothing reports this loss: the monitor below watches the window's edges and not the
+band's ([#236](https://github.com/LupoLab/solprop/issues/236)). A check of the launched
+spectrum would not find it either, since the light at the limit is often made during the
+run. Choose the limit from the spectrum at the end of the run, and move it to see whether
+the result moves.
+
 ## Two lengths: the spectral rate and the in-stage collars
 
 A single length would set three things: the spectral collar's strength, the ceiling
