@@ -52,7 +52,13 @@ from solprop.driver.routes.crystal import (
 from solprop.driver.scan import Scan, ScanPoint, run_scan
 from solprop.driver.settings import SimulationSettings
 from solprop.driver.simulation import Simulation
-from solprop.driver.tdse import HaccPreset, hacc_basis, hacc_preset
+from solprop.driver.tdse import (
+    HaccPreset,
+    TDCISPreset,
+    hacc_basis,
+    hacc_preset,
+    tdcis_preset,
+)
 from solprop.driver.tdse_consistency import ConsistencyResult, check_consistency
 from solprop.exceptions import MaterialRangeWarning
 from solprop.grid import (
@@ -374,6 +380,7 @@ __all__ = [
     "StatsSpec",
     "StepIndexMode",
     "TDCISBasis",
+    "TDCISPreset",
     "TDSEArchive",
     "TDSEAtomicWindow",
     "TDSEBasis",
@@ -528,6 +535,7 @@ __all__ = [
     "spectral_bands",
     "spectrogram",
     "start_session",
+    "tdcis_preset",
     "time_1d",
     "time_axis",
     "time_bandwidth",

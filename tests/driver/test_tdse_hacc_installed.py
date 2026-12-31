@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.bounds import UNIT_ROUNDOFF, step_budget
 
 pytestmark = pytest.mark.medium
 
@@ -50,7 +51,8 @@ for ions in (1, 2):
             "step": preset.max_atomic_step,
         }
 grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
-response = hacc_response(tiny_basis(), atomic_window=TDSEAtomicWindow(8e-15, 1e-15))
+held = TDSEAtomicWindow(8e-15, 1e-15, "none")
+response = hacc_response(tiny_basis(), atomic_window=held)
 descriptor = TDSEDescriptor.from_response(response, grid)
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
@@ -101,7 +103,7 @@ with hacc.prepare(atom, native, gauge=gauge, cut_energy=control.cut_energy) as m
         report["closure_message"] = str(error)
     else:
         report["closure_message"] = None
-response = hacc_response(control, atomic_window=TDSEAtomicWindow(8e-15, 1e-15))
+response = hacc_response(control, atomic_window=held)
 descriptor = TDSEDescriptor.from_response(response, grid)
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
@@ -137,6 +139,30 @@ def _provider_installed() -> bool:
         check=False,
     )
     return probe.returncode == 0 and bool(probe.stdout.strip())
+
+
+# Roundings of one step of the provider's march on the tiny bases of these tests, per
+# element of the state and with their margin: four applications of the Hamiltonian
+# and the combination of the stages. An application sums at most 256 terms for an
+# element: the band of an order-6 radial element (13), the couplings to the
+# neighbouring channels, and the exchange products over at most 54 radial nodes and
+# four frozen orbitals (216). The count is taken from the bases' sizes, not from the
+# provider's code.
+_STEP_ROUNDINGS = 4 * 256 + 8
+# The reduction that turns the state into one sample of a current or of the escaped
+# norm: at most 54 radial nodes and twelve channels.
+_OUTPUT_ROUNDINGS = 54 * 12
+
+
+def _march_bound(steps: int) -> float:
+    """Bound two evaluations of one march by the provider, relative to the peak.
+
+    The binding's call and a direct call of the same plan are two computations of the
+    same method on the same inputs, which may run on different thread counts (class R
+    of ``docs/dev/testing.md`` section 3). The march is linear in the state and its
+    absorber only removes norm, so the roundings of the steps add.
+    """
+    return step_budget(_STEP_ROUNDINGS, steps) + _OUTPUT_ROUNDINGS * UNIT_ROUNDOFF
 
 
 def _environment() -> dict[str, str]:

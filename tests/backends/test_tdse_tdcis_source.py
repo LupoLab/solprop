@@ -25,10 +25,11 @@ import pytest
 from numpy.testing import assert_array_equal
 from tests.bounds import assert_within, fft_bound
 from tests.edge_source_cases import case_from_problem
-from tests.hacc_cases import argon_response, plain
+from tests.hacc_cases import HELD_WINDOW, argon_response, plain
 
 from solprop.backends.tdse_source import (
     FFT_ERROR_CONSTANT,
+    atomic_continuation_source,
     atomic_edge_source,
     atomic_sources,
     drive_fields,
@@ -36,10 +37,11 @@ from solprop.backends.tdse_source import (
     project_atomic_sources,
     source_record,
 )
+from solprop.constants import CHARGE_MASS_RATIO
 from solprop.driver import Simulation
 from solprop.exceptions import BackendError, MaterialRangeWarning
 from solprop.grid import FieldGrid
-from solprop.nonlinear.tdse import TDSEDriveBand, TDSEExecution
+from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEDriveBand, TDSEExecution
 from solprop.stats import StatsSpec
 from solprop.translate.routes import tdse_descriptor
 from solprop.translate.tdse import (
@@ -51,7 +53,7 @@ from solprop.translate.tdse import (
 
 
 def _case(kerr_model, **changes):
-    changes.setdefault("atomic_window", "auto")
+    changes.setdefault("atomic_window", HELD_WINDOW)
     response = argon_response(kerr_model=kerr_model, **changes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
@@ -109,7 +111,7 @@ def _histories(case):
     return fields, 2.0**-3 * fields, 2.0**-7 * fields**3, 2.0**-11 * fields**5
 
 
-def _result(case, fields, total, first, third=None):
+def _result(case, fields, total, first, third=None, escaped=None):
     return TDSEResult(
         total,
         first,
@@ -118,6 +120,7 @@ def _result(case, fields, total, first, third=None):
         valid=np.ones(fields.shape, dtype=bool),
         shadow_orders=(1,) if third is None else (1, 3),
         third_order_current=third,
+        escaped_norm=escaped,
     )
 
 
@@ -712,3 +715,135 @@ def test_an_instantaneous_atom_leaves_the_kerr_term_alone_under_a_window_and_ban
         mismatch = _result(case, drive, total, first)
         _, left = atomic_sources(drive, mismatch, problem, bundle, whole=whole)
         assert np.max(np.abs(left)) > 1e6 * np.max(allowed * gate)
+
+
+@pytest.mark.parametrize("policy", ["tdse_native", "optmat_cubic", "optmat_complement"])
+def test_a_continued_source_composes_with_each_kerr_policy(policy):  # noqa: PLR0915
+    """SEP 60 sections 4.3 and 5: the term adds to each Kerr policy's source without
+    changing the gated remainder, its edge term or the Kerr polarisation, and under
+    a drive band its field is the field that drove the atom, not the whole field.
+
+    A drive band is admitted with the two optmat policies only, so the native
+    control runs without one.
+    """
+    band = None if policy == "tdse_native" else TDSEDriveBand(600e-9, 500e-9)
+    extra = {"cubic_ratio": _RATIO} if policy == "optmat_complement" else {}
+
+    def build(continuation):
+        # A 5 fs taper, which the fixture's lattice resolves, and a 20 fs window,
+        # inside the plateau of the 40 fs grid's collar.
+        window = TDSEAtomicWindow(20e-15, 5e-15, continuation=continuation)
+        return _case(policy, drive_band=band, atomic_window=window, **extra)
+
+    held_case, case = build("none"), build("escaped_electrons")
+    problem, bundle = case.problem, case.bundle
+    descriptor = tdse_descriptor(problem.route)
+    assert descriptor is not None and descriptor.atomic_window is not None
+    lab = _spectrum(case)
+    whole = node_fields(problem, lab, bundle)
+    drive = drive_fields(problem, lab, bundle, whole)
+    banded = band is not None
+    assert (drive is not whole) is banded
+    # Currents of the term's own size, so that the sum below is decided by the term
+    # and not by the rounding of a far larger remainder. The term is a rate,
+    # (e^2 / m_e) c n E with e^2 / m_e = 2.8e-8 and n up to 1e-3, about 2^-35 E, and
+    # it enters the source over i omega, omega about 2^51 rad/s: a current of
+    # about 2^-86 E per atom, on the part of the lattice where c acts.
+    unit = 2.0 ** np.ceil(np.log2(np.max(np.abs(drive))))
+    relative = drive / unit
+    first, fifth = 2.0**-66 * drive, 2.0**-69 * unit * relative**5
+    third = 2.0**-67 * unit * relative**3 if policy == "optmat_cubic" else None
+    total = first + fifth + (0.0 if third is None else third)
+    # An escaped norm that rises through the window, zero outside it as the binding
+    # pads it.
+    window = descriptor.atomic_window
+    times = lattice_times(descriptor.samples, descriptor.spacing)
+    norm = np.zeros_like(drive)
+    span = slice(window.first, window.last + 1)
+    norm[:, span] = 1e-3 / (1 + np.exp(-times[span] / 2e-15))
+
+    def assemble(one, escaped):
+        result = _result(one, drive, total, first, third, escaped)
+        polarisation, current = atomic_sources(
+            drive, result, one.problem, one.bundle, whole=whole
+        )
+        edge = atomic_edge_source(result, one.problem, one.bundle, fields=drive)
+        return result, polarisation, current, edge
+
+    held_result, held_polarisation, held_current, held_edge = assemble(held_case, None)
+    result, polarisation, current, edge = assemble(case, norm)
+    # The term changes none of the policy's own arrays.
+    assert_array_equal(polarisation, held_polarisation)
+    assert_array_equal(current, held_current)
+    assert_array_equal(edge, held_edge)
+    assert (
+        atomic_continuation_source(
+            drive, held_result, held_case.problem, held_case.bundle
+        )
+        is None
+    )
+    # The rate is built from the drive, with the norm held from the window's end.
+    rate = atomic_continuation_source(drive, result, problem, bundle)
+    assert rate is not None
+    weight = descriptor.continuation_weight()
+    assert weight is not None
+    held_norm = norm.copy()
+    held_norm[:, window.last + 1 :] = norm[:, window.last, None]
+    scale = bundle.density * descriptor.remainder_scale * CHARGE_MASS_RATIO
+    assert_array_equal(rate[:, 0, :], scale * (weight * held_norm * drive))
+    if banded:
+        # The whole field would give another rate, and it is not the field of this
+        # result: the assembly refuses it.
+        assert np.max(np.abs(drive - whole)) > 0.1 * np.max(np.abs(whole))
+        from_whole = scale * (weight * held_norm * whole)
+        difference = np.max(np.abs(rate[:, 0, :] - from_whole))
+        assert difference > 0.1 * np.max(np.abs(from_whole))
+        with pytest.raises(BackendError, match="this configuration and field"):
+            atomic_continuation_source(whole, result, problem, bundle)
+
+    def project(one, parts, **arrays):
+        return project_atomic_sources(
+            parts[1],
+            parts[2],
+            parts[0],
+            one.problem,
+            one.bundle,
+            one.prefactor,
+            **arrays,
+        )[0]
+
+    held_source = project(
+        held_case,
+        (held_result, held_polarisation, held_current),
+        edge=held_edge,
+        fields=drive,
+    )
+    source = project(
+        case,
+        (result, polarisation, current),
+        edge=edge,
+        fields=drive,
+        continuation=rate,
+    )
+    zero = np.zeros_like(current)
+    silent = _result(
+        case, drive, first, first, None if third is None else 0 * drive, norm
+    )
+    term = project(
+        case,
+        (silent, np.zeros_like(polarisation), zero),
+        edge=zero,
+        fields=drive,
+        continuation=rate,
+    )
+    # The source is the held source plus the term. Rounding: with f the current
+    # factor, f ((X - E) + K), f (X - E) and f K are three complex products (2 eps of
+    # each), after one addition and before two subtractions (eps / 2 each): at most
+    # 8 eps of the three magnitudes, per bin.
+    allowed = 8 * _EPS * (np.abs(source) + np.abs(held_source) + np.abs(term))
+    assert np.all(np.abs(source - held_source - term) <= allowed)
+    active = problem.grids.active_mask
+    size = float(np.linalg.norm(term[..., active]))
+    assert size > 1e6 * np.linalg.norm(allowed[..., active])
+    # The term decides the sum: it is 0.76 (native) to 0.88 of the source.
+    assert size > 0.5 * float(np.linalg.norm(source[..., active]))

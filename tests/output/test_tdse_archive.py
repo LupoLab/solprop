@@ -99,6 +99,28 @@ def test_each_model_and_selection_has_one_versioned_serializer():
     assert shadow is not None and shadow.fields[0].kind == "labels"
 
 
+@pytest.mark.parametrize("model", ["sae", "hacc", "tdcis"])
+@pytest.mark.parametrize("outputs", ["full", "total_current"])
+def test_a_continued_source_s_serializer_adds_the_escaped_norm(model, outputs):
+    """SEP 60: the next version of each serializer, with the norm and its radius
+    required; the SAE full record stores both already and keeps its serializer."""
+    first = record_serializer(model, outputs)
+    continued = record_serializer(model, outputs, escaped=True)
+    if (model, outputs) == ("sae", "full"):
+        assert continued is first
+        assert "outside" in {item.name for item in first.fields}
+        return
+    assert continued.name == first.name
+    assert continued.version == first.version + 1 == 2
+    assert continued.fields[: len(first.fields)] == first.fields
+    norm, radius = continued.fields[len(first.fields) :]
+    assert (norm.name, norm.kind, norm.unit) == ("escaped_norm", "array", "1")
+    assert (radius.name, radius.kind, radius.unit) == ("escaped_radius", "scalar", "m")
+    assert not norm.optional and not radius.optional
+    with pytest.raises(TDSEArchiveError, match="no TDSE archive serializer"):
+        record_serializer("argon", outputs, escaped=True)
+
+
 def test_structured_records_become_valid_json_whatever_they_hold():
     class Colour(enum.Enum):
         RED = "red"

@@ -586,6 +586,9 @@ the raw response archive (`run(..., tdse_archive=TDSEArchive("run.tdse.h5"))`), 
 every provider evaluation with its exact input and raw record. The optical file stays
 complete without it and records only its schema, run identifier and relative path; read
 it with `open_tdse_archive` ([the TDSE response](../media/tdse.md#the-raw-response-archive)).
+For a [continued source](../media/tdse.md#continuing-the-freed-electron-current) each
+record also holds the provider's escaped norm and its radius, and each evaluation the
+per-node record of the term.
 
 ## The schema version
 

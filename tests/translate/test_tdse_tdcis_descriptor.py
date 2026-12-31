@@ -7,6 +7,7 @@
 import dataclasses
 import hashlib
 import json
+import math
 import warnings
 
 import numpy as np
@@ -14,11 +15,21 @@ import pytest
 from tests.hacc_cases import argon_response, hacc_response, tiny_argon_basis
 
 from solprop.capabilities import RULES
-from solprop.constants import EPS0, C
+from solprop.constants import E_CHARGE, EPS0, HBAR, C
 from solprop.driver import Simulation
-from solprop.exceptions import MaterialRangeWarning, TranslationError
+from solprop.exceptions import (
+    MaterialRangeWarning,
+    TDSEConsistencyWarning,
+    TranslationError,
+)
 from solprop.grid import FieldGrid
-from solprop.nonlinear.tdse import TDSEConsistency, TDSEDriveBand, TDSEExecution
+from solprop.nonlinear.tdse import (
+    TDCIS_FIRST_LINE,
+    TDCIS_LINE_MARGIN,
+    TDSEConsistency,
+    TDSEDriveBand,
+    TDSEExecution,
+)
 from solprop.output.serialisation import serialise
 from solprop.physdata import species
 from solprop.stats import StatsSpec
@@ -26,6 +37,7 @@ from solprop.translate.routes import tdse_descriptor
 from solprop.translate.tdse import (
     DESCRIPTOR_SCHEMA,
     TDSEDescriptor,
+    band_rule_record,
     drive_band_weight,
 )
 
@@ -42,18 +54,17 @@ def _descriptor(**changes):
 
 
 @pytest.mark.parametrize(
-    ("kerr_model", "window", "order", "gated"),
+    ("kerr_model", "window", "order"),
     [
-        ("optmat_cubic", "window", 3, True),
-        ("optmat_cubic", None, 3, False),
-        ("tdse_native", "window", 1, True),
-        ("tdse_native", None, 1, True),
-        ("optmat_complement", "window", 1, True),
-        ("optmat_complement", None, 1, True),
+        ("optmat_cubic", "window", 3),
+        ("tdse_native", "window", 1),
+        ("tdse_native", None, 1),
+        ("optmat_complement", "window", 1),
+        ("optmat_complement", None, 1),
     ],
 )
-def test_the_descriptor_records_the_model_and_gates_a_windowed_remainder(
-    kerr_model, window, order, gated
+def test_the_descriptor_records_the_model_and_gates_the_remainder(
+    kerr_model, window, order
 ):
     changes = {"kerr_model": kerr_model}
     if kerr_model == "optmat_complement":
@@ -71,7 +82,8 @@ def test_the_descriptor_records_the_model_and_gates_a_windowed_remainder(
     assert record["setup"]["restart"] == "every_evaluation"
     assert (descriptor.shadow_order, descriptor.outputs) == (order, "total_current")
     assert descriptor.model == "tdcis" and descriptor.whole_atom
-    assert descriptor.gated is gated
+    # The cubic replacement always has a window, so every argon remainder is gated.
+    assert descriptor.gated
     # The native remainder is the one whose provider order is one.
     assert descriptor.native_remainder is (order == 1)
     assert (descriptor.source_gate() is None) is (window is None)
@@ -162,8 +174,8 @@ def test_an_argon_fill_is_admitted_with_optmat_argons_cubic():
 def test_the_fill_must_be_the_targets_gas():
     with pytest.raises(TranslationError, match="optmat argon material") as refused:
         _simulation("He").translate()
-    assert refused.value.rule == "tdse-helium"
-    assert "argon alone" in RULES["tdse-helium"].reason
+    assert refused.value.rule == "tdse-target-gas"
+    assert "argon alone" in RULES["tdse-target-gas"].reason
     with pytest.raises(TranslationError, match="optmat helium material"):
         _simulation("Ar", tdse=hacc_response()).translate()
 
@@ -222,16 +234,16 @@ def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
 # ``drive_band`` are recorded at their defaults.
 _PINNED = {
     "cubic": (
-        "9210a7df8c08979a66ddae49a3a0d592c03cf84f27c88645807cebd0dd424f8d",
-        "d8bb58f7b70e8417a3b7781ef0a451bab97fc49b5bc75837d211f3c083417863",
+        "8acc98d63962706f3dd0817b891493471f4d2a9aa97d64dc1ab7a19220e2fba2",
+        "db82f4870604232d38541a73a2b51bbc302303b6d58ec9f28cacb9e70b090f59",
     ),
     "native": (
-        "e623d53cd68f2249357ab4adf7204bd16034f4e7066771afe264b2cc91849918",
-        "2e4f6ec08f733d6a430062e485f0d4797fa9ac85dcc0410808264b7c249f3762",
+        "81308bb86ec881de974bf5d5550c09e8c54d86740e7872b99cbba397959cf319",
+        "baa3533c15abbb496fa21e1d56c8956f117137065084c5ca210737156f760a1a",
     ),
     "banded": (
-        "d8e262b6afc411e27510ccd9c9e88dc9f3769c2163477a545d6bbfc59fa390a8",
-        "45261e26c08d9383bcca9a019e7742d6e115a289d2325f62dbdb0d0efc15383e",
+        "43ae0ede501f3184e3418d99bb1e9fa2990a30c091257a991ffbb35bc2af3310",
+        "88978942a6275985306b324bdf18670ee9cd6955773a03b9b16608cb94f8dad4",
     ),
 }
 
@@ -322,3 +334,132 @@ def test_the_drive_band_weight_is_a_cos2_roll_off_in_frequency():
     np.testing.assert_array_equal(drive_band_weight(band, -omega), weight)
     fine = drive_band_weight(band, np.linspace(0.0, 2 * high, 4001))
     assert np.all(np.diff(fine) <= 0.0) and np.all((fine >= 0.0) & (fine <= 1.0))
+
+
+def _reaching(short):
+    """A grid whose short-wavelength limit is ``short``: its window ends 10% above."""
+    return FieldGrid.from_limits(1e-3, 800e-9, (short, 1600e-9), 10e-15)
+
+
+def test_the_first_line_of_the_model_is_tabulated_by_thresholds_option():
+    assert set(TDCIS_FIRST_LINE) == {"experimental_holes", "hf"}
+    assert TDCIS_FIRST_LINE["experimental_holes"] == 11.94 * E_CHARGE
+    assert TDCIS_FIRST_LINE["hf"] == 12.21 * E_CHARGE
+    assert TDCIS_LINE_MARGIN == E_CHARGE
+    basis = tiny_argon_basis()
+    assert basis.first_line == TDCIS_FIRST_LINE["experimental_holes"]
+    hartree_fock = dataclasses.replace(basis, thresholds="hf")
+    assert hartree_fock.first_line == TDCIS_FIRST_LINE["hf"]
+
+
+@pytest.mark.parametrize(
+    "policy", [{}, {"kerr_model": "tdse_native"}, _COMPLEMENT], ids=str
+)
+def test_a_window_foot_within_the_margin_of_the_line_is_refused(policy):
+    response = argon_response(**policy)
+    # 125 nm: the window ends at 10.91 eV, below 11.94 - 1 eV. 120 nm: at 11.37 eV.
+    TDSEDescriptor.from_response(response, _reaching(125e-9))
+    with pytest.raises(TranslationError) as refusal:
+        TDSEDescriptor.from_response(response, _reaching(120e-9))
+    message = str(refusal.value)
+    assert "up to 11.37 eV (the foot of the frequency window)" in message
+    assert "not 1 eV or more below the model's first line at 11.94 eV" in message
+    assert "stop_wavelength is 113.4 nm or longer" in message
+    assert "TDSEDriveBand(1.235e-07, 1.134e-07)" in message
+    assert "TDSEConsistency(band_rule=False)" in message
+
+
+@pytest.mark.parametrize("policy", [{}, _COMPLEMENT], ids=str)
+def test_a_drive_band_is_held_to_the_rule_at_its_stop(policy):
+    # The band the refusal names keeps the rule on a grid that holds the line, and
+    # so does the band of the runs.
+    for band in (TDSEDriveBand(1.235e-07, 1.134e-07), TDSEDriveBand(137e-9, 124.5e-9)):
+        response = argon_response(drive_band=band, **policy)
+        TDSEDescriptor.from_response(response, _reaching(100e-9))
+    # 113.3 nm is 10.943 eV, three thousandths of an electronvolt inside the margin,
+    # on a grid that holds it.
+    close = argon_response(drive_band=TDSEDriveBand(137e-9, 113.3e-9), **policy)
+    with pytest.raises(
+        TranslationError, match=r"up to 10\.94 eV \(the stop of the drive band\)"
+    ):
+        TDSEDescriptor.from_response(close, _reaching(100e-9))
+    # On the 400 nm grid the window ends at 3.41 eV and the atom receives nothing
+    # at the band's stop: the grid sets the reach and the rule is kept. So it is
+    # with a band whose stop is above a 150 nm grid's window (9.09 eV).
+    TDSEDescriptor.from_response(close, _GRID)
+    record = band_rule_record(close, _GRID.omega_max_window)
+    assert record is not None and record["reach_of"] == "frequency_window"
+    assert record["kept"] is True
+    generous = argon_response(drive_band=TDSEDriveBand(125e-9, 110e-9), **policy)
+    TDSEDescriptor.from_response(generous, _reaching(150e-9))
+    # A band whose stop is above the line on a grid that reaches it: the message
+    # does not say "within" of a line the drive is beyond.
+    with pytest.raises(TranslationError) as beyond:
+        TDSEDescriptor.from_response(
+            argon_response(drive_band=TDSEDriveBand(110e-9, 95e-9), **policy),
+            _reaching(90e-9),
+        )
+    assert (
+        "up to 13.05 eV (the stop of the drive band), which is not 1 eV or more"
+        in str(beyond.value)
+    )
+
+
+def test_the_band_rule_is_overridden_with_a_warning_and_changes_no_identity():
+    kept = TDSEDescriptor.from_response(argon_response(), _reaching(125e-9))
+    study = argon_response(consistency=TDSEConsistency(band_rule=False))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        same = TDSEDescriptor.from_response(study, _reaching(125e-9))
+    assert same.identity == kept.identity
+    with pytest.warns(
+        TDSEConsistencyWarning, match="admitted because band_rule is False"
+    ) as caught:
+        TDSEDescriptor.from_response(study, _reaching(120e-9))
+    assert "first line at 11.94 eV" in str(caught[0].message)
+
+
+def test_the_band_rule_uses_the_line_of_the_thresholds_option():
+    hartree_fock = dataclasses.replace(tiny_argon_basis(), thresholds="hf")
+    response = argon_response(hartree_fock)
+    line = TDCIS_FIRST_LINE["hf"] / E_CHARGE
+    with pytest.raises(TranslationError, match=f"first line at {line:.2f} eV"):
+        TDSEDescriptor.from_response(response, _reaching(110e-9))
+
+
+def test_the_band_rule_is_argons_alone():
+    TDSEDescriptor.from_response(hacc_response(), _reaching(100e-9))
+    assert band_rule_record(hacc_response(), _reaching(100e-9).omega_max_window) is None
+
+
+def test_the_band_rule_s_record_gives_both_energies_and_the_outcome():
+    line, margin = TDCIS_FIRST_LINE["experimental_holes"], TDCIS_LINE_MARGIN
+    # Without a band the atom is driven to the top of the frequency window, 1.1
+    # times the grid's highest frequency: 10.91 eV for 125 nm, 11.37 eV for 120 nm.
+    for short, kept in ((125e-9, True), (120e-9, False)):
+        grid = _reaching(short)
+        record = band_rule_record(argon_response(), grid.omega_max_window)
+        assert record is not None
+        assert record == {
+            "first_line": line,
+            "margin": margin,
+            "drive_reach": HBAR * grid.omega_max_window,
+            "reach_of": "frequency_window",
+            "kept": kept,
+        }
+        assert record["drive_reach"] == pytest.approx(
+            1.1 * 2 * math.pi * HBAR * C / short, rel=1e-12
+        )
+    # With a band the grid no longer matters: the reach is the band's stop.
+    band = TDSEDriveBand(137e-9, 124.5e-9)
+    banded = band_rule_record(
+        argon_response(drive_band=band), _reaching(100e-9).omega_max_window
+    )
+    assert banded is not None
+    assert banded["reach_of"] == "drive_band" and banded["kept"] is True
+    assert banded["drive_reach"] == 2 * math.pi * HBAR * C / 124.5e-9
+    # The override does not enter the record: a rule not kept says it was used.
+    study = argon_response(consistency=TDSEConsistency(band_rule=False))
+    assert band_rule_record(study, _reaching(120e-9).omega_max_window) == (
+        band_rule_record(argon_response(), _reaching(120e-9).omega_max_window)
+    )
