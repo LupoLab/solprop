@@ -1,1 +1,0 @@
-`couple` refuses a line plane, whose energy is in J/m, into any port but a line run on the identical grid, and `Outcouple` refuses a `LineGrid`: it returned the y = 0 cut of a guide's exit, which is not uniform in y. Use a `RadialGrid` or a Cartesian `FreeGrid` (SEP 62 section 5.6).

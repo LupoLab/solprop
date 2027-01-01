@@ -1,1 +1,0 @@
-A run launched from a plane of `FieldPlane.from_analytic` can now be resumed in a new process. The plane's history held the `repr` of the field function, with its memory address, so the configuration hash differed in each process; it now holds the function's name. A run saved before this change still cannot be resumed.

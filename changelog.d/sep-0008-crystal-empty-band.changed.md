@@ -1,1 +1,0 @@
-`assemble_crystal` refuses a field grid with no active frequency bin by a `TranslationError` that names the grid's bin count, its bin spacing and its active band, where it raised a bare NumPy `ValueError`.

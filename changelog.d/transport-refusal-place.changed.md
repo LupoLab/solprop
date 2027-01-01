@@ -1,1 +1,0 @@
-A refusal of an element inside `transport` begins with the element's place and name, `transport[1]: PlanarInterface: ...`; its exception type is unchanged. `couple` names the remedy when a plane of two polarisation components meets a run of one: `jones=(1, 0)` in the run's own beam.

@@ -1,1 +1,0 @@
-Added a worked example of a chain of crystals: a frequency tripler for 30 fs pulses, 800 nm to 266 nm, with a doubling crystal, a delay plate, a waveplate and a tripling crystal, and BBO's measured nonlinear tensor.

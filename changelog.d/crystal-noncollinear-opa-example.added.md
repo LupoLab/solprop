@@ -1,1 +1,0 @@
-Added a worked example of the χ⁽²⁾ crystal route: a noncollinear optical parametric amplifier in BBO pumped at 400 nm, its gain spectrum compared with the collinear amplifier's and with the plane-wave estimate, and the idler's angular dispersion, with a model nonlinear tensor and optmat's BBO indices.
