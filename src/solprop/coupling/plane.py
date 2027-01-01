@@ -37,18 +37,21 @@ from dataclasses import dataclass, field
 from typing import Literal, cast
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float, Inexact
 
 from solprop import fourier
 from solprop._identity import canonical_digest
 from solprop._process import host_blas
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import EPS0, C
+from solprop.coupling.flux import column_flux, per_component_flux
 from solprop.coupling.models import ScalarModeBasis
 from solprop.exceptions import CouplingError, PulseError
-from solprop.grid import FreeGrid, RadialGrid, TimeGrid
+from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.modes.slab import PlanarGrid
+from solprop.physdata import Gas, GlassIndex, Mixture
+from solprop.profiles import ZProfile
 from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 
 __all__ = [
@@ -67,8 +70,12 @@ __all__ = [
     "PlaneProvenance",
     "PlaneReference",
     "basis_identity",
+    "finite_copy",
     "lattice_identity",
+    "light_in_another_medium",
+    "medium_text",
     "modal_basis_identity",
+    "quantised_digest",
     "reference_at",
     "space_record",
 ]
@@ -97,13 +104,42 @@ MetricKind = Literal["identity", "dense", "admittance", "unknown"]
 _UNIT_TOLERANCE = 1e-12
 """Allowed departure of a declared axis from unit length and orthogonality."""
 
+_SAME_ADMITTANCE = 1e-9
+"""The largest relative change of a sample's admittance that is the same medium's: far
+above rounding, and far below the 3e-6 that 1 % more air at 1 bar makes."""
 
-def _frozen(
+
+def finite_copy(
     values: object, dtype: type, name: str, shape: tuple[int, ...] | None = None
 ) -> np.ndarray:
     """Return an owned, read-only, finite copy of an array.
 
-    - ``shape``: the required shape, when one is fixed.
+    Parameters
+    ----------
+    values : array_like
+        The values.
+    dtype : type
+        The copy's element type.
+    name : str
+        What the values are, for a refusal.
+    shape : tuple of int or None, optional
+        The required shape; None takes any.
+
+    Returns
+    -------
+    numpy.ndarray
+        The copy, which cannot be written to.
+
+    Raises
+    ------
+    CouplingError
+        If the shape is another, or a value is not finite.
+
+    Examples
+    --------
+    >>> from solprop.coupling.plane import finite_copy
+    >>> finite_copy((1, 2), float, "a shift", (2,)).flags.writeable
+    False
     """
     array = np.array(values, dtype=dtype, copy=True)
     if shape is not None and array.shape != shape:
@@ -156,7 +192,7 @@ def basis_identity(route: PlaneKind, record: Mapping[str, object]) -> str:
 
 
 _QUANTUM_BITS = 40
-"""Significant bits a modal basis's sampled quantities enter its identity with.
+"""Significant bits sampled quantities enter an identity with.
 
 The same guide evaluated at the same plane agrees to a few ulp whatever path led
 there (a constant fill of another length, a gradient met at the same pressure); forty
@@ -164,11 +200,36 @@ bits (a relative step of 9e-13, about twelve digits) sit well above that and far
 any physical difference of guide."""
 
 
-def _quantised(values: np.ndarray) -> str:
-    """Return the digest of values rounded to :data:`_QUANTUM_BITS` significant bits.
+def quantised_digest(values: np.ndarray) -> str:
+    """Return the digest of real values rounded to 40 significant bits.
 
     The rounding is exact binary arithmetic (scaling by powers of two and rounding
-    half to even), so every platform gives the same bytes.
+    half to even), so every platform gives the same bytes. The values are read flat,
+    in C order: the shape is not part of the digest.
+
+    It is not proof against last-bit differences in a large array. With 40 of the 53
+    significant bits kept, a change of one unit in the last place alters the rounding
+    of about one value in 8192, so another machine's recomputed array of that size
+    can give another digest. As the key of a run, that refuses a resume; it never
+    accepts a wrong result.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Real numbers of any shape and any unit, read as float64.
+
+    Returns
+    -------
+    str
+        Sixty-four lowercase hexadecimal characters.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.plane import quantised_digest
+    >>> one = quantised_digest(np.array([1.0]))
+    >>> len(one), one == quantised_digest(np.array([1.0 + 2**-52]))
+    (64, True)
     """
     mantissa, exponent = np.frexp(np.ravel(np.asarray(values, dtype=np.float64)))
     rounded = np.ldexp(
@@ -207,8 +268,8 @@ def modal_basis_identity(modes: Sequence[Mode], grid: TimeGrid, z: float) -> str
             {
                 "kind": f"{type(mode).__module__}.{type(mode).__qualname__}",
                 "label": dict(mode.channel_label.as_mapping()),
-                "aeff": _quantised(np.array([mode.aeff(z)])),
-                "neff": _quantised(np.real(np.asarray(mode.neff(omega, z)))),
+                "aeff": quantised_digest(np.array([mode.aeff(z)])),
+                "neff": quantised_digest(np.real(np.asarray(mode.neff(omega, z)))),
             }
             for mode in modes
         ],
@@ -321,12 +382,18 @@ class PlaneGeometry:
         Unit forward normal, laboratory frame. Default ``(0, 0, 1)``.
     x_axis : tuple of float, optional
         Unit local x axis, orthogonal to the normal. Default ``(1, 0, 0)``.
+    held : tuple of float, optional
+        Held shift ``(h_x, h_y)`` along the local axes, m: a displacement of the beam
+        kept here and not in the samples, so that a beam moved further than its window
+        reaches stays in it. The point ``(x, y)`` of the window lies at ``origin +
+        (h_x + x) x_axis + (h_y + y) y_axis``, and the path axis runs through `origin`
+        (SEP 62 section 4.7). Default ``(0, 0)``: the window is centred on the axis.
 
     Raises
     ------
     CouplingError
-        If a value is not finite, an axis is not of unit length, or the two axes
-        are not orthogonal.
+        If a value is not finite, an axis is not of unit length, the two axes are not
+        orthogonal, or the held shift is not two lengths.
 
     Examples
     --------
@@ -340,9 +407,11 @@ class PlaneGeometry:
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     normal: tuple[float, float, float] = (0.0, 0.0, 1.0)
     x_axis: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    held: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
-        """Check the position, the side and the axes."""
+        """Check the position, the side, the axes and the held shift."""
+        held = finite_copy(self.held, float, "a plane's held shift", (2,))
         values = [self.z, *self.origin, *self.normal, *self.x_axis]
         if not all(math.isfinite(value) for value in values):
             msg = "a plane's position, origin and axes must be finite"
@@ -363,6 +432,7 @@ class PlaneGeometry:
         object.__setattr__(self, "origin", tuple(float(one) for one in self.origin))
         object.__setattr__(self, "normal", tuple(float(one) for one in self.normal))
         object.__setattr__(self, "x_axis", tuple(float(one) for one in self.x_axis))
+        object.__setattr__(self, "held", (float(held[0]), float(held[1])))
 
     @property
     def y_axis(self) -> tuple[float, float, float]:  # numpydoc ignore=RT01
@@ -371,7 +441,7 @@ class PlaneGeometry:
         return (float(value[0]), float(value[1]), float(value[2]))
 
     def oriented_as(self, other: "PlaneGeometry") -> bool:
-        """Return whether two planes share their normal, axes and origin.
+        """Return whether two planes share their normal, axes, origin and held shift.
 
         Parameters
         ----------
@@ -381,11 +451,11 @@ class PlaneGeometry:
         Returns
         -------
         bool
-            True when origin, normal and x axis agree to rounding.
+            True when origin, normal, x axis and held shift agree to rounding.
         """
         return all(
             np.allclose(getattr(self, name), getattr(other, name), rtol=0.0, atol=1e-12)
-            for name in ("origin", "normal", "x_axis")
+            for name in ("origin", "normal", "x_axis", "held")
         )
 
 
@@ -494,6 +564,29 @@ class PlaneReference:
             self.delay + other.delay,
             tuple(name for name in self.calibrated if name in other.calibrated),
         )
+
+    def clock(self) -> "PlaneReference":
+        r"""Return the time origin of a run launched from a plane of this reference.
+
+        A nonlinear run is unchanged by a shift in time, so :math:`\tau` may stay
+        outside its samples, as the origin of its clock. A constant phase on every
+        colour is no such shift: light made at :math:`2\omega` must gain
+        :math:`2\phi`, at :math:`3\omega` :math:`3\phi`. So :math:`\phi` goes into the
+        samples of every plane a run is launched from, and the origin has none. The
+        absolute field is the same.
+
+        Returns
+        -------
+        PlaneReference
+            ``(0, delay)``, calibrated as this one is.
+
+        Examples
+        --------
+        >>> from solprop.coupling import PlaneReference
+        >>> PlaneReference(phase=0.5, delay=1e-12).clock()
+        PlaneReference(phase=0.0, delay=1e-12, calibrated=('phase', 'delay'))
+        """
+        return PlaneReference(0.0, self.delay, self.calibrated)
 
     def record(self) -> dict[str, object]:
         """Return the JSON-ready record of the reference.
@@ -619,8 +712,10 @@ class PlaneMetric:
     ==============  ==============================================================
     ``identity``    ``e_k sum |s|^2``: ordinary true-power coefficients
     ``dense``       ``e_k s_k^H Q_k s_k``: a general basis Gram, optics convention
-    ``admittance``  ``scale e_k sum_j v_j Re(Y_jk) |s_jk|^2``: a spatial plane's
-                    axial admittance ``Y = c k_z / omega`` (SEP 34)
+    ``admittance``  ``scale e_k sum_j v_j Re(Y_jk) (|s_jk|^2 + |s_z,jk|^2)``: a
+                    spatial plane's axial Poynting flux, with the admittance ``Y =
+                    c k_z / omega`` and the axial field ``s_z = -q . s / k_z`` of
+                    each column (:func:`solprop.coupling.flux.column_flux`)
     ``unknown``     no energy can be formed; `reason` says why
     ==============  ==============================================================
 
@@ -648,12 +743,20 @@ class PlaneMetric:
         on another temporal grid.
     reason : str, optional
         Why an ``unknown`` metric is unknown.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or None, optional
+        The transverse grid of the columns, whose wave vectors give the axial field;
+        exactly for ``admittance``.
+    covered : numpy.ndarray or None, optional
+        Where a ``dense`` metric's guide was evaluated, boolean, shape ``(n_modes,
+        n_omega)``. Elsewhere `matrix` holds a filling, the identity's row
+        (:func:`~solprop.translate.modal_tables.band_metric`), and measures nothing.
+        None, the default, for a matrix that is stated in every bin.
 
     Raises
     ------
     CouplingError
-        If the arrays present are not the ones `kind` names, or an unknown metric
-        gives no reason.
+        If the parts present are not the ones `kind` names, an unknown metric gives no
+        reason, or `covered` is not a mask of the matrix's channels and bins.
     """
 
     kind: MetricKind
@@ -663,18 +766,20 @@ class PlaneMetric:
     scale: float = 1.0
     flux: SpatialFlux | None = None
     reason: str = ""
+    space: RadialGrid | FreeGrid | None = None
+    covered: Bool[np.ndarray, "n_modes_covered n_omega_covered"] | None = None
 
     def __post_init__(self) -> None:
-        """Own the arrays and check they are the ones the kind names."""
+        """Own the arrays and check the parts are the ones the kind names."""
         wanted = {
             "identity": (),
             "dense": ("matrix",),
-            "admittance": ("admittance", "weights"),
+            "admittance": ("admittance", "weights", "space"),
             "unknown": (),
         }
         present = tuple(
             name
-            for name in ("matrix", "admittance", "weights")
+            for name in ("matrix", "admittance", "weights", "space")
             if getattr(self, name) is not None
         )
         if present != wanted[self.kind]:
@@ -690,7 +795,34 @@ class PlaneMetric:
         ):
             value = getattr(self, name)
             if value is not None:
-                object.__setattr__(self, name, _frozen(value, dtype, name))
+                object.__setattr__(self, name, finite_copy(value, dtype, name))
+        if self.covered is None:
+            return
+        covered = np.array(self.covered, dtype=bool)
+        if self.matrix is None or covered.shape != self.matrix.shape[1:]:
+            msg = (
+                "covered marks the channels and bins of a dense metric's matrix, got "
+                f"shape {covered.shape} for a {self.kind} metric"
+            )
+            raise CouplingError(msg)
+        covered.setflags(write=False)
+        object.__setattr__(self, "covered", covered)
+
+    def _measured(self) -> Bool[np.ndarray, "n_rows n_omega"] | None:
+        """Return where the metric was evaluated; None for everywhere.
+
+        A table that is zero for every column says nothing of the light there, while one
+        column alone may carry no energy.
+
+        - Returns: per bin of all columns, shape ``(1, n_omega)``, for an admittance,
+          and per channel and bin for a Gram.
+        """
+        if self.admittance is not None:
+            return np.any(self.admittance != 0.0, axis=0)[None]
+        if self.matrix is None:
+            return None
+        lit = np.any(self.matrix != 0.0, axis=0)
+        return lit if self.covered is None else lit & self.covered
 
     @classmethod
     def from_flux(cls, flux: SpatialFlux) -> "PlaneMetric":
@@ -706,12 +838,15 @@ class PlaneMetric:
         PlaneMetric
             The ``admittance`` metric, keeping `flux`.
         """
+        space = flux.space
         return cls(
             "admittance",
             admittance=flux.admittance(),
-            weights=flux.space.spectral_weights,
+            weights=space.spectral_weights,
             scale=flux.energy_scale,
             flux=flux,
+            # A planar grid's slab amplitudes have no E_z here: left out, and refused.
+            space=None if isinstance(space, PlanarGrid) else space,
         )
 
     @classmethod
@@ -766,12 +901,15 @@ class PlaneMetric:
             admittance=admittance.astype(np.complex128),
             weights=space.spectral_weights,
             scale=0.5 * EPS0 * C,
+            space=space,
         )
 
     def spectral_energy(
         self, samples: Complex[np.ndarray, "n_modes n_pol n_omega"], grid: TimeGrid
     ) -> Float[np.ndarray, " n_omega"]:
         """Return the energy each bin carries through the plane, J.
+
+        A spatial plane's is its axial Poynting flux, the axial field included.
 
         Parameters
         ----------
@@ -805,15 +943,151 @@ class PlaneMetric:
             return bins * np.real(form)
         admittance = cast("np.ndarray", self.admittance)
         weights = cast("np.ndarray", self.weights)
+        space = cast("RadialGrid | FreeGrid", self.space)
         if admittance.shape != (samples.shape[0], samples.shape[2]):
             msg = f"admittance shape {admittance.shape} does not match {samples.shape}"
             raise CouplingError(msg)
-        density = np.sum(np.abs(samples) ** 2, axis=1)
-        return (
-            self.scale
-            * bins
-            * np.sum(weights[:, None] * np.real(admittance) * density, axis=0)
+        density = column_flux(samples, admittance, grid.omega, space)
+        return self.scale * bins * np.sum(weights[:, None] * density, axis=0)
+
+    def _component_energy(
+        self,
+        samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        grid: TimeGrid,
+        admittance: Inexact[np.ndarray, "#n_modes n_omega"],
+    ) -> Float[np.ndarray, " n_omega"]:
+        """Return each bin's energy in a measure of the stored components alone, J.
+
+        - ``admittance``: the weight of ``|s|^2``: an ``admittance`` metric's own, or
+          a medium's index for the paraxial measure.
+        """
+        bins = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+        # The column weights go first, the order of spatial_energy_spectrum's sum.
+        weighted = cast("np.ndarray", self.weights)[:, None] * admittance
+        return self.scale * bins * np.sum(per_component_flux(samples, weighted), axis=0)
+
+    def _rescaled(
+        self,
+        samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        grid: TimeGrid,
+        admittance: Inexact[np.ndarray, "#n_modes n_omega"],
+    ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+        """Return samples whose energy in this metric is theirs in another, per bin.
+
+        One real factor per bin, both energies being taken on the samples as given: what
+        the window left out stays out, and overlapping pulses still interfere. A bin
+        without flux keeps its samples.
+
+        - ``admittance``: that of the other measure, as :meth:`_component_energy`'s.
+        """
+        met = self._component_energy(samples, grid, admittance)
+        exact = self.spectral_energy(samples, grid)
+        return samples * np.sqrt(
+            np.divide(met, exact, out=np.ones_like(met), where=exact > 0)
         )
+
+
+def medium_text(medium: SpatialMedium, z: float = 0.0) -> str:
+    """Return a plane's medium in a few words, without its models' tables.
+
+    Parameters
+    ----------
+    medium : SpatialMedium
+        A medium uniform across the beam.
+    z : float, optional
+        Where a pressure that varies along z is read, m. Default 0.
+
+    Returns
+    -------
+    str
+        For example ``"Ar at 3 bar and 293.15 K"``.
+
+    Examples
+    --------
+    >>> from solprop.coupling.plane import medium_text
+    >>> from solprop.spatial import SpatialMedium
+    >>> medium_text(SpatialMedium("Ar", pressure=3.0))
+    'Ar at 3 bar and 293.15 K'
+    >>> medium_text(SpatialMedium())
+    'a constant index of 1'
+    """
+    material = medium.material
+    if isinstance(material, Mixture):
+        return repr(material)  # its species, pressure and temperature
+    if isinstance(material, Gas):
+        path = medium.pressure
+        pressure = path(np.array([z]))[0] if isinstance(path, ZProfile) else path
+        return f"{material.value} at {pressure:g} bar and {medium.temperature:g} K"
+    if isinstance(material, GlassIndex):
+        return f"{material.name} at {medium.temperature:g} K"
+    index = complex(material)
+    return f"a constant index of {index if index.imag else index.real:.8g}"
+
+
+def light_in_another_medium(
+    samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    grid: TimeGrid,
+    one: PlaneMetric,
+    other: PlaneMetric,
+) -> float:
+    """Return the share of a plane's light that two media would measure differently.
+
+    Media are compared where the light is, by the admittance ``c k_z / omega`` they give
+    each column and bin, and not by what they are made of: two spellings of one medium
+    are one, and a model's gaps in the dark do not matter. The light is weighed by its
+    energy in either medium, since a wave near grazing carries far more than its samples
+    show if it is polarised in the plane of incidence, and by the squares of its samples
+    too, since a wave that is evanescent in both media carries nothing.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        The plane's samples, shape ``(n_modes, n_pol, n_omega)``.
+    grid : solprop.grid.TimeGrid
+        Their temporal grid.
+    one, other : PlaneMetric
+        The two media's ``admittance`` metrics on the plane's grids
+        (:meth:`PlaneMetric.from_flux`).
+
+    Returns
+    -------
+    float
+        The largest of the three shares, of the energy in each medium and of the
+        weighted squares, in the samples where the two admittances differ by more than
+        1e-9 of the larger; zero for a dark plane.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.plane import PlaneMetric, light_in_another_medium
+    >>> from solprop.grid import EnvelopeGrid, LineGrid
+    >>> grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 900e-9), 100e-15)
+    >>> line = LineGrid(1e-4, 8)
+    >>> samples = np.zeros((8, 1, grid.n_omega), dtype=complex)
+    >>> samples[0] = 1.0  # at normal incidence
+    >>> media = [
+    ...     PlaneMetric.paraxial(line, np.full(grid.n_omega, index), grid)
+    ...     for index in (1.0, 1.5)
+    ... ]
+    >>> light_in_another_medium(samples, grid, media[0], media[0])
+    0.0
+    >>> light_in_another_medium(samples, grid, *media)
+    1.0
+    """
+    media = [cast("np.ndarray", metric.admittance) for metric in (one, other)]
+    larger = np.maximum(*(np.abs(admittance) for admittance in media))
+    differs = ~(np.abs(media[1] - media[0]) <= _SAME_ADMITTANCE * larger)
+    space = cast("RadialGrid | FreeGrid", one.space)
+    share = 0.0
+    for density in (
+        *(column_flux(samples, admittance, grid.omega, space) for admittance in media),
+        np.sum(np.abs(samples) ** 2, axis=1),
+    ):
+        light = cast("np.ndarray", one.weights)[:, None] * density
+        total = float(np.sum(light))
+        if total > 0.0:
+            share = max(share, float(np.sum(light, where=differs)) / total)
+    return share
 
 
 @dataclass(frozen=True, eq=False, init=False)
@@ -1040,18 +1314,20 @@ class NodalField:
 
     def __post_init__(self) -> None:
         """Own read-only copies."""
-        object.__setattr__(self, "nodes", _frozen(self.nodes, np.float64, "nodes"))
+        object.__setattr__(self, "nodes", finite_copy(self.nodes, np.float64, "nodes"))
         object.__setattr__(
-            self, "weights", _frozen(self.weights, np.float64, "weights")
+            self, "weights", finite_copy(self.weights, np.float64, "weights")
         )
         object.__setattr__(
-            self, "electric", _frozen(self.electric, np.complex128, "electric")
+            self, "electric", finite_copy(self.electric, np.complex128, "electric")
         )
         if self.magnetic is not None:
             object.__setattr__(
                 self,
                 "magnetic",
-                _frozen(self.magnetic, np.complex128, "magnetic", self.electric.shape),
+                finite_copy(
+                    self.magnetic, np.complex128, "magnetic", self.electric.shape
+                ),
             )
 
 
@@ -1201,8 +1477,8 @@ class FieldPlane:
     Raises
     ------
     CouplingError
-        If the samples are not finite and three-dimensional, or disagree with the
-        grid or the basis kind.
+        If the samples are not finite and three-dimensional, disagree with the grid
+        or the basis kind, or hold more than two components on a spatial plane.
     """
 
     kind: PlaneKind
@@ -1223,11 +1499,18 @@ class FieldPlane:
 
     def __post_init__(self) -> None:
         """Own read-only samples and check them against the grid and the basis."""
-        samples = _frozen(self.samples, np.complex128, "samples")
+        samples = finite_copy(self.samples, np.complex128, "samples")
         if samples.ndim != 3 or samples.shape[2] != self.grid.n_omega:
             msg = (
                 f"samples have shape {samples.shape}; a plane holds (n_modes, n_pol, "
                 f"n_omega) with n_omega = {self.grid.n_omega}"
+            )
+            raise CouplingError(msg)
+        if self.kind in ("radial", "cartesian") and samples.shape[1] not in (1, 2):
+            msg = (
+                f"samples have shape {samples.shape}; a {self.kind} plane holds one or "
+                "two transverse components, E_x or E_x and E_y: the axial one follows "
+                "from them"
             )
             raise CouplingError(msg)
         if self.basis.kind != self.kind:
@@ -1248,12 +1531,16 @@ class FieldPlane:
         Returns
         -------
         str
-            The kind, shape, layout and position.
+            The kind (``line`` for a Cartesian plane on a line), shape, layout and
+            position, with the held shift if there is one.
         """
         n_modes, n_pol, n_omega = self.samples.shape
+        kind = "line" if isinstance(self.basis.space, LineGrid) else self.kind
+        x, y = self.geometry.held
+        held = f"held ({1e6 * x:+.4g}, {1e6 * y:+.4g}) µm, " if x or y else ""
         return (
-            f"FieldPlane({self.kind}, {n_modes}x{n_pol}x{n_omega} {self.grid.kind}, "
-            f"z={self.geometry.z:.6g} m, {self.units})"
+            f"FieldPlane({kind}, {n_modes}x{n_pol}x{n_omega} {self.grid.kind}, "
+            f"z={self.geometry.z:.6g} m, {held}{self.units})"
         )
 
     @property
@@ -1286,6 +1573,28 @@ class FieldPlane:
             raise CouplingError(msg)
         return self.samples * self.reference.factor(self.omega)[None, None, :]
 
+    def _refuse_unmeasured(self) -> None:
+        """Refuse an energy that would leave out light where there is no measure."""
+        # The module imports this one.
+        from solprop.coupling.remap import DEFAULT_TOLERANCE  # noqa: PLC0415 - as said
+
+        measured = self.metric._measured()
+        if measured is None:
+            return
+        power = np.sum(np.abs(self.samples) ** 2, axis=1)
+        total = float(np.sum(power))
+        beyond = float(np.sum(power, where=~measured))
+        if beyond > DEFAULT_TOLERANCE * total:
+            msg = (
+                f"{beyond / total:.3e} of the field plane lies where its metric is "
+                "not evaluated, and its energy would leave that light out: "
+                "a medium or a guide is evaluated on its own grid's active band only. "
+                "Build the plane on a grid whose band holds the light, or remove it "
+                "and see how much it was, "
+                "solprop.coupling.regrid(plane, grid, crop_band=True)"
+            )
+            raise CouplingError(msg)
+
     def spectral_energy(self) -> Float[np.ndarray, " n_omega"]:
         """Return the energy each bin carries through the plane, J.
 
@@ -1294,18 +1603,63 @@ class FieldPlane:
         numpy.ndarray
             :meth:`PlaneMetric.spectral_energy` of the samples, shape
             ``(n_omega,)``.
+
+        Raises
+        ------
+        CouplingError
+            If the plane's metric is unknown, or more than
+            :data:`~solprop.coupling.remap.DEFAULT_TOLERANCE` (1e-10) of the plane's
+            squared samples lies where the metric is not evaluated: outside its grid's
+            active band for one from a medium or a guide. A smaller share is only
+            missing from the energy. An index given in every bin, and the identity of
+            mode powers, leave nothing out.
         """
+        self._refuse_unmeasured()
         return self.metric.spectral_energy(self.samples, self.grid)
 
     def energy(self) -> float:
         """Return the physical energy crossing the plane, J.
 
+        A spatial plane's is its exact axial Poynting flux, the axial field component
+        included (SEP 62, section 4.2).
+
         Returns
         -------
         float
             The sum of :meth:`spectral_energy`; J per metre of y on a line.
+
+        Raises
+        ------
+        CouplingError
+            As :meth:`spectral_energy`.
         """
         return float(np.sum(self.spectral_energy()))
+
+    def component_energy(self) -> float:
+        """Return the energy the stored field components carry by themselves, J.
+
+        A diagnostic beside :meth:`energy`: SEP 34's per-component measure, which a
+        run's ``stats/energy`` takes. It leaves out the axial field component, and so
+        is low by the square of the angle for light polarised in its plane of
+        incidence. A modal plane has no such component, and this is its energy.
+
+        Returns
+        -------
+        float
+            The per-component energy; J per metre of y on a line.
+
+        Raises
+        ------
+        CouplingError
+            As :meth:`spectral_energy`.
+        """
+        admittance = self.metric.admittance
+        if admittance is None:
+            return self.energy()
+        self._refuse_unmeasured()
+        return float(
+            np.sum(self.metric._component_energy(self.samples, self.grid, admittance))
+        )
 
     def node_spectra(self) -> Complex[np.ndarray, "n_nodes n_pol n_omega"]:
         """Return a spatial plane's electric field at its grid's nodes.
@@ -1357,8 +1711,19 @@ class FieldPlane:
           nodes: the request is met over the beam's whole plane in the paraxial
           measure :math:`M_0 = n\varepsilon_0c\,dA/2`, in closed form, and the
           plane's metric is the axial admittance :math:`\sqrt{n^2 - (c\kappa/
-          \omega)^2}` of that index. The two measures differ by the beam's
-          obliquity, which a coupling model reports as its source-measure defect.
+          \omega)^2}` of that index.
+
+        On a :class:`~solprop.grid.LineGrid` both take the request per metre of y.
+        They treat a beam that the window cuts differently: `medium` meets the
+        request with the light on the grid, and `index` loses the light outside.
+
+        Both measures leave out the axial field component, and the second the beam's
+        obliquity too. The samples are therefore rescaled, by one real factor per
+        frequency, so that the plane's exact energy (:meth:`energy`) is what that
+        measure gives for the beam as sampled. The change is second order in the
+        beam's angles: for an untilted 800 nm beam, 1.6e-4 of the energy at a waist
+        of 10 um with `medium`. Overlapping pulses still interfere, so their plane's
+        energy need not be the sum of their requests.
 
         The exterior is zero: the closed-form beam is resolved on the grid's window.
 
@@ -1369,7 +1734,8 @@ class FieldPlane:
         grid : solprop.grid.TimeGrid
             Temporal grid.
         geometry : PlaneGeometry
-            The plane; its ``z`` and ``side`` select the medium's sample.
+            The plane; its ``z`` and ``side`` select the medium's sample. The pulse's
+            own displacement is a position in the window, and the held shift adds to it.
         space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
             Transverse grid.
         medium : solprop.spatial.SpatialMedium or None, optional
@@ -1411,15 +1777,17 @@ class FieldPlane:
             flux = SpatialFlux.resolve(
                 grid, space, medium, z=geometry.z, side=geometry.side
             )
+            metric = PlaneMetric.from_flux(flux)
+            samples = fourier.spectrum_to_optics(spectrum, kind=grid.kind)
             return cls(
                 basis.kind,
-                fourier.spectrum_to_optics(spectrum, kind=grid.kind),
+                metric._rescaled(samples, grid, cast("np.ndarray", metric.admittance)),
                 grid,
                 units,
                 basis,
                 reference,
                 geometry,
-                PlaneMetric.from_flux(flux),
+                metric,
                 "zero",
                 medium,
                 provenance=provenance,
@@ -1427,7 +1795,7 @@ class FieldPlane:
         values = np.asarray(index, dtype=np.float64)
         xy = _node_positions(space)
         try:
-            sampled = incident(grid, xy, index=values)
+            sampled = incident(grid, xy, index=values, line=isinstance(space, LineGrid))
         except PulseError as error:
             raise CouplingError(str(error)) from error
         nodal = np.asarray(getattr(sampled, "field"), dtype=np.complex128)  # noqa: B009 - the pulse is duck-typed in this P module
@@ -1436,15 +1804,16 @@ class FieldPlane:
         columns = fourier.spectrum_to_optics(
             _transverse(nodal, space, inverse=False), kind=grid.kind
         )
+        metric = PlaneMetric.paraxial(space, values, grid)
         return cls(
             basis.kind,
-            columns,
+            metric._rescaled(columns, grid, values[None, :]),
             grid,
             units,
             basis,
             reference,
             geometry,
-            PlaneMetric.paraxial(space, values, grid),
+            metric,
             "zero",
             provenance=provenance,
         )
@@ -1474,6 +1843,8 @@ class FieldPlane:
         - on a radial grid ``field(r, omega)`` with ``r`` of shape ``(n_nodes,)``;
         - on a Cartesian grid ``field(x, y, omega)`` with ``x`` and ``y`` of shape
           ``(n_nodes,)``;
+        - on a line ``field(x, y, omega)`` too, with ``y`` zero: the field is taken to
+          be uniform in y, and the plane's energies are per metre of y, J/m;
 
         each returning shape ``(n_nodes, n_pol, n_bins)`` (``n_pol`` 1 for x, 2 for
         x and y) or ``(n_nodes, n_bins)`` for an x-polarised field. A raw DFT bin of
@@ -1481,25 +1852,28 @@ class FieldPlane:
         field grid and 2 on an envelope grid, whose envelope is the analytic signal.
 
         **Support and exterior.** `support` declares the field zero beyond a radius
-        (m), where it is not evaluated; without it the field is unbounded and only a
-        convergence check bounds what the window misses. The plane records
+        (m; on a line a distance ``|x|``), where it is not evaluated; without it the
+        field is unbounded and only a convergence check bounds what the window misses.
+        The plane records
         (:class:`AnalyticRecord`) the relative change of its energy when the window
         is doubled at the same spacing (the domain check) and when the spacing is
-        halved in the same window (the resolution check), so a coupling counts both
-        as numerical error rather than assuming a crop is the whole beam. `exterior`
-        is what the record says beyond the window: ``'zero'`` for a field whose
-        tails the domain check bounds, ``'unknown'`` where they are not known.
+        halved in the same window (the resolution check), on a line in x alone, so a
+        coupling counts both as numerical error rather than assuming a crop is the
+        whole beam. `exterior` is what the record says beyond the window: ``'zero'`` for
+        a field whose tails the domain check bounds, ``'unknown'`` where they are not
+        known.
 
         Parameters
         ----------
         grid : solprop.grid.TimeGrid
             Temporal grid.
         geometry : PlaneGeometry
-            The plane.
+            The plane. The callable's coordinates are positions in the window, and the
+            held shift adds to them.
         field : callable
             The analytic field, as above.
-        space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
-            Transverse grid.
+        space : RadialGrid, FreeGrid or LineGrid
+            Transverse grid (:mod:`solprop.grid`).
         medium : solprop.spatial.SpatialMedium or None, optional
             The medium at the plane.
         index : numpy.ndarray or None, optional
@@ -1587,6 +1961,8 @@ class FieldPlane:
                 0.0 if wide == energy else abs(wide - energy) / max(wide, energy)
             )
         basis = PlaneBasis.of_space(space)
+        # Not its repr, which holds a memory address: the history enters a run's hash.
+        name = str(getattr(field, "__qualname__", type(field).__qualname__))
         return cls(
             basis.kind,
             columns,
@@ -1598,7 +1974,7 @@ class FieldPlane:
             metric,
             exterior,
             medium,
-            provenance=PlaneProvenance("analytic", history=(repr(field),)),
+            provenance=PlaneProvenance("analytic", history=(name,)),
             analytic=AnalyticRecord(support, checks[0], checks[1]),
         )
 
@@ -1764,9 +2140,14 @@ def _node_positions(space: RadialGrid | FreeGrid) -> Float[np.ndarray, "n_nodes 
 
 
 def _extent(space: RadialGrid | FreeGrid) -> float:
-    """Return the radius of the largest centred disc inside a grid's window, m."""
+    """Return the radius of the largest centred disc inside a grid's window, m.
+
+    A line's window is bounded in x alone.
+    """
     if isinstance(space, RadialGrid):
         return float(space.hankel.radius)
+    if isinstance(space, LineGrid):
+        return float(np.max(np.abs(space.x)))
     return float(min(np.max(np.abs(space.x)), np.max(np.abs(space.y))))
 
 
@@ -1774,6 +2155,8 @@ def _enlarged(space: RadialGrid | FreeGrid) -> RadialGrid | FreeGrid:
     """Return the grid with its window doubled at the same node spacing."""
     if isinstance(space, RadialGrid):
         return RadialGrid(2.0 * space.radius, 2 * space.n_r, space.collar_fraction)
+    if isinstance(space, LineGrid):
+        return LineGrid(2.0 * space.radius_x, 2 * space.n_x, space.collar_fraction)
     return FreeGrid(
         2.0 * space.radius_x,
         2 * space.n_x,
@@ -1787,6 +2170,8 @@ def _refined(space: RadialGrid | FreeGrid) -> RadialGrid | FreeGrid:
     """Return the grid with its node spacing halved in the same window."""
     if isinstance(space, RadialGrid):
         return RadialGrid(space.radius, 2 * space.n_r, space.collar_fraction)
+    if isinstance(space, LineGrid):
+        return LineGrid(space.radius_x, 2 * space.n_x, space.collar_fraction)
     return FreeGrid(
         space.radius_x,
         2 * space.n_x,

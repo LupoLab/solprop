@@ -20,6 +20,7 @@ physics of each piece is qualified by its own module's tests; these check the se
 between them.
 """
 
+import dataclasses
 import math
 from collections.abc import Mapping
 from typing import cast
@@ -51,7 +52,7 @@ from solprop.coupling import (
 )
 from solprop.coupling.transport import TransportReport
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, WindowDelayWarning
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, RadialGrid
 from solprop.modes import StepIndexMode
 from solprop.nonlinear.optmat_rates import OptmatRate
@@ -144,10 +145,13 @@ def assert_coupled(report: CouplingReport, received=None) -> None:
         )
 
 
-def assert_transported(report: TransportReport) -> None:
-    """Assert a transport ledger: passive, closed and with nothing restored."""
+def assert_transported(report: TransportReport, *, gain: float = 0.0) -> None:
+    """Assert a transport ledger: passive, closed and with nothing restored.
+
+    - ``gain``: the relative rise of the energy that a tilt's certificate admits.
+    """
     # A lossless element such as FreeSpace keeps the energy to rounding.
-    assert report.energy_out <= report.energy_in * (1 + 1e-12)
+    assert report.energy_out <= report.energy_in * (1 + gain + 1e-12)
     # Each element books its change as loss, removal or signed approximation
     # error; the chain closes to the rounding of those sums.
     assert abs(report.ledger_residual) <= 1e-12 * report.energy_in
@@ -214,9 +218,22 @@ def test_a_capillary_exit_into_a_wider_capillary_two_ways(capillary_exit):
     direct_share, gap_share = direct.report.efficiency, through.report.efficiency
     assert direct_share is not None and gap_share is not None
     assert 0.99 < gap_share < direct_share < 1.0
-    # The launched run continues the plane's absolute time and carrier phase.
+    # The launched run continues the plane's absolute time, and holds its carrier phase
+    # in the samples: it starts from the same light with that phase written there.
     entrance = field_plane(received, 0)
-    assert entrance.reference == moved.reference
+    assert entrance.reference == moved.reference.clock()
+    assert moved.reference.phase != 0.0
+    turned = moved.samples * np.exp(1j * moved.reference.phase)
+    level = dataclasses.replace(
+        moved, samples=turned, reference=moved.reference.clock()
+    )
+    # Sums of a few hundred products in another order of rounding.
+    np.testing.assert_allclose(
+        entrance.samples,
+        couple(level, port, model=SCALAR).launch.samples,
+        rtol=0.0,
+        atol=1e-13 * float(np.max(np.abs(entrance.samples))),
+    )
     assert received.metadata is not None
     record = cast("Mapping[str, object]", received.metadata.configuration["coupling"])
     assert record["model"] == "scalar_paraxial"
@@ -694,7 +711,13 @@ def test_a_displaced_tilted_cartesian_beam_into_a_capillary(receiving_capillary)
     )
     alignment = Alignment(displacement=(15e-6, 0.0), tilt=(2e-3, 0.0), model_error=0.05)
     aligned, ledger = transport(centred, [alignment])
-    assert_transported(ledger)
+    # Tilting a p beam raises its E_z, and so its flux, by half the tilt squared: a
+    # screen error, inside the bound its certificate reports.
+    certificate = ledger.elements[0].certificate
+    assert certificate is not None
+    assert_transported(ledger, gain=certificate.ratio)
+    # 2 mrad: 2e-6, to the few-per-cent spread of the pulse's own angles.
+    assert ledger.energy_out / ledger.energy_in - 1 == pytest.approx(2e-6, rel=0.02)
     coupled = couple(aligned, port, model=SCALAR)
     received = simulation.with_input(coupled.launch).run(progress="none")
     assert_coupled(coupled.report, received)
@@ -741,24 +764,27 @@ def test_a_capillary_exit_at_a_distant_free_space_plane(capillary_exit):
     intensity pattern then converges to the Fraunhofer limit, the mismatch between
     successive distances falling as the Fresnel number does. Energy is booked:
     the far planes carry the exit's energy less the Fresnel route's reported
-    paraxial approximation error (2.1e-4 of it, measured).
+    paraxial approximation error (2.1e-4 of it, measured). The light at the
+    widest angles, beyond some 27 mrad over 0.1 m, arrives later than half the time
+    window, and the gap says so.
     """
     _, plane = capillary_exit
     synthesised = Outcouple(RadialGrid(400e-6, 256), medium=ARGON).apply(plane)
     centre = int(np.argmax(synthesised.synthesised))
     patterns = []
     for distance in (0.1, 0.2, 0.4):
-        far, ledger = transport(
-            synthesised.plane,
-            [
-                FreeSpace(
-                    distance,
-                    ARGON,
-                    output=RadialGrid(30e-3 * distance, 256),
-                    output_method="fresnel",
-                )
-            ],
-        )
+        with pytest.warns(WindowDelayWarning):
+            far, ledger = transport(
+                synthesised.plane,
+                [
+                    FreeSpace(
+                        distance,
+                        ARGON,
+                        output=RadialGrid(30e-3 * distance, 256),
+                        output_method="fresnel",
+                    )
+                ],
+            )
         assert_transported(ledger)
         assert far.geometry.z == pytest.approx(plane.geometry.z + distance)
         assert abs(ledger.approximation_error) < 1e-3 * ledger.energy_in

@@ -39,10 +39,10 @@ from solprop.processing.axes import (
 )
 from solprop.processing.fields import (
     DEFAULT_GATE_POSITIONS,
-    _plane_field,
     _to_time,
     field_spectrogram,
     real_field_oversampling,
+    stored_spectrum,
     time_axis,
 )
 from solprop.spatial import (
@@ -112,7 +112,7 @@ def _measured_plane(
         None,
         plan.at(at),
     )
-    return _plane_field(output, index, None, convention="fft"), flux
+    return stored_spectrum(output, index, None, convention="fft"), flux
 
 
 def _on_axis(

@@ -126,6 +126,8 @@ def test_crystal_readers_are_the_crystal_and_layout_readers():
                 "laboratory_field",
                 "branch_amplitudes",
                 "crystal_statistic",
+                "crystal_exit",
+                "field_plane",
             }
         )
         == CRYSTAL_READERS

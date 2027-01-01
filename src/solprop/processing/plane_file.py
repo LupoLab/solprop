@@ -13,14 +13,14 @@ does.
 The file is one HDF5 file holding one plane, with its own :data:`PLANE_FILE_SCHEMA`.
 A :class:`~solprop.coupling.plane.FieldPlane` lives in the physics layer, which reads no
 files, so the file form is here and not on the class. A plane's live medium and its
-resolved measure are Python objects with no file form, so a plane holding either is
-refused: reading a run without ``source=`` gives a plane without them. The manual page
-is ``docs/guide/workflows/coupling.md``.
+resolved measure are Python objects with no file form, so the file leaves them out;
+``load_field_plane(path, medium=...)`` puts them back, checked against the stored
+metric. The manual page is ``docs/guide/workflows/coupling.md``.
 """
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import cast
 
@@ -39,18 +39,28 @@ from solprop.coupling import (
     ScalarModeBasis,
     space_record,
 )
-from solprop.coupling.plane import AnalyticRecord
+from solprop.coupling.plane import AnalyticRecord, light_in_another_medium
 from solprop.exceptions import OutputError, ProcessingError
 from solprop.output.records import GridRecord
-from solprop.processing.axes import _space_from_record, grid_from_record
+from solprop.processing._saved import space_from_record
+from solprop.processing.axes import grid_from_record
+from solprop.spatial import SpatialFlux, SpatialMedium
 
 __all__ = ["PLANE_FILE_SCHEMA", "load_field_plane", "save_field_plane"]
 
-PLANE_FILE_SCHEMA = 1
-"""The layout of a field-plane file this release writes and reads."""
+PLANE_FILE_SCHEMA = 2
+"""The newest layout of a field-plane file; this release reads every one from 1.
+
+Only a plane that holds a shift (:attr:`~solprop.coupling.plane.PlaneGeometry.held`) is
+written as 2. Any other is written as 1, which releases that know of no held shift read;
+they refuse 2, where they would lose the shift.
+"""
 
 _SCHEMA_KEY = "field_plane_schema"
 _SCALARS_KEY = "scalars"
+
+_UNSEEN_ENERGY = 1e-6
+"""The share of a plane's light that may lie where a medium given back differs."""
 
 
 def _record(plane: FieldPlane) -> dict[str, object]:
@@ -82,6 +92,7 @@ def _record(plane: FieldPlane) -> dict[str, object]:
             "weights": metric.weights,
             "scale": metric.scale,
             "reason": metric.reason,
+            "covered": metric.covered,
         },
         "certificate": None
         if plane.certificate is None
@@ -146,6 +157,18 @@ def _read(group: h5py.Group) -> dict[str, object]:
     return record
 
 
+def _inferred_coverage(matrix: np.ndarray) -> np.ndarray | None:
+    """Return where a Gram was evaluated, for a file older than the record of it.
+
+    A guide's Gram has the identity's row for a channel where it was not evaluated. Such
+    a row is read as a filling, though a guide may have it by chance in a bin or two; a
+    channel with it in every bin is taken as stated.
+    """
+    filled = np.all(matrix == np.eye(matrix.shape[0])[:, :, None], axis=1)
+    filled &= ~np.all(filled, axis=1, keepdims=True)
+    return ~filled if np.any(filled) else None
+
+
 def _plane(record: Mapping[str, object]) -> FieldPlane:
     """Rebuild a plane from its tree."""
 
@@ -154,7 +177,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
         return dict(cast("Mapping[str, object]", record[name]))
 
     basis = part("basis")
-    space = basis.pop("space")
+    space = None if basis["space"] is None else space_from_record(basis["space"])
     geometry = part("geometry")
     provenance = part("provenance")
     metric = part("metric")
@@ -162,6 +185,9 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
     certificate = record["certificate"]
     profiles = record["profiles"]
     analytic = record["analytic"]
+    covered = metric.get("covered")
+    if "covered" not in metric and metric["kind"] == "dense":
+        covered = _inferred_coverage(cast("np.ndarray", metric["matrix"]))
     return FieldPlane(
         record["kind"],  # pyright: ignore[reportArgumentType] - the constructor checks it
         cast("np.ndarray", record["samples"]),
@@ -171,7 +197,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             cast("str", basis["kind"]),  # pyright: ignore[reportArgumentType] - checked
             cast("str | None", basis["identity"]),
             tuple(cast("Sequence[str]", basis["labels"])),
-            None if space is None else _space_from_record(space),
+            space,
         ),
         PlaneReference.from_record(part("reference")),
         PlaneGeometry(
@@ -180,6 +206,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             tuple(cast("Sequence[float]", geometry["origin"])),  # pyright: ignore[reportArgumentType] - three
             tuple(cast("Sequence[float]", geometry["normal"])),  # pyright: ignore[reportArgumentType] - three
             tuple(cast("Sequence[float]", geometry["x_axis"])),  # pyright: ignore[reportArgumentType] - three
+            tuple(cast("Sequence[float]", geometry["held"])),  # pyright: ignore[reportArgumentType] - two
         ),
         PlaneMetric(
             metric["kind"],  # pyright: ignore[reportArgumentType] - checked
@@ -189,6 +216,9 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             cast("float", metric["scale"]),
             None,
             cast("str", metric["reason"]),
+            # The file holds the grid once, in the basis.
+            space if metric["kind"] == "admittance" else None,
+            covered,  # pyright: ignore[reportArgumentType] - checked
         ),
         record["exterior"],  # pyright: ignore[reportArgumentType] - checked
         None,
@@ -218,6 +248,10 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
 def save_field_plane(plane: FieldPlane, path: Path | str) -> None:
     """Write a field plane to a new file, to launch another run from it.
 
+    The plane's live medium and its resolved measure have no file form and are left
+    out; the metric's numbers are kept. Give the medium to :func:`load_field_plane` to
+    transport the loaded plane or to put it on another temporal grid.
+
     Parameters
     ----------
     plane : solprop.coupling.plane.FieldPlane
@@ -228,8 +262,7 @@ def save_field_plane(plane: FieldPlane, path: Path | str) -> None:
     Raises
     ------
     ProcessingError
-        If the plane holds a live medium or a resolved measure, which have no file
-        form, or is a hybrid planar plane, which is not exchanged.
+        If the plane is a hybrid planar plane, which is not exchanged.
     OutputError
         If the file exists or cannot be written.
 
@@ -268,33 +301,41 @@ def save_field_plane(plane: FieldPlane, path: Path | str) -> None:
             "planar planes are not exchanged in this release"
         )
         raise ProcessingError(msg)
-    if plane.medium is not None or plane.metric.flux is not None:
-        msg = (
-            "this plane holds a live medium, which has no file form. Read the run "
-            "without source=, or give the plane no medium: a loaded plane cannot then "
-            "resolve its metric again on another temporal grid"
-        )
-        raise ProcessingError(msg)
     record = _record(plane)
+    created = False
     try:
         with h5py.File(path, "x") as file:
-            file.attrs[_SCHEMA_KEY] = PLANE_FILE_SCHEMA
+            created = True
+            file.attrs[_SCHEMA_KEY] = (
+                PLANE_FILE_SCHEMA if any(plane.geometry.held) else 1
+            )
             _write(file, record)
+        created = False
     except OSError as error:
         msg = f"cannot create the field-plane file {path}: {error}"
         raise OutputError(msg) from error
+    finally:
+        if created:  # and not finished: a part of a plane is of no use
+            Path(path).unlink(missing_ok=True)
 
 
-def load_field_plane(path: Path | str) -> FieldPlane:
+def load_field_plane(
+    path: Path | str, *, medium: SpatialMedium | None = None
+) -> FieldPlane:
     """Read a field plane back from a file :func:`save_field_plane` wrote.
 
     The plane has what it was saved with, its samples, grid and metric to the last bit,
-    and no medium.
+    but for its medium, which the file does not hold.
 
     Parameters
     ----------
     path : pathlib.Path or str
         The file.
+    medium : solprop.spatial.SpatialMedium or None, optional
+        The medium a radial or Cartesian plane lies in, which
+        :func:`~solprop.coupling.transport` needs. It is checked against the stored
+        metric where the plane holds light. None, the default, leaves the plane
+        without one, which :func:`~solprop.coupling.coupler.couple` accepts.
 
     Returns
     -------
@@ -303,9 +344,12 @@ def load_field_plane(path: Path | str) -> FieldPlane:
 
     Raises
     ------
+    ProcessingError
+        If `medium` is not a :class:`~solprop.spatial.SpatialMedium`, is not the one the
+        plane was saved in, or is given for a plane whose metric is not a medium's.
     OutputError
         If the file cannot be read, is not a field-plane file, declares a schema
-        other than :data:`PLANE_FILE_SCHEMA`, or is damaged.
+        outside 1 to :data:`PLANE_FILE_SCHEMA`, or is damaged.
     """
     try:
         with h5py.File(path, "r") as file:
@@ -313,15 +357,56 @@ def load_field_plane(path: Path | str) -> FieldPlane:
             if declared is None:
                 msg = f"{path} is not a field-plane file"
                 raise OutputError(msg)
-            if int(declared) != PLANE_FILE_SCHEMA:
+            if not 1 <= int(declared) <= PLANE_FILE_SCHEMA:
                 msg = (
                     f"{path} declares field-plane schema {declared}, and this release "
-                    f"of solprop reads schema {PLANE_FILE_SCHEMA} only: read it with "
+                    f"of solprop reads schemas 1 to {PLANE_FILE_SCHEMA}: read it with "
                     "the solprop version that wrote it"
                 )
                 raise OutputError(msg)
             record = _read(file)
-        return _plane(record)
+        if int(declared) == 1:
+            # A release that knew of no held shift wrote none. Schema 2 is written for a
+            # plane that holds one, so there its absence is damage.
+            cast("dict[str, object]", record["geometry"]).setdefault("held", (0.0, 0.0))
+        plane = _plane(record)
     except (OSError, KeyError, TypeError, ValueError) as error:
         msg = f"cannot read the field-plane file {path}: {error!r}"
         raise OutputError(msg) from error
+    return plane if medium is None else _in_medium(plane, medium)
+
+
+def _in_medium(plane: FieldPlane, medium: object) -> FieldPlane:
+    """Return a loaded plane with its medium and measure; refuse another medium.
+
+    The stored admittance is what the plane's energy is measured with, so the medium
+    must give the same one on the samples that hold the light.
+    """
+    if not isinstance(medium, SpatialMedium):
+        msg = (
+            "medium must be a SpatialMedium or None, got "
+            f"{type(medium).__name__}: {medium!r}"
+        )
+        raise ProcessingError(msg)
+    metric, space = plane.metric, plane.metric.space
+    if metric.admittance is None or metric.weights is None or space is None:
+        msg = (
+            "medium= is the medium of a radial or Cartesian plane, and this file holds "
+            f"a {plane.kind} plane with an {metric.kind!r} metric: load it without "
+            "medium="
+        )
+        raise ProcessingError(msg)
+    geometry = plane.geometry
+    flux = SpatialFlux.resolve(
+        plane.grid, space, medium, z=geometry.z, side=geometry.side
+    )
+    resolved = PlaneMetric.from_flux(flux)
+    changed = light_in_another_medium(plane.samples, plane.grid, metric, resolved)
+    if changed > _UNSEEN_ENERGY:
+        msg = (
+            "medium= is not the medium this plane was saved in: its admittance "
+            "c k_z / omega differs from the stored one where the plane holds "
+            f"{changed:.3e} of its light. Give the medium the plane had"
+        )
+        raise ProcessingError(msg)
+    return replace(plane, medium=medium, metric=resolved)

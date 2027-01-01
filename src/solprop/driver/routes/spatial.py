@@ -54,12 +54,16 @@ from solprop.stats import default_spec
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.responses import declares_harmonic_carrier
 from solprop.translate.routes import transverse_of
-from solprop.translate.transverse import checked_design, resolve_transverse
+from solprop.translate.transverse import (
+    checked_design,
+    launch_band,
+    relaunched_notes,
+)
 
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
 
-__all__ = []
+__all__ = ["rechecked_design"]
 
 
 def _refuse_plane_wave(space: object, parameter: str) -> None:
@@ -177,43 +181,92 @@ def _rechecked(
     SEP 40 section 5.2: a derived run keeps its parent's design, which its shared
     operator and transform were built with, but not its verdict, which belongs to a
     launch. Only a scalar multiple of the checked launch reuses it, because the check
-    is linear and normalised by the launch's energy. A new launch whose rms
-    wavenumber lies above the one the band was derived from warns as well.
+    is linear and normalised by the launch's energy. A new launch whose own band lies
+    above the design's warns as well, and the shares the design notes of its launch are
+    the new one's, without a collar too.
 
     - ``planes``: the derived run's save planes, m.
     """
     design = transverse_of(original.route)
-    if design is None or not design.has_collar:
-        return design
+    if design is None:
+        return None
     space = simulation.spatial_grid
     medium = simulation.medium
     assert isinstance(space, RadialGrid | FreeGrid | PlanarGrid)
     assert medium is not None
-    old = np.asarray(original.initial.field0)
-    new = np.asarray(derived.initial.field0)
-    reference = float(np.vdot(old, old).real)
-    if reference > 0.0:
-        scale = np.vdot(old, new) / reference
-        residual = float(np.linalg.norm(new - scale * old))
-        if residual <= 1e-12 * float(np.linalg.norm(new)):
-            return design
-    length = float(np.max(planes)) - float(derived.initial.z)
-    dispersion = SpatialDispersion(
-        medium, simulation.grid, Frame.comoving(simulation.grid)
+    return rechecked_design(
+        design,
+        space,
+        SpatialDispersion(medium, simulation.grid, Frame.comoving(simulation.grid)),
+        (original.initial.field0, derived.initial.field0),
+        float(np.max(planes)) - float(derived.initial.z),
+        stacklevel=4,
     )
-    if design.specification.band_source == "launch":
-        before = resolve_transverse(
-            design.specification, space, dispersion, old, length
-        )
-        after_kappa = _launch_band(design.specification, space, dispersion, new, length)
-        if after_kappa is not None and after_kappa > max(before.kappa_p) * (1 + 1e-9):
-            warnings.warn(
-                "the new launch spreads beyond the band its run's collar was designed "
-                f"for ({after_kappa:.3g} > {max(before.kappa_p):.3g} rad/m): what it "
-                "carries above that band is absorbed only partly; translate afresh",
-                BoundaryWarning,
-                stacklevel=3,
-            )
+
+
+_SAME_BAND = 1e-2
+"""How far a launch's band may lie above its collar's and count as the same, relative.
+
+The same beam from its constructor and from a field plane differs by up to 0.5 % on a
+coarse Cartesian grid, and no collar's design turns on a hundredth of its band.
+"""
+
+
+def rechecked_design(
+    design: SpatialAbsorberDesign,
+    space: RadialGrid | FreeGrid | PlanarGrid,
+    dispersion: SpatialDispersion,
+    launches: tuple[np.ndarray, np.ndarray],
+    length: float,
+    *,
+    stacklevel: int,
+) -> SpatialAbsorberDesign:
+    """Return a run's design with what it says of its launch formed for a new one.
+
+    That is the shares in its notes and, with a collar, the check, unless the new launch
+    is a multiple of the old one. The band is compared with the design's own, whatever
+    launches came between.
+
+    Parameters
+    ----------
+    design : solprop.spatial_absorber.SpatialAbsorberDesign
+        The run's design.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or solprop.modes.PlanarGrid
+        The run's transverse grid.
+    dispersion : SpatialDispersion
+        The run's dispersion, with its temporal grid.
+    launches : tuple of numpy.ndarray
+        The launch that the notes and the check of `design` belong to and the new one,
+        canonical layout.
+    length : float
+        The run's length, m.
+    stacklevel : int
+        The caller's frame, for the warning.
+
+    Returns
+    -------
+    solprop.spatial_absorber.SpatialAbsorberDesign
+        The design with its notes and check for the new launch.
+    """
+    old, new = (np.asarray(launch) for launch in launches)
+    if design.has_collar and design.specification.band_source == "launch":
+        for asked, made in zip(
+            launch_band(space, dispersion.grid, new), design.kappa_p, strict=True
+        ):
+            if asked > made * (1 + _SAME_BAND):
+                warnings.warn(
+                    "the new launch spreads beyond the band its run's collar was "
+                    f"designed for ({asked:.3g} > {made:.3g} rad/m): what it carries "
+                    "above that band is absorbed only partly; translate afresh",
+                    BoundaryWarning,
+                    stacklevel=stacklevel,
+                )
+                break
+    if _is_multiple(old, new):
+        return design
+    design = relaunched_notes(design, space, dispersion, new, length)
+    if not design.has_collar:
+        return design
     try:
         return checked_design(
             dataclasses.replace(design, check={}), space, dispersion, new, length
@@ -226,25 +279,23 @@ def _rechecked(
         raise DriverError(msg) from error
 
 
-def _launch_band(
-    specification: SpatialAbsorber,
-    space: RadialGrid | FreeGrid | PlanarGrid,
-    dispersion: SpatialDispersion,
-    launch: np.ndarray,
-    length: float,
-) -> float | None:
-    """Return the widest protected band a launch would derive, or ``None``.
+def _is_multiple(old: np.ndarray, new: np.ndarray) -> bool:
+    """Return whether a launch is a multiple of another, to 1e-12 of its norm.
 
-    - ``launch``: the launch, canonical layout.
-    - ``length``: the run's length, m.
-    - Returns: the widest axis's band edge, rad/m; ``None`` when it cannot be resolved.
+    Column by column, so that no temporary is as large as a launch; the first column
+    that differs settles it.
     """
-    try:
-        return max(
-            resolve_transverse(specification, space, dispersion, launch, length).kappa_p
-        )
-    except TranslationError:
-        return None
+    reference = float(np.vdot(old, old).real)
+    if reference == 0.0:
+        return False
+    scale = np.vdot(old, new) / reference
+    allowed, squared = 1e-24 * float(np.vdot(new, new).real), 0.0
+    for before, after in zip(old, new, strict=True):
+        difference = after - scale * before
+        squared += float(np.vdot(difference, difference).real)
+        if squared > allowed:
+            return False
+    return True
 
 
 def _refuse_pending_check(problem: PropagationProblem) -> None:

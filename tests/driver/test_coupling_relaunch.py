@@ -235,7 +235,8 @@ def test_a_launch_records_its_provenance_and_draws_no_noise():
     assert record["source"]["plane"]["source"] == first.provenance.source
     reference = child.metadata().reference
     assert reference is not None
-    assert reference["origin"] == first.reference.minus(launch.port.frame).record()
+    inherited = first.reference.minus(launch.port.frame).clock()
+    assert reference["origin"] == inherited.record()
     assert reference["parent"] == record["source"]
     kept = noisy.with_input(launch, noise=noisy.noise)
     assert kept.noise is noisy.noise

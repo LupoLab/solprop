@@ -4,12 +4,17 @@
 
 """The field plane, its references, geometry, metric and identities (SEP 31)."""
 
+import dataclasses
+import math
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from solprop.constants import C
 from solprop.coupling import (
     FieldPlane,
+    FreeSpace,
     NodalField,
     PlaneBasis,
     PlaneGeometry,
@@ -21,9 +26,11 @@ from solprop.coupling import (
     lattice_identity,
     modal_basis_identity,
     reference_at,
+    regrid,
     space_record,
+    transport,
 )
-from solprop.coupling.plane import _frozen
+from solprop.coupling.plane import finite_copy, light_in_another_medium
 from solprop.exceptions import CouplingError
 from solprop.fourier import spectrum_to_optics
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
@@ -56,12 +63,22 @@ def test_a_plane_s_geometry_is_right_handed():
     assert not geometry.oriented_as(PlaneGeometry(0.1))
 
 
+def test_a_held_shift_is_part_of_where_a_plane_s_beam_is():
+    centred, held = PlaneGeometry(0.1), PlaneGeometry(0.1, held=(2e-4, 0))
+    assert centred.held == (0.0, 0.0)
+    assert held.held == (2e-4, 0.0) and isinstance(held.held[1], float)
+    assert held.oriented_as(PlaneGeometry(0.2, held=(2e-4, 0.0)))
+    assert not held.oriented_as(centred)
+    assert not centred.oriented_as(PlaneGeometry(0.1, held=(0.0, 1e-9)))
+
+
 @pytest.mark.parametrize(
     "changes",
     [
         {"normal": (0.0, 0.0, 2.0)},
         {"x_axis": (0.0, 0.0, 1.0)},
         {"z": float("nan")},
+        {"held": (0.0, float("inf"))},
     ],
 )
 def test_a_plane_s_geometry_refuses_what_is_not_a_frame(changes):
@@ -70,9 +87,27 @@ def test_a_plane_s_geometry_refuses_what_is_not_a_frame(changes):
         PlaneGeometry(**arguments)
 
 
+@pytest.mark.parametrize("held", [(1e-4,), (1e-4, 0.0, 0.0), 1e-4])
+def test_a_held_shift_is_two_lengths(held):
+    # Past the annotation, which the session checks at the call.
+    geometry = PlaneGeometry(0.0)
+    object.__setattr__(geometry, "held", held)
+    with pytest.raises(CouplingError, match="held shift"):
+        geometry.__post_init__()
+
+
+def test_a_plane_s_description_shows_a_held_shift():
+    plane = modal_plane()
+    assert "held" not in repr(plane)
+    geometry = PlaneGeometry(0.0, held=(1.858e-4, -2e-5))
+    shifted = dataclasses.replace(plane, geometry=geometry)
+    assert "z=0 m, held (+185.8, -20) µm," in repr(shifted)
+
+
 def test_a_reference_composes_and_keeps_only_shared_calibrations():
     one = PlaneReference(0.5, 2e-12)
     two = PlaneReference(0.25, 1e-12, ("delay",))
+    assert two.clock() == PlaneReference(0.0, 1e-12, ("delay",))
     difference = one.minus(two)
     assert (difference.phase, difference.delay) == (0.25, 1e-12)
     assert difference.calibrated == ("delay",)
@@ -131,6 +166,8 @@ def test_a_modal_plane_measures_its_energy_with_the_identity_metric():
     plane = modal_plane()
     # Parseval on 512 bins: a sum of squares, rounding of order n EPS.
     assert plane.energy() == pytest.approx(1e-6, rel=1e-12)
+    # A mode's power has no axial share to leave out.
+    assert plane.component_energy() == plane.energy()
     dense = modal_plane(
         metric=PlaneMetric(
             "dense", matrix=np.ones((1, 1, plane.grid.n_omega), dtype=complex)
@@ -172,6 +209,12 @@ def test_a_plane_refuses_inconsistent_parts():
     [
         ("dense", {}, "carries"),
         ("identity", {"weights": np.ones(2)}, "carries"),
+        # A spatial metric without its grid is refused, never read without E_z.
+        (
+            "admittance",
+            {"admittance": np.ones((2, 3), complex), "weights": np.ones(2)},
+            "'space'",
+        ),
         ("unknown", {}, "says why"),
     ],
 )
@@ -356,7 +399,7 @@ def test_a_nodal_field_owns_finite_copies_of_matching_shapes():
     # session's runtime annotation checks it never reaches it, so the helper is
     # asked directly.
     with pytest.raises(CouplingError, match="magnetic has shape"):
-        _frozen(electric[..., :-1], np.complex128, "magnetic", electric.shape)
+        finite_copy(electric[..., :-1], np.complex128, "magnetic", electric.shape)
 
 
 def test_a_metric_of_another_plane_s_shape_measures_nothing():
@@ -370,6 +413,7 @@ def test_a_metric_of_another_plane_s_shape_measures_nothing():
         admittance=np.ones((2, n_omega), complex),
         weights=np.ones(2),
         scale=1.0,
+        space=RadialGrid(1e-4, 2),
     )
     with pytest.raises(CouplingError, match="admittance shape"):
         admittance.spectral_energy(plane.samples, plane.grid)
@@ -394,3 +438,223 @@ def test_scalar_profiles_describe_the_columns_of_a_modal_plane():
 def test_a_modal_plane_has_no_node_samples():
     with pytest.raises(CouplingError, match="no node samples"):
         modal_plane().node_spectra()
+
+
+def _two_waves(weak, *, cosine=1e-3, column=8):
+    """A wave along the normal, and a weak p wave near grazing in another bin.
+
+    - ``weak``: the squares of the p wave's samples, of the normal wave's.
+    - ``column``: the p wave's; 8 has the `cosine` in the medium of index 1.5.
+    - Returns: the samples, their grid, and the metrics of a medium of index 1.5 and of
+      one that differs from it in the p wave's bin alone, where its index is 1.4.
+    """
+    grid = envelope_grid(2e-13)
+    normal, oblique = np.flatnonzero(grid.active_mask)[[5, 9]]
+    sine = np.sqrt(1 - cosine**2)
+    line = LineGrid(8 * np.pi * C / (1.5 * grid.omega[oblique] * sine), 32)
+    samples = np.zeros((32, 2, grid.n_omega), complex)
+    samples[0, 0, normal] = 1.0
+    samples[column, 0, oblique] = np.sqrt(weak)
+    index = np.where(grid.active_mask, 1.5, 0.0)
+    other = index.copy()
+    other[oblique] = 1.4
+    ratio = C * line.k_x[:, None] / grid.omega
+    media = [
+        PlaneMetric(
+            "admittance",
+            # Imaginary for an evanescent wave, and zero off the band.
+            admittance=np.where(one > 0, np.sqrt(one**2 - ratio**2 + 0j), 0.0),
+            weights=line.spectral_weights,
+            space=line,
+        )
+        for one in (index, other)
+    ]
+    return samples, grid, *media
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_the_light_two_media_measure_differently_is_weighed_by_its_energy(swap):
+    samples, grid, one, other = _two_waves(9e-7)
+    # In the index 1.4 the wave is evanescent, so only the first medium sees its energy.
+    energy = one.spectral_energy(samples, grid)
+    share = np.min(energy[energy > 0]) / np.sum(energy)
+    assert share == pytest.approx(9e-4 / (1 + 9e-4), rel=1e-4)  # 1 / cos(theta)
+    pair = (other, one) if swap else (one, other)
+    assert light_in_another_medium(samples, grid, *pair) == pytest.approx(
+        share, rel=1e-12
+    )
+    assert light_in_another_medium(samples, grid, one, one) == 0.0
+    # The bin where they differ is dark.
+    samples[8] = 0.0
+    assert light_in_another_medium(samples, grid, *pair) == 0.0
+    assert light_in_another_medium(0 * samples, grid, *pair) == 0.0
+
+
+def test_light_that_carries_no_flux_in_either_medium_still_counts():
+    samples, grid, one, other = _two_waves(1e-2, column=12)
+    assert np.count_nonzero(one.spectral_energy(samples, grid)) == 1
+    assert light_in_another_medium(samples, grid, one, other) == pytest.approx(
+        1e-2 / 1.01, rel=1e-12
+    )
+
+
+@pytest.mark.parametrize("space", [RadialGrid(1e-4, 8), LineGrid(1e-4, 8)])
+@pytest.mark.parametrize("n_pol", [0, 3])
+def test_a_spatial_plane_holds_one_or_two_components(space, n_pol):
+    grid = envelope_grid(2e-13)
+    samples = np.ones((8, n_pol, grid.n_omega), complex)
+    with pytest.raises(CouplingError, match=rf"\(8, {n_pol}, .*one or two transverse"):
+        FieldPlane.from_samples(
+            samples,
+            grid,
+            PlaneGeometry(0.0),
+            exterior="zero",
+            space=space,
+            medium=SpatialMedium(),
+        )
+
+
+def test_a_modal_plane_holds_any_number_of_components():
+    plane = modal_plane()
+    three = np.repeat(plane.samples, 3, axis=1)
+    assert dataclasses.replace(plane, samples=three).energy() == pytest.approx(
+        3 * plane.energy(), rel=1e-14
+    )
+
+
+def test_an_analytic_plane_s_history_is_the_same_in_every_process():
+    grid = envelope_grid(2e-13)
+    spectrum = np.exp(-(((grid.omega - grid.omega0) * 2e-14) ** 2))
+
+    def beam(r, omega):
+        return np.exp(-((r / 3e-5) ** 2))[:, None] * spectrum[None, : omega.size]
+
+    class Beam:
+        def __call__(self, r, omega):
+            return beam(r, omega)
+
+    names = [
+        FieldPlane.from_analytic(
+            grid,
+            PlaneGeometry(0.0),
+            field,
+            space=RadialGrid(2e-4, 32),
+            medium=SpatialMedium(),
+        ).provenance.history[0]
+        for field in (beam, Beam())
+    ]
+    assert [name.rpartition(".")[2] for name in names] == ["beam", "Beam"]
+    assert not any("0x" in name for name in names)
+
+
+def test_a_gram_s_coverage_is_a_mask_of_its_channels_and_bins():
+    matrix = np.ones((2, 2, 5), complex)
+    mask = np.ones((2, 5), bool)
+    covered = PlaneMetric("dense", matrix=matrix, covered=mask).covered
+    assert covered is not None and not covered.flags.writeable
+    mask[:] = False
+    assert np.all(covered)
+    with pytest.raises(CouplingError, match="covered marks the channels"):
+        PlaneMetric("dense", matrix=matrix, covered=np.ones((2, 4), bool))
+    with pytest.raises(CouplingError, match="covered marks the channels"):
+        PlaneMetric("identity", covered=mask)
+
+
+@pytest.mark.parametrize("carrier", [340e-9, 800e-9, 4e-6])
+def test_an_energy_does_not_leave_out_light_off_the_plane_s_own_band(carrier):
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (410e-9, 1.778e-6), 200e-15)
+
+    def beam(r, omega):
+        width = 30e-15 / (2 * np.sqrt(np.log(2)))
+        spectrum = np.exp(-(((omega - 2 * np.pi * C / carrier) * width) ** 2) / 2)
+        return np.exp(-((r / 50e-6) ** 2))[:, None] * spectrum
+
+    plane = FieldPlane.from_analytic(
+        grid,
+        PlaneGeometry(0.0),
+        beam,
+        space=RadialGrid(300e-6, 64),
+        medium=SpatialMedium("Ar", 1.0),
+    )
+    kept, report = regrid(plane, grid, crop_band=True)
+    if carrier == 800e-9:
+        assert plane.energy() == pytest.approx(kept.energy(), rel=1e-9)
+        return
+    for read in (plane.energy, plane.spectral_energy, plane.component_energy):
+        with pytest.raises(CouplingError, match="its own grid's active band"):
+            read()
+    # What a conversion measures is the light in the band, and it says what it removes.
+    assert report.energy_in == pytest.approx(kept.energy(), rel=1e-12)
+    assert report.band_loss > 0.1
+
+
+@pytest.mark.parametrize(("beyond", "refuses"), [(0.9e-10, False), (1.1e-10, True)])
+def test_an_energy_is_read_where_the_light_left_out_is_negligible(beyond, refuses):
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (410e-9, 1.778e-6), 200e-15)
+    nodes = np.zeros((32, 1, grid.n_omega), dtype=complex)
+    lit = np.flatnonzero(grid.active_mask)[10]
+    nodes[:, :, lit] = 1.0
+    plane = FieldPlane.from_samples(
+        nodes,
+        grid,
+        PlaneGeometry(0.0),
+        space=LineGrid(500e-6, 32),
+        medium=SpatialMedium("Ar", 1.0),
+        exterior="zero",
+    )
+    reads = ("energy", "spectral_energy", "component_energy")
+    inside = [getattr(plane, read)() for read in reads]
+    samples = plane.samples.copy()
+    dark = np.flatnonzero(~grid.active_mask)[-2]
+    samples[:, :, dark] = math.sqrt(beyond) * samples[:, :, lit]
+    plane = dataclasses.replace(plane, samples=samples)
+    for read, value in zip(reads, inside, strict=True):
+        if refuses:
+            with pytest.raises(CouplingError, match="its own grid's active band"):
+                getattr(plane, read)()
+        else:
+            np.testing.assert_array_equal(getattr(plane, read)(), value)
+    # A use refuses either: another grid may hold that light in its band.
+    with pytest.raises(CouplingError, match="outside the active band"):
+        transport(plane, [FreeSpace(1e-6, SpatialMedium("Ar", 1.0))])
+
+
+@pytest.mark.parametrize("carrier", [340e-9, 4e-6])
+def test_an_index_given_in_every_bin_measures_light_off_the_band(carrier):
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (410e-9, 1.778e-6), 200e-15)
+
+    def plane(at, index):
+        def beam(r, omega):
+            spectrum = np.exp(-(((omega - 2 * np.pi * C / at) * 18e-15) ** 2) / 2)
+            return np.exp(-((r / 50e-6) ** 2))[:, None] * spectrum
+
+        return FieldPlane.from_analytic(
+            grid, PlaneGeometry(0.0), beam, space=RadialGrid(300e-6, 64), index=index
+        )
+
+    given = np.where(grid.omega > 0, 1.0003, 0.0)
+    off = plane(carrier, given)
+    # The same field spectrum, moved along the band, with one index.
+    assert off.energy() == pytest.approx(plane(800e-9, given).energy(), rel=1e-6)
+    assert np.sum(off.spectral_energy()) == off.energy()
+    assert off.component_energy() == pytest.approx(off.energy(), rel=1e-3)
+    # A conversion on the same samples in time keeps it, and what measures it.
+    wide = dataclasses.replace(
+        grid,
+        omega_collar=FieldGrid.from_limits(
+            1e-3, 800e-9, (300e-9, 6e-6), 200e-15
+        ).omega_collar,
+    )
+    moved, report = regrid(off, wide, tolerance=1e-6)
+    assert report.band_loss < 1e-6
+    assert moved.energy() == pytest.approx(off.energy(), rel=1e-6)
+    # An index given in the band alone leaves the light out, and says so.
+    banded = plane(carrier, np.where(grid.active_mask, given, 0.0))
+    with pytest.raises(CouplingError, match="metric is not evaluated"):
+        banded.energy()
+
+
+def test_bare_mode_powers_are_measured_in_every_bin():
+    plane = modal_plane()
+    everywhere = dataclasses.replace(plane, samples=np.ones_like(plane.samples))
+    assert everywhere.energy() > 0

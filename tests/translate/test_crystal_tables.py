@@ -123,6 +123,9 @@ MUTATIONS = {
     "kerr_harmonics int": ("kerr_harmonics", lambda t: 1),
     "kerr_harmonics NumPy bool": ("kerr_harmonics", lambda t: np.True_),
     "kerr_harmonics None": ("kerr_harmonics", lambda t: None),
+    "handed_over int": ("handed_over", lambda t: 1),
+    "handed_over NumPy bool": ("handed_over", lambda t: np.True_),
+    "handed_over None": ("handed_over", lambda t: None),
 }
 
 

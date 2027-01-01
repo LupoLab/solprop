@@ -1,0 +1,1 @@
+`PlanarInterface` refuses a second medium whose index varies across the beam; it took the index on the axis for the whole plane. Give it the uniform medium you mean: `dataclasses.replace(medium, profile=None)` is the one it took.

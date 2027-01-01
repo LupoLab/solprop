@@ -450,7 +450,7 @@ def _tabulated(model: GlassIndex, nodes: np.ndarray) -> _Tabulated:
 
 
 def _same(first, second) -> bool:
-    """Deep equality, arrays compared bit for bit."""
+    """Deep equality, arrays compared bit for bit, with NaN equal to NaN."""
     if isinstance(first, dict) and isinstance(second, dict):
         return first.keys() == second.keys() and all(
             _same(first[key], second[key]) for key in first
@@ -460,7 +460,10 @@ def _same(first, second) -> bool:
             _same(a, b) for a, b in zip(first, second, strict=True)
         )
     if isinstance(first, np.ndarray) or isinstance(second, np.ndarray):
-        return np.array_equal(np.asarray(first), np.asarray(second))
+        arrays = np.asarray(first), np.asarray(second)
+        # Only a float or complex array can hold a NaN, or be asked for one.
+        numeric = all(array.dtype.kind in "fc" for array in arrays)
+        return np.array_equal(*arrays, equal_nan=numeric)
     return type(first) is type(second) and first == second
 
 
@@ -768,8 +771,84 @@ def _sfg_departure(angle: float, inputs: list[float], slowest: float) -> float:
     return overlap + mismatch_order + diffraction
 
 
+_SFG_WAVELENGTHS = (1030e-9, 1550e-9)
+"""The inputs' vacuum wavelengths, m; the first is tilted by `_TILT`, the other by minus
+`_TILT`."""
+
+_SFG_OMEGA = tuple(2.0 * math.pi * C / wavelength for wavelength in _SFG_WAVELENGTHS)
+"""The inputs' angular frequencies, rad/s."""
+
+_SFG_INDEX = 1.66
+"""The crystal's ordinary index at every frequency, that of all three waves."""
+
+
+def _sfg_simulation(d22: float = 2e-12) -> Simulation:
+    """Two ordinary beams that meet at the entrance of a d22 crystal (m/V)."""
+    grid = FieldGrid.from_limits(LENGTH, _SFG_WAVELENGTHS[0], (5e-7, 2e-6), 4e-13)
+
+    def beam(wavelength: float, tilt: float) -> CrystalLaunch:
+        pulse = GaussianPulse(wavelength=wavelength, fwhm=100e-15, energy=1e-7)
+        return CrystalLaunch.ordinary(SpatialPulse(pulse, _SFG_WAIST, tilt=(tilt, 0.0)))
+
+    first, second = _SFG_WAVELENGTHS
+    return _build(
+        grid,
+        LineGrid(300e-6, 64),
+        d22_medium(d22=d22),
+        ORIENTATION,
+        beam(first, _TILT) + beam(second, -_TILT),
+        frame=CrystalFrame.branch("ordinary", wavelength=first),
+        thresholds=FEW_SAMPLES,
+    )
+
+
+def _sfg_bands(grid: FieldGrid) -> list[np.ndarray]:
+    """The bins of the first input, the second and their sum frequency."""
+    first, second = _SFG_OMEGA
+    half = 0.25 * (first - second)
+    return [
+        band(grid, centre - half, centre + half)
+        for centre in (first, second, first + second)
+    ]
+
+
+def _sfg_moments(q_x: np.ndarray, density: np.ndarray) -> tuple[float, float, float]:
+    """The mean ``k_x`` of an energy per column, its standard deviation and the sum."""
+    total = float(np.sum(density))
+    mean = float(np.sum(q_x * density)) / total
+    spread = math.sqrt(float(np.sum((q_x - mean) ** 2 * density)) / total)
+    return mean, spread, total
+
+
+def _sfg_momentum_bound(first: float, second: float, spread: float) -> float:
+    """The bound on the generated mean ``k_x``'s departure from ``first + second``.
+
+    `first` and `second` are the inputs' mean ``k_x`` and `spread` the generated
+    light's standard deviation, rad/m. For Gaussian beams the generated angular spectrum
+    is the inputs' convolution, centred at the sum of their centres, times the
+    phase-matching factor exp(i dk L / 2) sinc(dk L / 2), dk(k_a, k_b) the noncollinear
+    mismatch. To second order that factor changes |A_3|^2 by a relative
+    eta <= (dk L)^2 at most (7/12 of it, rounded up), so the mean moves by at most
+    sigma_3 eta / (1 - eta) (a covariance bound), sigma_3 the generated spread. dk is
+    taken at its largest over six standard deviations of each input (2e-9 of the
+    Gaussians' weight lies beyond). Depletion is not in it.
+    """
+    k_1, k_2 = (_SFG_INDEX * omega / C for omega in _SFG_OMEGA)
+    k_3 = k_1 + k_2
+    reach = 6.0 / _SFG_WAIST
+    k_a = first + np.linspace(-reach, reach, 121)[:, None]
+    k_b = second + np.linspace(-reach, reach, 121)[None, :]
+    mismatch = (
+        np.sqrt(k_3**2 - (k_a + k_b) ** 2)
+        - np.sqrt(k_1**2 - k_a**2)
+        - np.sqrt(k_2**2 - k_b**2)
+    )
+    eta = float(np.max(np.abs(mismatch))) ** 2 * LENGTH**2
+    return spread * eta / (1.0 - eta)
+
+
 @pytest.mark.medium
-def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside the checks
+def test_v_n8_noncollinear_sfg():
     # 1.7 s serial, medium: 64 columns by 1024 time samples (the 100 fs pulses need
     # the 400 fs window, the tilted beams the columns), and a second, linear run to
     # remove the launch's own content from the generated band. SEP 8 section 7,
@@ -780,28 +859,16 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
     # (intensity FWHM) of 1e-7 J/m each: undepleted, 1.3e-6 of the inputs' energy
     # reaches the sum frequency, 619 nm. Its band is apart from both second
     # harmonics (515 and 775 nm) and from the difference frequency.
-    grid = FieldGrid.from_limits(LENGTH, 1030e-9, (5e-7, 2e-6), 4e-13)
-    space = LineGrid(300e-6, 64)
-    medium = d22_medium()
+    simulation = _sfg_simulation()
+    grid = simulation.grid
+    assert isinstance(grid, FieldGrid) and simulation.crystal is not None
+    space, medium = simulation.crystal.space, simulation.crystal.medium
+    assert isinstance(space, LineGrid)
     cone, clearance = _clearance(medium, ORIENTATION, grid, space, FEW_SAMPLES)
     # Measured: cone 0.137 rad (the lowest active bin, 3.9 um, sets it), clearance
     # 0.213 rad; the cone is below the gauge's tilt limit, arccos(sign_bound).
     assert clearance > 0.0 and cone < math.acos(TEST_THRESHOLDS.sign_bound)
 
-    def beam(wavelength: float, tilt: float) -> CrystalLaunch:
-        pulse = GaussianPulse(wavelength=wavelength, fwhm=100e-15, energy=1e-7)
-        return CrystalLaunch.ordinary(SpatialPulse(pulse, _SFG_WAIST, tilt=(tilt, 0.0)))
-
-    simulation = _build(
-        grid,
-        space,
-        medium,
-        ORIENTATION,
-        beam(1030e-9, _TILT) + beam(1550e-9, -_TILT),
-        frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
-        thresholds=FEW_SAMPLES,
-    )
-    assert simulation.crystal is not None
     # Off the box the launch zeroed a share of its in-band norm below the budget.
     assert simulation.crystal.launch_state.removed_share < BUDGET
     output = simulation.run(MemoryOutput())
@@ -810,24 +877,15 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
     end = branch_amplitudes(output, LENGTH, convention="kernel")
     q_x = np.asarray(case.tables.q)[:, 0]  # each column's physical k_x, rad/m
     weights = energy_weights(grid.n_omega, grid.dt, kind="field")
-    omega_1, omega_2 = (
-        2.0 * math.pi * C / wavelength for wavelength in (1030e-9, 1550e-9)
-    )
-    half = 0.25 * (omega_1 - omega_2)
-    bands = [
-        band(grid, centre - half, centre + half)
-        for centre in (omega_1, omega_2, omega_1 + omega_2)
-    ]
+    omega_1, omega_2 = _SFG_OMEGA
+    bands = _sfg_bands(grid)
 
     def moments(state: np.ndarray, selected: np.ndarray) -> tuple[float, float, float]:
         """A band's energy-weighted mean k_x, its standard deviation and energy."""
         density = np.sum(
             weights[selected] * np.abs(state[:, _ORDINARY, selected]) ** 2, axis=-1
         )
-        total = float(np.sum(density))
-        mean = float(np.sum(q_x * density)) / total
-        spread = math.sqrt(float(np.sum((q_x - mean) ** 2 * density)) / total)
-        return mean, spread, total
+        return _sfg_moments(q_x, density)
 
     first, second = (moments(start, selected) for selected in bands[:2])
     first_end, second_end = (moments(end, selected) for selected in bands[:2])
@@ -841,29 +899,12 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
     assert float(other) <= fft_bound(grid.n_t) ** 2 * generated[2]
 
     # Transverse momentum: each input's mean k_x is n omega sin(tilt) / c (tilt
-    # applies at every frequency). For Gaussian beams the generated angular spectrum
-    # is the inputs' convolution, centred at the sum of their centres, times the
-    # phase-matching factor exp(i dk L / 2) sinc(dk L / 2), dk(k_a, k_b) the
-    # noncollinear mismatch. To second order that factor changes |A_3|^2 by a
-    # relative eta <= (dk L)^2 at most (7/12 of it, rounded up), so the mean moves by
-    # at most sigma_3 eta / (1 - eta) (a covariance bound), sigma_3 the generated
-    # spread. dk is taken at its largest over six standard deviations of each input
-    # (2e-9 of the Gaussians' weight lies beyond). Depletion moves the inputs' means
-    # between launch and exit; that change is added.
-    index = 1.66
-    k_1, k_2 = (index * omega / C for omega in (omega_1, omega_2))
-    k_3 = index * (omega_1 + omega_2) / C
-    reach = 6.0 / _SFG_WAIST
-    k_a = first[0] + np.linspace(-reach, reach, 121)[:, None]
-    k_b = second[0] + np.linspace(-reach, reach, 121)[None, :]
-    mismatch = (
-        np.sqrt(k_3**2 - (k_a + k_b) ** 2)
-        - np.sqrt(k_1**2 - k_a**2)
-        - np.sqrt(k_2**2 - k_b**2)
-    )
-    eta = float(np.max(np.abs(mismatch))) ** 2 * LENGTH**2
-    bound = generated[1] * eta / (1.0 - eta) + abs(first_end[0] - first[0])
-    bound += abs(second_end[0] - second[0])
+    # applies at every frequency), and the generated one their sum, to the bound of
+    # `_sfg_momentum_bound`. Depletion moves the inputs' means between launch and exit;
+    # that change is added.
+    index = _SFG_INDEX
+    bound = _sfg_momentum_bound(first[0], second[0], generated[1])
+    bound += abs(first_end[0] - first[0]) + abs(second_end[0] - second[0])
     residual = generated[0] - (first[0] + second[0])
     # Measured: inputs 1.0126e5 and -6.729e4 rad/m (9.7 and -6.4 columns), residual
     # 0.62 rad/m (6e-5 of a column, 1.05e4 rad/m) against a bound of 9.1e2 rad/m
@@ -897,17 +938,8 @@ def test_v_n8_noncollinear_sfg():  # noqa: PLR0915 - the derivations sit beside 
     # ordinary: no walk-off. The launch's own content in the sum-frequency band
     # (rounding-level, 3e-8 of the generated energy) is removed by subtracting a run
     # with d22 = 0 (the same launch and linear propagation), worth 2e-13 m here.
-    linear = _build(
-        grid,
-        space,
-        d22_medium(d22=0.0),
-        ORIENTATION,
-        beam(1030e-9, _TILT) + beam(1550e-9, -_TILT),
-        frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
-        thresholds=FEW_SAMPLES,
-    )
     made = end - branch_amplitudes(
-        linear.run(MemoryOutput()), LENGTH, convention="kernel"
+        _sfg_simulation(d22=0.0).run(MemoryOutput()), LENGTH, convention="kernel"
     )
     x_1, x_2 = (
         centroid(np.where(selected, end, 0.0), case, branch=_ORDINARY)[0]

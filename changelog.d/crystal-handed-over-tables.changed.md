@@ -1,0 +1,1 @@
+The crystal route's tables gain the flag `CrystalTables.handed_over`, and `assemble_crystal` the argument `handed_over`, both `False` by default: a launch that holds a state handed over from an earlier stage is held to the sample mask alone, not to the product box. Nothing that runs changes (SEP 62 section 4.8).

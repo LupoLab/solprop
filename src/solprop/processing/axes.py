@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Literal, cast
 
 import numpy as np
-from jaxtyping import Bool, Complex, Float, Inexact, Int
+from jaxtyping import Bool, Float, Inexact, Int
 
 from solprop import fourier
 from solprop._validation import choice
@@ -35,15 +35,19 @@ from solprop.grid import (
     EnvelopeGrid,
     FieldGrid,
     FreeGrid,
-    LineGrid,
     RadialGrid,
     TimeGrid,
 )
 from solprop.modes.protocol import TransverseMeasure
 from solprop.modes.slab import PlanarGrid
 from solprop.output.capability import capability_of, reading_refusal
-from solprop.output.records import Convention, GridRecord
+from solprop.output.records import GridRecord
 from solprop.output.store import Output, PlaneStore
+from solprop.processing._saved import (
+    check_plane_or_z,
+    nearest_plane_index,
+    space_from_record,
+)
 
 __all__ = [
     "BANDS",
@@ -199,14 +203,6 @@ def grid_of(output: Output) -> TimeGrid:
     return grid_from_record(metadata.grid)
 
 
-_SPACES = {
-    "solprop.grid.RadialGrid": RadialGrid,
-    "solprop.grid.FreeGrid": FreeGrid,
-    "solprop.grid.LineGrid": LineGrid,
-}
-"""The transverse grids a spatial file's record names, by qualified class name."""
-
-
 def spatial_grid_of(output: Output) -> RadialGrid | FreeGrid | PlanarGrid:
     """Return the transverse grid a saved spatial run was computed on.
 
@@ -256,28 +252,7 @@ def spatial_grid_of(output: Output) -> RadialGrid | FreeGrid | PlanarGrid:
     if not isinstance(record, Mapping):
         msg = "this run's record carries no transverse grid"
         raise ProcessingError(msg)
-    return _space_from_record(record)
-
-
-def _space_from_record(record: object) -> RadialGrid | FreeGrid:
-    """Rebuild a transverse grid from the record ``coupling.space_record`` writes.
-
-    - ``record``: ``{"__class__": "module.Name", <init fields>...}``.
-    """
-    fields = dict(cast("Mapping[str, object]", record))
-    name = cast("str", fields.pop("__class__", ""))
-    kind = _SPACES.get(name)
-    if kind is None:
-        if name.endswith(".PlanarGrid"):
-            msg = (
-                "a hybrid planar file's transverse grid is not rebuilt: its record "
-                "holds the slab modes' serialised materials. The nodes are in "
-                "metadata.spatial['axes']; a memory output keeps the live grid"
-            )
-            raise ProcessingError(msg)
-        msg = f"this run's transverse grid {name or record!r} is not one solprop reads"
-        raise ProcessingError(msg)
-    return kind(**fields)  # pyright: ignore[reportArgumentType] - the grid's own fields
+    return space_from_record(record)
 
 
 @dataclass(frozen=True)
@@ -530,25 +505,6 @@ def layout(output: Output) -> tuple[int, int, int, int]:
     return int(n_z), int(n_modes), int(n_pol), int(n_omega)
 
 
-def _nearest_plane(output: Output, z: float) -> int:
-    """Return the index of the saved plane nearest a position.
-
-    - ``z``: position along the propagation, m.
-    """
-    positions = output["z"]
-    if positions.size == 0:
-        msg = "the output holds no saved plane, so no position can be selected"
-        raise OutputError(msg)
-    return int(np.argmin(np.abs(positions - z)))
-
-
-def _check_plane_or_z(plane: int | None, z: float | None) -> None:
-    """Refuse a selection that names a plane both by index and by position."""
-    if plane is not None and z is not None:
-        msg = f"give a plane index or a position, not both: plane={plane}, z={z}"
-        raise ProcessingError(msg)
-
-
 def _plane_index(output: Output, plane: int | None, z: float | None) -> int:
     """Return the index of the one saved plane a reader of one plane is asked for.
 
@@ -556,9 +512,9 @@ def _plane_index(output: Output, plane: int | None, z: float | None) -> int:
     - ``z``: plane position, m: the nearest saved plane; refused beside a `plane`.
     - Returns: the index as given, the last plane's (-1), or the nearest to `z`.
     """
-    _check_plane_or_z(plane, z)
+    check_plane_or_z(plane, z)
     if z is not None:
-        return _nearest_plane(output, z)
+        return nearest_plane_index(output, z)
     return -1 if plane is None else plane
 
 
@@ -683,28 +639,6 @@ def refuse_crystal(
         )
         if refusal is not None:
             raise OutputError(refusal)
-
-
-def _plane_field(
-    output: Output, plane: int | None, z: float | None, *, convention: Convention
-) -> Complex[np.ndarray, "*planes n_modes n_pol n_omega"]:
-    """Return the stored spectrum of the selected plane, or of every plane.
-
-    One plane is read alone (``Output.plane_field``), so a run that kept its field
-    on some planes only answers for those and refuses the others by name.
-
-    - ``plane``: plane index, negative from the end, or ``None``.
-    - ``z``: plane position, m, or ``None``: the nearest saved plane.
-    - ``convention``: sign convention wanted.
-    - Returns: shape ``(n_z, n_modes, n_pol, n_omega)`` when no plane was selected, and
-      ``(n_modes, n_pol, n_omega)`` when one was.
-    """
-    _check_plane_or_z(plane, z)
-    if z is not None:
-        return output.plane_field(_nearest_plane(output, z), convention)
-    if plane is not None:
-        return output.plane_field(plane, convention)
-    return output.fields(convention)
 
 
 def _keep_index(grid: TimeGrid, band: Band) -> Int[np.ndarray, " n_x"]:

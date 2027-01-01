@@ -500,12 +500,16 @@ and the launch's removed share.
       admitted:        89.74 % of the active band's samples
       launch:          removed share 2.544e-15 of the band's norm, launch budget in force
                        6.988e-09; rescaled to the requested energy; 2 x 2 condition number 1
+      launch member 0: inside the crystal: 0.5961 J/m given; launched 0 J/m slow, 0.5961 J/m
+                       fast; removed share 1.923e-32
+      launch member 1: inside the crystal: 5.961e-07 J/m given; launched 5.961e-07 J/m slow,
+                       0 J/m fast; removed share 2.544e-15
       phase matching:  not requested
-      memory:          holds at least 3.65 GiB (limit 64 GiB)
+      memory:          holds at least 3.3 GiB (limit 64 GiB)
       output:          2 of 2 saved planes keep their field, counted when the run starts: an
-                       in-memory output holds them all, 64 B per sample (240 MiB), 3.88 GiB
+                       in-memory output holds them all, 64 B per sample (240 MiB), 3.54 GiB
                        with the bound; a file or callback output one at a time, 32 B per
-                       sample (120 MiB), 3.76 GiB
+                       sample (120 MiB), 3.42 GiB
 
 
 
@@ -545,7 +549,7 @@ larger :math:`q`, some of them off the mask.
  .. code-block:: none
 
     noncollinear: off-mask ratio r2 0.00027; energy change -5e-14
-    collinear: off-mask ratio r2 1.7e-24; energy change -1e-14
+    collinear: off-mask ratio r2 1.7e-24; energy change -7e-15
 
 
 
@@ -858,7 +862,7 @@ Runtime
 
  .. code-block:: none
 
-    334 s for both runs; backend native
+    243 s for both runs; backend native
 
 
 
@@ -876,7 +880,7 @@ measurement of the walk-off. The model and its derivations are
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (5 minutes 35.894 seconds)
+   **Total running time of the script:** (4 minutes 5.100 seconds)
 
 
 .. _sphx_glr_download_auto_examples_crystals_plot_00_noncollinear_opa.py:

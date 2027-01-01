@@ -88,6 +88,7 @@ from solprop.pulses import GaussianPulse, PlanarPulse, SpatialPulse
 from solprop.stats import StatsSpec, analytic_field, energy, physical_energy
 from solprop.stepper import FixedSchedule, Multistep
 from solprop.translate.coupled import metric_at
+from solprop.translate.coupling import port_metric
 from solprop.translate.general import (
     general_modal_route,
     interpolated_gram,
@@ -606,11 +607,54 @@ def launched(guide, grid, incident, **overrides):
     )
 
 
+def round_beam_flux_ratio(omega, waist, index):
+    """Return a round Gaussian beam's exact flux in a medium over its paraxial one.
+
+    A wave at an angle carries ``cos(theta)`` of its paraxial flux as an s wave and
+    ``1 / cos(theta)`` as a p wave, equally shared round the axis; ``(k_r w)^2 / 2`` is
+    exponentially distributed over the beam's energy.
+    """
+    nodes, weights = np.polynomial.laguerre.laggauss(24)
+    k = index * np.maximum(omega, 1.0) / C
+    cosine = np.sqrt(np.maximum(1.0 - 2.0 * nodes[:, None] / (k * waist) ** 2, 0.0))
+    ratio = np.divide(1.0, cosine, out=np.zeros_like(cosine), where=cosine > 0.0)
+    return weights @ (0.5 * (cosine + ratio))
+
+
 def account(simulation) -> CouplingReport:
     """Return the coupling report a simulation recorded."""
     report = simulation.configuration["launch"]
     assert isinstance(report, CouplingReport)
     return report
+
+
+@INCIDENT_FILTER
+def test_a_port_s_gram_says_where_the_guide_was_evaluated(incident_circular, grid):
+    problem = launched(incident_circular, grid, incident_beam(3e-6)).translate()
+    metric = port_metric(problem, grid, 0.0)
+    low, high = incident_circular.sampling.omega_span
+    band = (grid.omega >= low) & (grid.omega <= high)
+    assert metric.matrix is not None and metric.covered is not None
+    assert 0 < np.count_nonzero(band) < grid.n_omega
+    assert np.array_equal(metric.covered, [band, band])
+    assert np.array_equal(
+        metric.matrix[:, :, ~band],
+        np.repeat(np.eye(2)[:, :, None], np.count_nonzero(~band), axis=2),
+    )
+    # A channel absent below its limit is left out there alone.
+    tables = problem.transform.modal_tables
+    assert tables is not None
+    limit = float(np.median(grid.omega[band]))
+    valid = np.array(tables.valid)
+    valid[:, 1] &= tables.omega_fine >= limit
+    transform = dataclasses.replace(
+        problem.transform, modal_tables=dataclasses.replace(tables, valid=valid)
+    )
+    route = dataclasses.replace(problem.route, transform=transform)
+    absent = dataclasses.replace(problem, route=route)
+    partial = port_metric(absent, grid, 0.0).covered
+    assert partial is not None
+    assert np.array_equal(partial, [band, band & (grid.omega >= limit)])
 
 
 @INCIDENT_FILTER
@@ -620,7 +664,8 @@ def test_an_incident_launch_keeps_what_the_channels_capture_under_the_runs_metri
 ):
     """`incident=` launches the recovered amplitudes, and its report says so.
 
-    The incident energy is the beam's over its whole plane in the paraxial measure;
+    The incident energy is the beam's over its whole plane in the paraxial measure,
+    in which the requested energy is short by the ratio of the two fluxes;
     the launched energy is the state's physical energy under the run's own declared
     metric, which on the dense circular basis is not the unweighted sum. Nothing is
     rescaled, so the launched energy falls short of ``energy=`` by what the
@@ -631,8 +676,10 @@ def test_an_incident_launch_keeps_what_the_channels_capture_under_the_runs_metri
     guide = incident_pair if kind == "identity" else incident_circular
     simulation = launched(guide, grid, incident_beam(3e-6))
     report = account(simulation)
-    # The beam's closed-form normalisation, then its radial plane's Parseval sum.
-    assert report.incident_energy == pytest.approx(PULSE["energy"], rel=1e-10)
+    core = INCIDENT_GUIDE["indices"][0]
+    # The request is the plane's exact flux; the report's measure is the paraxial one.
+    exact = report.incident * round_beam_flux_ratio(grid.omega, 3e-6, core)
+    assert np.sum(exact) == pytest.approx(PULSE["energy"], rel=1e-10)
     assert 0.5 * report.incident_energy < report.launched_energy
     assert report.launched_energy < report.incident_energy
     assert report.captured is None and report.uncaptured is None

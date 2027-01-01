@@ -241,7 +241,9 @@ at once; `plane.spectrum()`, `plane.field()`, `plane.power()` and
 `plane.spectral_density()` are computed on request by the processing functions that
 read a file, with their keywords, so what an observer draws is what the file holds. A
 plane whose field the output does not keep (`fields="none"` or `"planes"`) is fetched
-from the backend only when asked for, a transfer the run's resources count. The view is
+from the backend only when asked for, a transfer the run's resources count.
+`plane.field_plane()` gives the plane for coupling; on a χ⁽²⁾ crystal run it needs the exit
+face, `plane.field_plane(exit=face)`, as `solprop.processing.field_plane` does. The view is
 valid only during the call: copy what you keep.
 
 ```{code-block} python

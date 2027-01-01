@@ -34,6 +34,7 @@ from backends.crystal_cases import kerr_bins
 from bounds import EPS
 from builders import biaxial_medium, uniaxial_medium
 from envelope_grids import twin_envelope_grid
+from solprop._ownership import hold
 from solprop.boundaries import (
     SplitCrossing,
     absorber,
@@ -568,6 +569,83 @@ def test_assemble_crystal_refuses_a_launch_off_the_mask_or_box(kind):
             _assemble(kind, space=space, launch=off_box)
 
 
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_a_handed_over_state_may_fill_columns_outside_the_box(kind):
+    # SEP 62 section 4.8: a state handed over from another run's plane is held to the
+    # mask alone. Without the flag one sample outside the product box is refused, at
+    # assembly and by the problem's own check; with it, it is launched as given. The
+    # plane wave's one column lies in its box, so it has no such case.
+    space = _space(kind)
+    box = crystal.product_box(space, _THRESHOLDS.product_margin)
+    launch = _launch(space)
+    column = int(np.flatnonzero(~box)[0])
+    bin_ = int(np.flatnonzero(_GRID.active_mask)[0])
+    launch[column, 0, bin_] = 1e-3
+    with pytest.raises(TranslationError, match="outside their product box"):
+        _assemble(kind, space=space, launch=launch)
+    problem, request = _assemble(kind, space=space, launch=launch, handed_over=True)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    assert tables.handed_over is True
+    # The box itself is recorded as before, and the state is not cut.
+    assert np.array_equal(tables.product_box, box)
+    assert problem.initial.field0.tobytes() == launch.tobytes()
+    validate_run(problem, request)
+    held_to_box = dataclasses.replace(
+        problem,
+        route=dataclasses.replace(
+            problem.route, tables=dataclasses.replace(tables, handed_over=False)
+        ),
+    )
+    with pytest.raises(TranslationError, match="outside their product box"):
+        held_to_box.validate()
+
+
+@pytest.mark.parametrize("flag", [1, None, np.True_, "yes"])
+def test_a_handed_over_flag_that_is_not_a_bool_is_refused(flag):
+    with pytest.raises(TranslationError, match=r"handed_over must be a bool, got a"):
+        _assemble("line", handed_over=flag)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_handed_over_flag_changes_no_array(kind):
+    # The flag changes what is checked, not what runs: for a launch inside the box the
+    # two problems agree to the bit, the flag apart.
+    plain, plain_request = _assemble(kind)
+    handed, handed_request = _assemble(kind, handed_over=True)
+    ours, theirs = _walk_arrays(handed, None), _walk_arrays(plain, None)
+    assert [name for name, _ in ours] == [name for name, _ in theirs]
+    for (name, mine), (_, other) in zip(ours, theirs, strict=True):
+        assert mine.tobytes() == other.tobytes(), name
+    assert handed_request.stepper.dz_max == plain_request.stepper.dz_max
+    assert handed_request.stepper.dz_init == plain_request.stepper.dz_init
+    assert plain.route.tables.handed_over is False
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_mask_holds_for_a_handed_over_state(kind):
+    # SEP 62 section 4.8: only the box is lifted. A sample off the mask, here on an
+    # inactive bin and on the plane wave's or a box column, or outside the box, is
+    # refused at assembly and by the problem's own check, and the message no longer
+    # names the box.
+    space = _space(kind)
+    box = crystal.product_box(space, _THRESHOLDS.product_margin)
+    inactive = int(np.flatnonzero(~_GRID.active_mask)[0])
+    columns = [0] if kind == "plane_wave" else [0, int(np.flatnonzero(~box)[0])]
+    match = r"off the crystal tables' mask; 1 sample\(s\) are not"
+    problem, _ = _assemble(kind, space=space, handed_over=True)
+    for column in columns:
+        launch = _launch(space)
+        launch[column, 1, inactive] = 1e-300
+        with pytest.raises(TranslationError, match=match):
+            _assemble(kind, space=space, launch=launch, handed_over=True)
+        spoiled = dataclasses.replace(
+            problem, initial=dataclasses.replace(problem.initial, field0=hold(launch))
+        )
+        with pytest.raises(TranslationError, match=match):
+            spoiled.validate()
+
+
 def _off_mask_case():
     """A line whose steep samples at low frequency fall below the cutoff, in the box."""
     thresholds = dataclasses.replace(_THRESHOLDS, cutoff_fraction=1.4)
@@ -653,7 +731,7 @@ def test_transverse_design_reads_only_the_grid_and_the_index():
     # the reference dispersion's time grid and its medium's index alone, so the
     # reference medium standing in for the crystal sets nothing else.
     space = _COLLAR_LINE
-    reference = assembly._reference_dispersion(_MEDIUM, _GRID, _FRAME)
+    reference = assembly.reference_dispersion(_MEDIUM, _GRID, _FRAME)
     medium = _SpyMedium(material=reference.medium.material)
     spy = _SpyDispersion(medium, reference.grid, reference.frame)
     launch = _launch(space)
@@ -684,11 +762,11 @@ def test_transverse_design_reads_only_the_grid_and_the_index():
 def test_reference_dispersion_takes_the_least_index_at_the_frame():
     # The least principal index at the frame's frequency: 1.5 of (1.5, 1.6, 1.7), and
     # 1.55 of the uniaxial (1.66, 1.55) at a branch frame's wavelength.
-    reference = assembly._reference_dispersion(_MEDIUM, _GRID, _FRAME)
+    reference = assembly.reference_dispersion(_MEDIUM, _GRID, _FRAME)
     assert reference.medium.material is _MEDIUM.permittivity[0]
     uniaxial = uniaxial_medium(1.66, 1.55)
     frame = CrystalFrame.branch("slow", wavelength=1e-6)
-    reference = assembly._reference_dispersion(uniaxial, _GRID, frame)
+    reference = assembly.reference_dispersion(uniaxial, _GRID, frame)
     assert reference.medium.material is uniaxial.permittivity[2]
 
 
@@ -711,10 +789,10 @@ def test_reference_dispersion_reads_the_index_at_the_branch_frames_wavelength():
         n_o = math.sqrt(float(medium.principal_permittivity(omega)[0, 0]))
         assert (n_o < 1.55) is below, (wavelength, n_o)
     assert _GRID.reference_wavelength == 1e-6
-    at_grid = assembly._reference_dispersion(medium, _GRID, CrystalFrame.direct(_BETA1))
+    at_grid = assembly.reference_dispersion(medium, _GRID, CrystalFrame.direct(_BETA1))
     assert at_grid.medium.material is medium.permittivity[2]
     frame = CrystalFrame.branch("ordinary", wavelength=1.6e-6)
-    at_frame = assembly._reference_dispersion(medium, _GRID, frame)
+    at_frame = assembly.reference_dispersion(medium, _GRID, frame)
     assert at_frame.medium.material is medium.permittivity[0]
 
 

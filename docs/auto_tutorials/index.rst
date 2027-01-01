@@ -564,8 +564,9 @@ statistics-only planes, far-field spectra collected through apertures in a mask
 plane, a beam prepared by Kerr self-focusing in a gas gap and coupled into a
 capillary, a transverse window sized with the boundary monitor, a radial beam and a
 line beam under the Kerr effect built from plain objects, two beams crossing in
-argon, launched together as a sum of beams, and type I second-harmonic generation in a
-χ⁽²⁾ crystal, whose harmonic walks off the pump.
+argon, launched together as a sum of beams, type I second-harmonic generation in a
+χ⁽²⁾ crystal, whose harmonic walks off the pump, and an interferometer made of
+birefringent wedges, whose fringes give the pulse's spectrum.
 
 For the full filament and crossing-beam lessons, begin with the
 :doc:`/introduction/index`.
@@ -868,6 +869,23 @@ For the full filament and crossing-beam lessons, begin with the
 .. raw:: html
 
       <div class="sphx-glr-thumbnail-title">A graded-index taper on a radial grid</div>
+    </div>
+
+
+.. raw:: html
+
+    <div class="sphx-glr-thumbcontainer" tooltip="A pulse polarised at 45° to the axes of a birefringent plate leaves it as two replicas, one along x and one along y, and one of them is late. If the plate&#x27;s thickness can be changed, so can the delay. Both replicas travel along one path, so vibrations of the optics hardly change the delay.">
+
+.. only:: html
+
+  .. image:: /auto_tutorials/free_space/images/thumb/sphx_glr_plot_16_wedge_interferometer_thumb.png
+    :alt:
+
+  :doc:`/auto_tutorials/free_space/plot_16_wedge_interferometer`
+
+.. raw:: html
+
+      <div class="sphx-glr-thumbnail-title">An interferometer made of birefringent wedges</div>
     </div>
 
 

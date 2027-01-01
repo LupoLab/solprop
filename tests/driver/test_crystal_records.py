@@ -42,6 +42,7 @@ from backends.crystal_cases import (
 from bounds import fft_bound
 from builders import uniaxial_medium
 from driver.test_crystal_simulation import (
+    _FRESNEL,
     BUDGET,
     KERR,
     KERR_MEDIUM,
@@ -323,6 +324,82 @@ def test_crystal_record_reaches_the_file(tmp_path):
     )
     assert metadata.crystal["transverse_measure"] == "per_unit_area"
     assert metadata.configuration["energy_unit"] == "J/m^2"
+
+
+def _two_members() -> Simulation:
+    """A line run of one inside member and one that crosses a Fresnel face."""
+    beam = _beam("line")
+    return _crystal(
+        "line",
+        launch=CrystalLaunch.ordinary(beam)
+        + CrystalLaunch.external(beam, angle=(0.005, 0.0), polarisation="p"),
+        entrance=_FRESNEL,
+        frame=FRAME,
+    )
+
+
+def test_the_crystal_file_records_the_launch(tmp_path):
+    # SEP 62 section 5.2: each member's energy account is in the file, in the launch's
+    # order, with units and meaning, and reads back as written.
+    simulation = _two_members()
+    assert simulation.crystal is not None
+    accounts = simulation.crystal.launch_state.members
+    path = tmp_path / "run.h5"
+    _quietly(simulation, path)
+    kinds = ["branch", "external"]
+    expected = {
+        "crossed": np.array([False, True]),
+        "given": np.array([one.given for one in accounts]),
+        "reflected": np.array([one.reflected for one in accounts]),
+        "removed_share": np.array([one.removed_share for one in accounts]),
+        "component_energy": np.array([math.nan, accounts[1].component_energy]),
+        "launched": np.stack([one.launched for one in accounts]),
+        # Of a field plane alone, and this launch has none.
+        "cut": np.array([math.nan, math.nan]),
+        "outside_box": np.array([math.nan, math.nan]),
+    }
+    assert expected["launched"].shape == (2, 2, GRID.n_omega)
+    assert expected["reflected"][0] == 0.0 < expected["reflected"][1]
+    energy = "J/m^2 (plane wave), J/m (line) or J (Cartesian)"
+    with h5py.File(path, "r") as file:
+        group: Any = file["crystal/launch"]
+        assert set(group) == {"kind", *expected}
+        assert list(group["kind"].asstr()[()]) == kinds
+        assert group["kind"].attrs["units"] == "text"
+        assert group.attrs["description"] == _CRYSTAL_GROUPS["launch"]
+        for name, value in expected.items():
+            np.testing.assert_array_equal(group[name][()], value, err_msg=name)
+            shares = name in ("crossed", "removed_share", "outside_box")
+            assert group[name].attrs["units"] == ("1" if shares else energy), name
+            assert group[name].attrs["description"], name
+    with open_file(path) as handler:
+        read = handler.metadata
+    assert read is not None and read.crystal is not None
+    launch = cast("dict[str, np.ndarray]", read.crystal["launch"])
+    assert set(launch) == {"kind", *expected}
+    assert list(launch["kind"]) == kinds
+    for name, value in expected.items():
+        assert launch[name].dtype == value.dtype, name
+        np.testing.assert_array_equal(launch[name], value, err_msg=name)
+    assert read.configuration_hash() == simulation.metadata().configuration_hash()
+
+
+def test_a_crystal_record_without_a_launch_group_is_read(tmp_path):
+    # A file written before the group existed, of the same schema, has none: it
+    # reads, and the group is outside the resume key.
+    metadata = _two_members().metadata()
+    assert metadata.crystal is not None
+    older = {key: value for key, value in metadata.crystal.items() if key != "launch"}
+    assert len(older) == len(metadata.crystal) - 1
+    path = tmp_path / "older.h5"
+    with HDF5Output(path) as handler:
+        handler.open(dataclasses.replace(metadata, crystal=older))
+    with h5py.File(path, "r") as file:
+        assert "launch" not in cast("h5py.Group", file["crystal"])
+    read = open_file(path).metadata
+    assert read is not None and read.crystal is not None
+    assert set(read.crystal) == set(older)
+    assert read.configuration_hash() == metadata.configuration_hash()
 
 
 # --- the boundary monitor -------------------------------------------------------------
@@ -991,18 +1068,22 @@ def _members(kind):
         "calibrate": (lambda: simulation.calibrate(1.0), CalibrationError, "native"),
         "crystal_report": (simulation.crystal_report, None, None),
         "estimate": (simulation.estimate, None, None),
-        "input_port": (simulation.input_port, DriverError, refused),
+        "input_port": (
+            simulation.input_port,
+            DriverError if kind == "plane_wave" else None,
+            "plane-wave crystal run has no input port",
+        ),
         "material_manifest": (simulation.material_manifest, None, None),
         "metadata": (simulation.metadata, None, None),
         "output_bytes": (simulation.output_bytes, None, None),
         "run": (lambda: _quietly(simulation), None, None),
         "run_request": (simulation.run_request, None, None),
-        "runner": (simulation.runner, DriverError, refused),
+        "runner": (lambda: simulation.runner().close(), None, None),
         "translate": (simulation.translate, None, None),
         "with_input": (
-            lambda: simulation.with_input(_beam("plane_wave")),
-            DriverError,
-            refused,
+            lambda: simulation.with_input(cast("Any", simulation.crystal).launch),
+            None,
+            None,
         ),
         "with_mixture": (
             lambda: simulation.with_mixture(MIXTURE),
@@ -1362,9 +1443,9 @@ def test_record_carrier_group_is_unkeyed():
 FIELD_RECORD_ENTRIES = frozenset({
     "kind", "transverse_measure", "mask_warning", "field_map", "admitted", "k_z",
     "space", "q", "column_weight", "product_box", "active", "omega_active",
-    "principal_permittivity", "rotation", "medium", "frame", "beta1", "anchor_bin",
-    "gauge_rule", "label_rule", "thresholds", "evanescent_rate", "spectral_rate",
-    "transverse_rate", "flux_convention", "field_units",
+    "handed_over", "principal_permittivity", "rotation", "medium", "frame", "beta1",
+    "anchor_bin", "gauge_rule", "label_rule", "thresholds", "evanescent_rate",
+    "spectral_rate", "transverse_rate", "flux_convention", "field_units",
     "longitudinal_feedback_omega", "longitudinal_feedback_n2",
     "longitudinal_feedback_refused", "synthesis",
 })  # fmt: skip

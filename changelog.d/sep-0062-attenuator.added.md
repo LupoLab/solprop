@@ -1,0 +1,1 @@
+`solprop.coupling.Attenuator(transmission)` takes a power fraction T, a number or a function of frequency, from every sample of a plane, and reports the rest as its loss: a neutral filter, or one output of a beam splitter, whose outputs are two calls with T and 1 - T (SEP 62 section 5.5).

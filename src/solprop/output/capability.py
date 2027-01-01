@@ -165,8 +165,10 @@ general modal file these readers are what they always were.
 
 _SPECTRUM_ADVICE: Mapping[str, str] = MappingProxyType(
     {
-        "radial": "use solprop.spatial.spatial_energy_spectrum (J per bin), which is "
-        "the spectral_energy of the plane solprop.processing.field_plane reads, or "
+        "radial": "use solprop.spatial.spatial_energy_spectrum (J per bin, or J/m per "
+        "bin on a line, in the measure of the run's stats/energy), the "
+        "spectral_energy of the plane solprop.processing.field_plane reads (which "
+        "includes the axial field), or "
         "solprop.spatial.on_axis_spectrum on the axis",
         "planar": "use solprop.spatial.spatial_energy_spectrum (J per bin, summed "
         "over the slab modes and y frequencies)",
@@ -209,16 +211,20 @@ CRYSTAL_READERS: frozenset[str] = frozenset(
         "laboratory_field",
         "branch_amplitudes",
         "crystal_statistic",
+        "crystal_exit",
+        "field_plane",
     }
 )
 """The readers a crystal file admits, by name; every other reader is refused.
 
 A crystal file's mode axis holds equal-flux branch amplitudes in V/m per transverse
 column, which no reader of modal or spatial columns interprets (SEP 8 section 5.6):
-only the readers of the file's layout and of :mod:`solprop.processing.crystal` read
-it. A separate set from the statistics :data:`ACCESSOR_WHITELIST` admits, because
-the readers named ``energy`` and ``peak_power`` read columns as modes in sqrt(W)
-while the statistics of those names are crystal statistics.
+only the readers of the file's layout, of :mod:`solprop.processing.crystal` and of
+the field outside its exit face (:func:`solprop.processing.crystal_exit.crystal_exit`,
+and ``field_plane`` with ``exit=``) read it. A separate set from the statistics
+:data:`ACCESSOR_WHITELIST` admits, because the readers named ``energy`` and
+``peak_power`` read columns as modes in sqrt(W) while the statistics of those names are
+crystal statistics.
 """
 
 _WHITELISTED: frozenset[str] = frozenset(

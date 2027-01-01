@@ -15,6 +15,7 @@ of the incident-launch tests; a propagation is two steps.
 
 import dataclasses
 import math
+import warnings
 from typing import cast
 
 import numpy as np
@@ -27,18 +28,22 @@ from solprop.coupling import (
     VECTOR_STEP_INDEX_ENVELOPE,
     CouplingModel,
     FieldPlane,
+    Outcouple,
     PlaneBasis,
     PlaneGeometry,
+    PlaneMetric,
     ScalarModeBasis,
     couple,
+    regrid,
 )
 from solprop.coupling.coupler import _probe_bins
 from solprop.driver import Simulation
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, OffAxisWarning
 from solprop.grid import FreeGrid, RadialGrid
 from solprop.modes import StepIndexMode
 from solprop.processing import field_plane
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::solprop.exceptions.GeneralModalBasisWarning"),
@@ -196,6 +201,40 @@ def test_a_cartesian_plane_launches_what_the_radial_plane_of_the_beam_does(
     assert 0.0 < second.report.launched_energy < second.report.incident_energy
 
 
+def test_a_held_shift_enters_a_general_guide_as_the_displaced_beam(grid, pair_port):
+    """The vector model takes the beam where the plane's held shift puts it.
+
+    The beam lies off its window's centre too, so that a shift of either sign, or none,
+    leaves it at another distance from the axis of the round guide.
+    """
+    index = np.asarray(pair_port.reference_index)
+    live = grid.omega[grid.active_mask]
+
+    def _plane(at, held):
+        def _field(x, y, omega):
+            profile = np.exp(-((x - at[0]) ** 2 + (y - at[1]) ** 2) / 6e-6**2)
+            width = FWHM / (2 * math.sqrt(math.log(2)))
+            envelope = np.exp(-(((omega - grid.omega0) * width) ** 2) / 2)
+            return np.outer(profile, envelope * np.isin(omega, live))
+
+        geometry = PlaneGeometry(0.0, held=held)
+        space = FreeGrid(40e-6, 96, 40e-6, 96)
+        return FieldPlane.from_analytic(
+            grid, geometry, _field, space=space, index=index
+        )
+
+    with pytest.warns(OffAxisWarning, match=r"\+3 µm in x and -1\.5 µm in y"):
+        held = couple(_plane((1e-6, 0.5e-6), (2e-6, -2e-6)), pair_port, model=VECTOR)
+    there = couple(_plane((3e-6, -1.5e-6), (0.0, 0.0)), pair_port, model=VECTOR)
+    scale = float(np.max(np.abs(there.launch.samples)))
+    # The window holds the beam to exp(-70) in intensity: rounding of the overlaps.
+    np.testing.assert_allclose(
+        held.launch.samples, there.launch.samples, rtol=0.0, atol=1e-12 * scale
+    )
+    centred = couple(_plane((0.0, 0.0), (0.0, 0.0)), pair_port, model=VECTOR)
+    assert held.report.launched_energy < 0.9 * centred.report.launched_energy
+
+
 def test_an_ordinary_modal_plane_enters_through_its_synthesised_field(grid, pair_port):
     """A step-index LP01 plane fills the strand's HE11 to its weak-guidance overlap.
 
@@ -282,6 +321,31 @@ def test_vector_paraxial_refuses_unqualified_pairs_by_name(grid, pair_port):
         couple(evanescent, pair_port, model=VECTOR)
 
 
+def test_nodes_outside_a_held_plane_s_own_window_are_unknown(grid, pair_port):
+    """Moving the samples by the held shift does not make the field there known."""
+    index = np.asarray(pair_port.reference_index)
+    reach = float(np.max(np.hypot(*pair_port.reference.node_xy.T)))
+    half = 1.05 * reach * 48 / 47  # the outermost node of the plane lies at 1.05 reach
+    beam = FieldPlane.from_pulse(
+        SpatialPulse(
+            GaussianPulse(wavelength=WAVELENGTH, fwhm=FWHM, energy=ENERGY), 6e-6
+        ),
+        grid,
+        PlaneGeometry(0.0),
+        space=FreeGrid(half, 96, half, 96),
+        index=index,
+    )
+    held = PlaneGeometry(0.0, held=(0.1 * reach, 0.0))
+    for exterior, geometry in (("unknown", beam.geometry), ("zero", held)):
+        plane = dataclasses.replace(beam, exterior=exterior, geometry=geometry)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", OffAxisWarning)
+            couple(plane, pair_port, model=VECTOR)
+    plane = dataclasses.replace(beam, exterior="unknown", geometry=held)
+    with pytest.raises(CouplingError, match="exterior is unknown"):
+        couple(plane, pair_port, model=VECTOR)
+
+
 @pytest.mark.medium
 def test_a_general_plane_is_recovered_in_another_basis_at_common_nodes(grid, pair):
     """``same_basis`` recovers a general plane through F^-1 B, or names why not.
@@ -324,11 +388,137 @@ def test_a_general_plane_is_recovered_in_another_basis_at_common_nodes(grid, pai
         couple(plane, simulation(odd_guide, grid).input_port(), model=SAME)
     with pytest.raises(CouplingError, match="read it with source="):
         couple(field_plane(output), even, model=SAME)
+    moved, _ = regrid(plane, grid, method="direct")
+    with pytest.raises(CouplingError, match="couple it before a regrid"):
+        couple(moved, even, model=SAME)
     with pytest.raises(CouplingError, match="the port's E/H at fixed nodes"):
         couple(plane, dataclasses.replace(even, reference=None), model=SAME)
     coarse = strand(grid, n_r=20)
     with pytest.raises(CouplingError, match="common quadrature"):
         couple(plane, simulation(coarse, grid).input_port(), model=SAME)
+
+
+def test_a_beam_of_unknown_measure_says_why_it_is_refused(grid, pair_port):
+    """Both paraxial models weigh the beam, and name the reason they cannot."""
+    plane = FieldPlane.from_pulse(
+        beam(6e-6),
+        grid,
+        PlaneGeometry(0.0),
+        space=RadialGrid(60e-6, 128),
+        medium=SpatialMedium(),
+    )
+    samples = np.where(grid.active_mask, plane.samples, 0.0)
+    metric = PlaneMetric("unknown", reason="the table ends")
+    unknown = dataclasses.replace(plane, samples=samples, metric=metric)
+    with pytest.raises(CouplingError, match="the table ends"):
+        couple(unknown, pair_port, model=VECTOR)
+    profiles = step_index_plane(grid, (1.0,)).profiles
+    modal = dataclasses.replace(
+        pair_port,
+        route="modal",
+        basis=PlaneBasis("modal", "0" * 64),
+        shape=(1, 1, grid.n_omega),
+        reference=None,
+        profiles=profiles,
+        models=("scalar_paraxial",),
+    )
+    scalar = CouplingModel("scalar_paraxial", model_error=BUDGET)
+    with pytest.raises(CouplingError, match="the table ends"):
+        couple(unknown, modal, model=scalar)
+
+
+def _cut_band(grid):
+    """Return the grid with its band cut 2 % above the carrier, and the bins lost."""
+    top = {"one_high": 1.01 * grid.omega0, "zero_high": 1.02 * grid.omega0}
+    collar = dataclasses.replace(grid.omega_collar, **top)
+    narrow = dataclasses.replace(grid, omega_collar=collar)
+    lost = grid.active_mask & ~narrow.active_mask
+    assert np.any(lost)
+    return narrow, lost
+
+
+def test_a_modal_source_is_not_read_off_its_own_band(grid, pair_port):
+    """Its effective index is missing there, so its field would come out too large.
+
+    The message's way out keeps the profiles, and launches the light of the band.
+    """
+    narrow, lost = _cut_band(grid)
+    whole = step_index_plane(grid, (1.0,))
+    lit = dataclasses.replace(
+        whole, grid=narrow, profiles=step_index_plane(narrow, (1.0,)).profiles
+    )
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        couple(lit, pair_port, model=VECTOR)
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(lit, grid)
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        Outcouple(RadialGrid(60e-6, 128)).apply(lit)
+    cropped, report = regrid(lit, grid, crop_band=True)
+    assert report.band_loss > 0.1
+    dark = dataclasses.replace(whole, samples=np.where(lost, 0.0, whole.samples))
+    launched, expected = (
+        couple(one, pair_port, model=VECTOR).launch.samples for one in (cropped, dark)
+    )
+    # The same arithmetic on the same light.
+    np.testing.assert_allclose(
+        launched, expected, rtol=0.0, atol=1e-13 * np.max(np.abs(expected))
+    )
+
+
+@pytest.mark.medium
+def test_an_elliptical_state_keeps_its_hand_in_a_circular_basis(grid, pair):
+    """The recovery pairs E and H with the port's modes without a stray conjugate.
+
+    A conjugate would exchange the two circular shares and leave the energy alike.
+    A little of the light outside the port's span is refused.
+    """
+    port = pair.input_port()
+    along = couple(
+        field_plane(pair.run(progress="none"), 0, source=pair), port, model=SAME
+    ).launch
+    amplitudes = np.array([0.8, 0.6 * np.exp(0.7j)])
+    samples = amplitudes[:, None, None] * along.samples[0]
+    start = pair.with_input(dataclasses.replace(along, samples=samples))
+    plane = field_plane(start.run(progress="none"), 0, source=start)
+    circular = simulation(strand(grid, PARITIES, ((0, 1),), circular=(0, 1)), grid)
+    launch = couple(plane, circular.input_port(), model=SAME).launch
+    peak = int(np.argmax(np.abs(plane.samples[0, 0])))
+    power = np.abs(launch.samples[:, 0, peak]) ** 2
+    excess = 2 * 0.8 * 0.6 * math.sin(0.7)
+    np.testing.assert_allclose(
+        power / np.sum(power), [(1 + excess) / 2, (1 - excess) / 2], rtol=1e-9
+    )
+    faint = np.array([1.0, 0.03])[:, None, None] * along.samples[0]
+    start = pair.with_input(dataclasses.replace(along, samples=faint))
+    plane = field_plane(start.run(progress="none"), 0, source=start)
+    even = simulation(strand(grid), grid).input_port()
+    with pytest.raises(CouplingError, match="not in the port's span"):
+        couple(plane, even, model=SAME)
+
+
+@pytest.mark.medium
+def test_a_general_plane_is_not_recovered_off_its_own_band(grid, pair):
+    """Its E and H are zero there, and the recovery would leave the light out."""
+    narrow, lost = _cut_band(grid)
+    whole = field_plane(pair.run(progress="none"), source=pair)
+    nodal = whole.nodal
+    assert nodal is not None and nodal.magnetic is not None
+    assert whole.metric.kind == "identity"
+    fields = dataclasses.replace(
+        nodal,
+        electric=np.where(lost, 0.0, nodal.electric),
+        magnetic=np.where(lost, 0.0, nodal.magnetic),
+    )
+    lit = dataclasses.replace(whole, grid=narrow, nodal=fields)
+    even = simulation(strand(grid), grid).input_port()
+    with pytest.raises(CouplingError, match="its own grid's active band"):
+        couple(lit, even, model=SAME)
+    with pytest.raises(CouplingError, match="the plane's own active band"):
+        regrid(lit, grid)
+    cropped, _ = regrid(lit, grid, crop_band=True)
+    report = couple(cropped, even, model=SAME).report
+    assert report.incident_energy < 0.9 * whole.energy()
+    assert report.launched_energy == pytest.approx(report.incident_energy, rel=1e-10)
 
 
 def envelope_item(report):

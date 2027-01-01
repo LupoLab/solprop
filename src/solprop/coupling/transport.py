@@ -4,10 +4,11 @@
 
 r"""Transport a field plane through an ordered sequence of linear elements (SEP 31).
 
-:func:`transport` takes a radial or Cartesian
+:func:`transport` takes a radial, Cartesian or line
 :class:`~solprop.coupling.plane.FieldPlane`, applies spatial and spectral elements in
 the order given and returns the plane at the last element's output with a sequential
-ledger in joules (SEP 31 §4.7). A frequency-only block -- an
+ledger in joules (SEP 31 §4.7), or in joules per metre of y on a line (SEP 62 section
+5.5). A frequency-only block -- an
 :class:`solprop.optics.Chain` or any known :class:`solprop.optics.TransferFunction` --
 may appear directly in the sequence; it is adapted by
 :class:`solprop.coupling.elements.SpectralTransfer`, reported at its position, and never
@@ -19,9 +20,16 @@ The plane's record follows the field. The frame term every
 reference, so the absolute spectrum
 (:meth:`~solprop.coupling.plane.FieldPlane.absolute`) stays exact over any distance;
 a spectral element that drops its own constant phase or group delay leaves that term
-of the reference uncalibrated; a mirror turns the plane's axes with its polarisation;
-an interface changes its medium; and the power metric is resolved again with SEP 34's
-:meth:`solprop.spatial.SpatialFlux.resolve` in the output medium and grid.
+of the reference uncalibrated; a mirror turns the plane's axes with its polarisation and
+images its held shift (:attr:`~solprop.coupling.plane.PlaneGeometry.held`);
+an interface changes its medium; and the power metric, the exact axial Poynting flux of
+:func:`solprop.coupling.flux.column_flux`, takes the admittance of the output medium and
+grid (:meth:`solprop.spatial.SpatialFlux.resolve`).
+
+A lens, an aperture or a mask acts about the path axis. Where one without a stated
+centre meets a beam off that axis, :func:`transport` warns
+(:class:`~solprop.exceptions.OffAxisWarning`) and names what displaced the beam where it
+knows (:class:`~solprop.coupling.off_axis.OffAxisLedger`, SEP 62 section 5.5).
 
 The elements themselves act on the plain internal record
 :class:`~solprop.coupling.elements.SpatialState`, the documented interface for
@@ -31,19 +39,16 @@ writing a new element; :func:`transport` is the one public way to run a sequence
 import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 
+from solprop._display import Displayed, engineering, line
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import C
-from solprop.coupling.elements import (
-    Element,
-    ElementReport,
-    FreeSpace,
-    Mirror,
-    SpatialState,
-    SpectralTransfer,
-)
+from solprop.coupling._measure import measure_energy, plane_flux
+from solprop.coupling.elements import FreeSpace, Mirror, SpectralTransfer
+from solprop.coupling.off_axis import OffAxisLedger
 from solprop.coupling.plane import (
     Calibration,
     FieldPlane,
@@ -52,26 +57,33 @@ from solprop.coupling.plane import (
     PlaneMetric,
     PlaneReference,
 )
-from solprop.exceptions import CouplingError
-from solprop.fourier import spectrum_to_internal, spectrum_to_optics
-from solprop.grid import TimeGrid
+from solprop.coupling.plate import LinearPlate
+from solprop.coupling.state import Element, ElementReport, SpatialState, plane_state
+from solprop.exceptions import CouplingError, SolpropError
+from solprop.fourier import spectrum_to_optics
+from solprop.grid import LineGrid, TimeGrid
 from solprop.linear import Frame, frame_origin
 from solprop.optics import TransferFunction
-from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium, spatial_energy
+from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 
 __all__ = ["TransportReport", "transport"]
 
 _AXIS_TOLERANCE = 1e-12
-"""Agreement required between a declared output axis and the transported one."""
+"""Agreement of a declared output axis or held shift (m) with the transported one."""
+
+_PROPAGATING = (FreeSpace, LinearPlate)
+"""The elements that carry a field over a distance, along which it spreads sideways."""
 
 
 @dataclass(frozen=True, eq=False)
-class TransportReport:
+class TransportReport(Displayed):
     """The sequential ledger of a transport.
 
     Every element's input energy is the previous element's output energy, so
     ``energy_out = energy_in - specified_loss - removed + approximation_error``
-    holds for the whole sequence as for each element, to the rounding of the sums.
+    holds for the whole sequence as for each element, to the rounding of the sums. On a
+    line (:class:`solprop.grid.LineGrid`) every energy is per metre of y, J/m, as
+    `energy_unit` says.
 
     Attributes
     ----------
@@ -94,6 +106,9 @@ class TransportReport:
     source_certificate : solprop.adiabatic.AdiabaticAdmission or None
         The source plane's path certificate (SEP 34 §4.5), carried as its own item:
         it bounds the producing run's linear background path, not this transport.
+    energy_unit : {'J', 'J/m'}
+        The unit of every energy here and in `elements`: J/m for a plane on a
+        :class:`solprop.grid.LineGrid`, and J, the default, otherwise.
     """
 
     elements: tuple[ElementReport, ...]
@@ -107,6 +122,7 @@ class TransportReport:
     reference_out: PlaneReference | None = None
     frame: str = ""
     source_certificate: AdiabaticAdmission | None = None
+    energy_unit: Literal["J", "J/m"] = "J"
 
     @property
     def ledger_residual(self) -> float:  # numpydoc ignore=RT01
@@ -117,6 +133,49 @@ class TransportReport:
         """
         explained = self.energy_in - self.specified_loss - self.removed
         return self.energy_out - (explained + self.approximation_error)
+
+    def __repr__(self) -> str:
+        """Return a one-line description, never an array.
+
+        Returns
+        -------
+        str
+            For example ``TransportReport(2 elements, 1 uJ in, 500 nJ out)``.
+        """
+        return line(
+            "TransportReport",
+            [
+                ("", f"{len(self.elements)} elements"),
+                ("", f"{engineering(self.energy_in, self.energy_unit)} in"),
+                ("", f"{engineering(self.energy_out, self.energy_unit)} out"),
+            ],
+        )
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and rows of the printed block.
+
+        - Returns: the title and ``(key, value)`` rows.
+        """
+        unit = self.energy_unit
+        rows: list[tuple[str, object]] = [
+            (name.replace("_", " "), engineering(getattr(self, name), unit))
+            for name in (
+                "energy_in",
+                "energy_out",
+                "specified_loss",
+                "removed",
+                "approximation_error",
+                "numerical_error",
+            )
+        ]
+        rows += [
+            (
+                f"[{item.position}]",
+                f"{item.element}: {engineering(item.energy_out, unit)} out",
+            )
+            for item in self.elements
+        ]
+        return "TransportReport: a plane carried through elements", rows
 
 
 def _as_element(item: object, position: int) -> Element:
@@ -130,6 +189,35 @@ def _as_element(item: object, position: int) -> Element:
         f"transfer function: {type(item).__name__}"
     )
     raise CouplingError(msg)
+
+
+def _refuse_unknown_exterior(plane: FieldPlane, elements: Sequence[object]) -> None:
+    """Refuse to propagate a plane whose field outside its samples is unknown.
+
+    Light from there would spread into the window. An element that acts where the plane
+    stands takes the record as it is.
+    """
+    if plane.exterior != "unknown":
+        return
+    for position, item in enumerate(elements):
+        if isinstance(item, _PROPAGATING):
+            msg = (
+                f"transport[{position}]: {type(item).__name__}: this plane's field "
+                "outside its samples is unknown, and propagation depends on the whole "
+                "field: declare the exterior zero or pad the record"
+            )
+            raise CouplingError(msg)
+
+
+def _name_element(error: SolpropError, element: Element, position: int) -> None:
+    """Put a refusing element's place in the sequence before its message.
+
+    The error is changed in place, so its type and what else it carries are kept.
+    """
+    message, *rest = error.args or ("",)
+    name = type(element).__name__
+    named = str(message) if str(message).startswith(name) else f"{name}: {message}"
+    error.args = (f"transport[{position}]: {named}", *rest)
 
 
 def _frame_term(
@@ -168,34 +256,6 @@ def _frame_term(
     return (beta0 - origin * beta1) * distance, beta1 * distance, "the plane's frame"
 
 
-def _state(plane: FieldPlane) -> SpatialState:
-    """Return the internal spatial state of a radial or Cartesian plane.
-
-    - Returns: its internal-convention spectrum on its grids, medium and local frame.
-    """
-    if plane.kind in ("modal", "general_modal"):
-        msg = (
-            f"a {plane.kind} plane holds guide coefficients, not a field on a "
-            "transverse grid: synthesise the guide's exit field with Outcouple "
-            "before transporting it"
-        )
-        raise CouplingError(msg)
-    space = plane.basis.space
-    if plane.kind not in ("radial", "cartesian") or space is None:
-        msg = f"transport takes a radial or Cartesian plane, got a {plane.kind} plane"
-        raise CouplingError(msg)
-    if plane.medium is None:
-        msg = (
-            "transport needs the plane's medium: read a saved plane with "
-            "field_plane(..., source=simulation), or build it with its medium"
-        )
-        raise CouplingError(msg)
-    geometry = plane.geometry
-    frame = np.array([geometry.x_axis, geometry.y_axis, geometry.normal])
-    internal = spectrum_to_internal(plane.samples, kind=plane.grid.kind)
-    return SpatialState(plane.grid, space, internal, plane.medium, frame)
-
-
 def _sequence(
     state: SpatialState,
     elements: Sequence[object],
@@ -212,23 +272,36 @@ def _sequence(
     current = state
     reports: list[ElementReport] = []
     sources: list[str] = []
+    ledger = OffAxisLedger()
     for position, item in enumerate(elements):
         element = _as_element(item, position)
+        ledger.check(element, current, position)
         if track and isinstance(element, FreeSpace) and element.frame_delay is None:
+            if element.frame_phase != 0.0:
+                msg = (
+                    f"item {position}: a gap in a sequence takes its phase and delay "
+                    "together, from frame= or as stated: give frame_delay too, or "
+                    f"leave out frame_phase={element.frame_phase!r}"
+                )
+                raise CouplingError(msg)
             phase, delay, source = _frame_term(
                 frame, element.medium, state.grid, element.distance
             )
             element = dataclasses.replace(element, frame_delay=delay, frame_phase=phase)
             sources.append(f"item {position}: {source}")
-        applied = element.apply(current)
+        try:
+            applied = element.apply(current)
+        except SolpropError as error:
+            _name_element(error, element, position)
+            raise
         reports.append(dataclasses.replace(applied.report, position=position))
+        ledger.after(element, applied.report, position)
         current = applied.state
     if reports:
         energy_in = reports[0].energy_in
         energy_out = reports[-1].energy_out
     else:
-        flux = SpatialFlux.resolve(state.grid, state.space, state.medium)
-        energy_in = energy_out = spatial_energy(state.spectrum, flux)
+        energy_in = energy_out = measure_energy(state, plane_flux(state)).energy
     report = TransportReport(
         elements=tuple(reports),
         energy_in=energy_in,
@@ -238,6 +311,7 @@ def _sequence(
         approximation_error=sum(item.approximation_error for item in reports),
         numerical_error=sum(item.numerical_error for item in reports),
         frame="; ".join(sources),
+        energy_unit="J/m" if isinstance(state.space, LineGrid) else "J",
     )
     return current, report
 
@@ -271,16 +345,21 @@ def _geometry(
     plane: FieldPlane,
     state: SpatialState,
     elements: Sequence[object],
+    reports: Sequence[ElementReport],
     declared: PlaneGeometry | None,
 ) -> PlaneGeometry:
     """Return the output plane's geometry.
 
-    Without a declaration the plane moves forward by every gap's distance along its
-    current normal and keeps its origin otherwise; a gap leaves it away from any
-    declared jump (no side); its axes are the state's frame, turned by any mirror.
+    Without a declaration the plane moves forward along its current normal by every
+    gap's distance and by the ``axial_advance`` an element reports, and keeps its origin
+    otherwise; either leaves it away from any declared jump (no side); its axes are the
+    state's frame, turned by any mirror. A declaration states the path; the held shift
+    is the beam's own and stays with it.
 
-    - ``state``: the output state, whose frame holds the output axes.
-    - ``declared``: the caller's output geometry, checked against the output axes.
+    - ``state``: the output state, with the output axes and held shift.
+    - ``reports``: one per element.
+    - ``declared``: the caller's output geometry, checked against the output axes and,
+      where it states one, the held shift.
     """
     row_normal, row_x = state.frame[2], state.frame[0]
     normal = (float(row_normal[0]), float(row_normal[1]), float(row_normal[2]))
@@ -296,18 +375,31 @@ def _geometry(
                 f"{normal} and x axis {x_axis}"
             )
             raise CouplingError(msg)
-        return declared
+        if np.allclose(declared.held, state.held, rtol=0.0, atol=_AXIS_TOLERANCE):
+            return declared
+        if any(declared.held):
+            msg = (
+                f"the declared output plane holds a shift of {declared.held} m, but "
+                f"the beam arrives with {state.held} m held: declare the plane without "
+                "one, and it takes the beam's"
+            )
+            raise CouplingError(msg)
+        return dataclasses.replace(declared, held=state.held)
     geometry = plane.geometry
     z = geometry.z
     origin = np.array(geometry.origin)
     side: FluxSide | None = geometry.side
     direction = np.array(geometry.normal)
-    for item in elements:
+    for item, report in zip(elements, reports, strict=True):
         if isinstance(item, FreeSpace):
-            z += item.distance
-            origin = origin + item.distance * direction
+            advance = item.distance
+        else:
+            advance = float(report.diagnostics.get("axial_advance", 0.0))
+        if advance != 0 or isinstance(item, FreeSpace):
+            z += advance
+            origin = origin + advance * direction
             side = None
-        elif isinstance(item, Mirror):
+        if isinstance(item, Mirror):
             outgoing = np.asarray(item.outgoing, dtype=float)
             direction = outgoing / np.linalg.norm(outgoing)
     return PlaneGeometry(
@@ -316,6 +408,7 @@ def _geometry(
         (float(origin[0]), float(origin[1]), float(origin[2])),
         normal,
         x_axis,
+        state.held,
     )
 
 
@@ -331,7 +424,7 @@ def transport(
     Parameters
     ----------
     plane : solprop.coupling.FieldPlane
-        A radial or Cartesian plane with its medium. A modal plane is refused:
+        A radial, Cartesian or line plane with its medium. A modal plane is refused:
         its guide field is synthesised first by ``Outcouple``.
     elements : sequence
         Elements of :mod:`solprop.coupling.elements`, applied in order. A
@@ -340,7 +433,8 @@ def transport(
         :class:`solprop.coupling.elements.SpectralTransfer` with its calibration.
     geometry : solprop.coupling.PlaneGeometry or None, optional
         The output plane, declared in the receiving system's coordinates; its axes
-        must be the transported ones. None moves the input plane along its path.
+        must be the transported ones. The shift the beam holds is kept with it, and
+        another one declared is refused. None moves the input plane along its path.
     frame : solprop.linear.Frame or None, optional
         The frame the plane is written in, such as the source simulation's
         ``frame``: every :class:`~solprop.coupling.elements.FreeSpace` without
@@ -358,10 +452,20 @@ def transport(
     Raises
     ------
     CouplingError
-        If the plane cannot be transported, its exterior is unknown and a gap
-        propagates it, an item is neither an element nor a transfer function, an
-        element refuses, or a declared geometry disagrees with the transported
-        axes.
+        If the plane cannot be transported, its exterior is unknown and a
+        :class:`~solprop.coupling.elements.FreeSpace` or a
+        :class:`~solprop.coupling.plate.LinearPlate` would propagate it, an item is
+        neither an element nor a transfer function, an element refuses, or a declared
+        geometry disagrees with the transported axes. An element's refusal keeps its
+        type, and its message begins with the element's place and name, as
+        ``transport[1]: PlanarInterface: ...``.
+
+    Warns
+    -----
+    OffAxisWarning
+        If a lens, an aperture or a mask without a stated centre meets a beam whose
+        energy centroid is more than a tenth of its rms radius from the path axis; once
+        for each element.
 
     Examples
     --------
@@ -381,18 +485,11 @@ def transport(
     >>> f"{report.energy_out:.4e} J at z = {focus.geometry.z} m"
     '1.0000e-06 J at z = 0.5 m'
     """
-    state = _state(plane)
-    if plane.exterior == "unknown" and any(
-        isinstance(item, FreeSpace) for item in elements
-    ):
-        msg = (
-            "this plane's field outside its samples is unknown, and propagation "
-            "depends on the whole field: declare the exterior zero or pad the record"
-        )
-        raise CouplingError(msg)
+    state = plane_state(plane)
+    _refuse_unknown_exterior(plane, elements)
     final, report = _sequence(state, elements, frame, track=True)
     reference = _reference(plane.reference, report.elements)
-    output = _geometry(plane, final, elements, geometry)
+    output = _geometry(plane, final, elements, report.elements, geometry)
     flux = SpatialFlux.resolve(
         final.grid, final.space, final.medium, z=output.z, side=output.side
     )

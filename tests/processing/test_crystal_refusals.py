@@ -28,6 +28,8 @@ import solprop.plotting
 import solprop.processing
 from compressor_reference import MALITSON_SILICA
 from modal_provider_cases import general_grid, general_guide
+from processing.test_crystal_exit import _output
+from solprop.crystal import Face
 from solprop.exceptions import OutputError
 from solprop.optics import (
     GratingPair,
@@ -42,6 +44,7 @@ from solprop.output.capability import CRYSTAL_READERS
 from solprop.output.store import Output
 from solprop.processing._examples import example_crystal_output, example_output
 from solprop.processing.axes import refuse_crystal
+from solprop.spatial import SpatialMedium
 
 READERS_AT_LEAST = 67
 """The enumerated readers when the crystal readers arrived: 62 others and five."""
@@ -208,7 +211,6 @@ def _arguments() -> Mapping[str, tuple[tuple[object, ...], dict[str, object]]]:
         "reconstructed_flux": ((), guide),
         "reference_tables": ((), guide),
         # processing.planes
-        "field_plane": none,
         "fluence_map": none,
         # processing.time
         "arrival_time": none,
@@ -223,6 +225,10 @@ def _arguments() -> Mapping[str, tuple[tuple[object, ...], dict[str, object]]]:
     }
 
 
+AIR = Face(SpatialMedium(), "fresnel")
+"""An exit face into vacuum."""
+
+
 ADMITTED: Mapping[str, tuple[tuple[object, ...], dict[str, object]]] = {
     "grid_of": ((), {}),
     "nearest_plane": ((0.0,), {}),
@@ -232,8 +238,13 @@ ADMITTED: Mapping[str, tuple[tuple[object, ...], dict[str, object]]] = {
     "laboratory_field": ((0.0,), {}),
     "branch_amplitudes": ((0.0,), {}),
     "crystal_statistic": (("energy",), {}),
+    "crystal_exit": ((AIR,), {}),
+    "field_plane": ((), {"exit": AIR}),
 }
 """The readers a crystal file admits, with the least arguments each takes."""
+
+FIELD_PLANES = frozenset({"crystal_exit", "field_plane"})
+"""The admitted readers that need a transverse grid, so no plane-wave file."""
 
 
 @pytest.fixture(scope="module")
@@ -242,7 +253,13 @@ def crystal_output():
     return example_crystal_output()
 
 
-def test_every_reader_refuses_a_crystal_file(crystal_output):
+@pytest.fixture(scope="module")
+def line_output():
+    """A crystal run on a line grid."""
+    return _output("line")
+
+
+def test_every_reader_refuses_a_crystal_file(crystal_output, line_output):
     # SEP 8 section 5.6: every reader of an output handler but the crystal file's own
     # refuses it by name, pointing to the crystal readers; the table covers every
     # enumerated reader and no other.
@@ -264,7 +281,8 @@ def test_every_reader_refuses_a_crystal_file(crystal_output):
         assert message.startswith(f"{name} {reason}"), message
         assert way in message, message
     for name, (positional, keywords) in ADMITTED.items():
-        readers[name](crystal_output, *positional, **keywords)
+        handler = line_output if name in FIELD_PLANES else crystal_output
+        readers[name](handler, *positional, **keywords)
 
 
 def test_every_reader_refuses_a_crystal_file_among_others(crystal_output):
