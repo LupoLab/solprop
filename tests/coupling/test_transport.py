@@ -6,6 +6,7 @@
 
 import itertools
 import math
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -23,7 +24,8 @@ from solprop.coupling.elements import (
     SpatialState,
     ThinLens,
 )
-from solprop.exceptions import CouplingError
+from solprop.coupling.flux import column_flux
+from solprop.exceptions import CouplingError, OutputWindowWarning, WindowDelayWarning
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, RadialGrid
 from solprop.optics import Chain, TaylorPhase
 from solprop.pulses import GaussianPulse, SpatialPulse
@@ -31,7 +33,6 @@ from solprop.spatial import (
     SpatialFlux,
     SpatialMedium,
     aperture_profile,
-    spatial_energy,
     spatial_power,
 )
 
@@ -76,7 +77,10 @@ def test_gaussian_waist_curvature_and_gouy_phase(
     k = _wavenumber(grid, centre)
     rayleigh = k * waist**2 / 2
     distance = fraction * rayleigh
-    result = FreeSpace(distance, air, frame_delay=0.0).apply(state)
+    # No delay is removed, so that the phase k L stays in the field: the pulse then
+    # leaves its time window, which one bin's phase does not see.
+    with pytest.warns(WindowDelayWarning):
+        result = FreeSpace(distance, air, frame_delay=0.0).apply(state)
     radius = waist * math.hypot(1.0, distance / rayleigh)
     curvature = distance * (1 + (rayleigh / distance) ** 2)
     gouy = math.atan(distance / rayleigh)
@@ -135,15 +139,17 @@ def test_direct_fresnel_matches_the_angular_spectrum_and_quadrature(
     distance = radius**2 * k / (2 * math.pi)
     observed = RadialGrid(0.25e-3, 64)
     # The 5 um edge leaves 2e-6 of the field near the source grid's Nyquist rate,
-    # where the kernel's chirp would alias it; the comparison below is coarser.
-    result = FreeSpace(
-        distance,
-        air,
-        output=observed,
-        output_method="fresnel",
-        frame_delay=0.0,
-        sampling_tolerance=1e-5,
-    ).apply(clipped.state)
+    # where the kernel's chirp would alias it; the comparison below is coarser. No delay
+    # is removed, to keep k L, and 3 % of the light falls beyond the output.
+    with pytest.warns(WindowDelayWarning), pytest.warns(OutputWindowWarning):
+        result = FreeSpace(
+            distance,
+            air,
+            output=observed,
+            output_method="fresnel",
+            frame_delay=0.0,
+            sampling_tolerance=1e-5,
+        ).apply(clipped.state)
     field = _radial_field(observed, result.state, centre)
     amplitude = _radial_field(source, flat, centre)[0]
     expected = []
@@ -182,9 +188,10 @@ def test_finite_distance_converges_to_fraunhofer_at_first_order(
     for ratio in (10.0, 20.0, 40.0):
         distance = ratio * rayleigh
         output = RadialGrid(4 * waist * ratio, 128)
-        result = FreeSpace(
-            distance, air, output=output, output_method="fresnel", frame_delay=0.0
-        ).apply(state)
+        with pytest.warns(WindowDelayWarning):  # no delay is removed, to keep k L
+            result = FreeSpace(
+                distance, air, output=output, output_method="fresnel", frame_delay=0.0
+            ).apply(state)
         field = _radial_field(output, result.state, centre)
         # SEP 31 section 4.6 with the continuous Hankel transform of the Gaussian,
         # (w^2/2) exp(-q^2 w^2/4) at q = k r / L.
@@ -219,21 +226,23 @@ def test_aperture_far_field_is_the_airy_pattern(
     source = RadialGrid(0.5e-3, 512)
     flat = beam(source, 0.3e-3, order=10)
     output = RadialGrid(8e-3, 256)
-    result = apply_sequence(
-        flat,
-        [
-            Aperture(radius, model_error=0.05, edge=2e-6, kind="rcos"),
-            # The 2 um edge puts 4e-6 of the field where the kernel aliases it.
-            FreeSpace(
-                distance,
-                air,
-                output=output,
-                output_method="fresnel",
-                frame_delay=0.0,
-                sampling_tolerance=1e-5,
-            ),
-        ],
-    )
+    # No delay is removed, to keep k L; the outer rings fall beyond the screen.
+    with pytest.warns(WindowDelayWarning), pytest.warns(OutputWindowWarning):
+        result = apply_sequence(
+            flat,
+            [
+                Aperture(radius, model_error=0.05, edge=2e-6, kind="rcos"),
+                # The 2 um edge puts 4e-6 of the field where the kernel aliases it.
+                FreeSpace(
+                    distance,
+                    air,
+                    output=output,
+                    output_method="fresnel",
+                    frame_delay=0.0,
+                    sampling_tolerance=1e-5,
+                ),
+            ],
+        )
     k = _wavenumber(grid, centre)
     field = _radial_field(output, result.state, centre)
     peak = abs(_on_axis(result.state, centre)) ** 2
@@ -334,7 +343,11 @@ def test_element_order_matters_and_a_chain_commutes_only_internally(
     # declared, and the 1.9e-3 left in the outer band admitted, which keeps both
     # orders on the same small grid.
     gap = FreeSpace(0.2, air, beyond_window="remove", edge_tolerance=1e-2)
-    first = apply_sequence(state, [aperture, gap])
+    # The light diffracted widest arrives past the time window. The gap reports a few
+    # parts in 1e6 of the energy; 2.7e-5 lands outside, with the ringing in time of the
+    # angular band the removal cuts, which the report does not count.
+    with pytest.warns(WindowDelayWarning):
+        first = apply_sequence(state, [aperture, gap])
     second = apply_sequence(state, [gap, aperture])
     assert not np.allclose(
         first.state.spectrum,
@@ -365,15 +378,18 @@ def test_sequential_ledger_adds_losses_in_joules(beam: BeamFactory, air: Spatial
     # certificate counts the field at the window's edge as domain error.
     space = RadialGrid(3e-3, 256)
     state = beam(space, 0.3e-3)
-    result = apply_sequence(
-        state,
-        [
-            Aperture(0.3e-3, model_error=0.05, edge=20e-6, kind="rcos"),
-            FreeSpace(0.1, air),
-            ThinLens(0.5, model_error=1e-3),
-            Aperture(0.2e-3, model_error=0.05, edge=20e-6, kind="rcos"),
-        ],
-    )
+    # The light the first aperture diffracts widest, 1.3e-6 of it, arrives past the
+    # time window.
+    with pytest.warns(WindowDelayWarning):
+        result = apply_sequence(
+            state,
+            [
+                Aperture(0.3e-3, model_error=0.05, edge=20e-6, kind="rcos"),
+                FreeSpace(0.1, air),
+                ThinLens(0.5, model_error=1e-3),
+                Aperture(0.2e-3, model_error=0.05, edge=20e-6, kind="rcos"),
+            ],
+        )
     report = result.report
     reports = report.elements
     for before, after in itertools.pairwise(reports):
@@ -396,10 +412,15 @@ def test_energy_spectrum_splits_spatial_energy(beam: BeamFactory, air: SpatialMe
     state = beam(space, 0.3e-3)
     report = FreeSpace(0.0, air).apply(state).report
     flux = SpatialFlux.resolve(state.grid, space, air)
-    assert np.sum(report.spectrum_in) == pytest.approx(
-        spatial_energy(state.spectrum, flux), rel=1e-13
-    )
-    assert report.energy_in == pytest.approx(1e-6, rel=1e-12)
+    grid = state.grid
+    density = column_flux(state.spectrum, flux.admittance(), grid.omega, space)
+    bins = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    exact = flux.energy_scale * np.sum(space.spectral_weights @ density * bins)
+    assert np.sum(report.spectrum_in) == pytest.approx(exact, rel=1e-13)
+    # The state was built to 1 uJ in the measure without E_z, which is 1 / (k w)^2 of
+    # it to leading order; the pulse's bandwidth moves that by under 2 %.
+    axial = (800e-9 / (2 * np.pi * 0.3e-3)) ** 2
+    assert report.energy_in / 1e-6 - 1 == pytest.approx(axial, rel=0.02)
 
 
 def test_default_frame_delay_keeps_a_field_grid_pulse_in_its_window():
@@ -460,7 +481,10 @@ def test_evanescent_content_is_refused_or_removed_explicitly(
         FreeSpace(1e-6, air).apply(state)
     # The sub-wavelength beam rings across this 64-node window, 1.4e-3 of it in the
     # outer band before any propagation; only the band removal is under test.
-    limited = FreeSpace(1e-6, air, band_limit=0.5, edge_tolerance=1e-2).apply(state)
+    # Cutting a column's band in mid-spectrum spreads it over the whole time window, so
+    # that any delay moves some of it out.
+    with pytest.warns(WindowDelayWarning):
+        limited = FreeSpace(1e-6, air, band_limit=0.5, edge_tolerance=1e-2).apply(state)
     report = limited.report
     assert report.removed > 0
     assert abs(report.approximation_error) <= 1e-12 * report.energy_in
@@ -613,7 +637,10 @@ def test_windows_without_a_collar_use_their_outer_tenth(
             removing.apply(state)
         assert "beyond_window" not in str(refusal.value)
         admitted = FreeSpace(0.5, air, beyond_window="remove", edge_tolerance=1.0)
-        report = admitted.apply(state).report
+        with warnings.catch_warnings():
+            # The radial grid holds wider angles, which arrive past the time window.
+            warnings.simplefilter("ignore", WindowDelayWarning)
+            report = admitted.apply(state).report
         assert report.diagnostics["edge_share"] > 1e-3
         assert report.diagnostics["wrap_share"] > 0
         assert report.removed == report.diagnostics["window_removed"] > 0

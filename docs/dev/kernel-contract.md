@@ -241,7 +241,8 @@ dense constant operator of §3 with no power weight, whose values its tables fix
 it, and `beta1` a constant table of `tables.beta1`), the constant prefactor of §5
 exactly, a mask false at every inactive bin, and `initial.field0` exactly zero off the
 mask and outside the product box, the refusal naming the count of such samples and
-their share of `sum |a|^2`. `validate_run` refuses any statistic until the route defines its own.
+their share of `sum |a|^2`; a launch handed over from an earlier stage
+(`tables.handed_over`, SEP 62 section 4.8) is held to the mask alone. `validate_run` refuses any statistic until the route defines its own.
 `split_crossing`'s buckets are read on the mask (`translate.linop.walk_off_buckets`
 with `admitted`): a sample off it takes the slowest bucket, as an inactive bin does.
 `translate.crystal_assembly.assemble_crystal` builds the problem and its request.
@@ -262,7 +263,8 @@ read-only, C-contiguous and finite; columns are the transform's, one on the plan
 | `admitted` | `(n_modes,n_omega) bool` | the sample mask `M`; false outside the active band |
 | `q` | `(n_modes,2) float64` | rad/m: the physical transverse wavevector `(k_x, k_y)` each column was solved at |
 | `column_weight` | `(n_modes,) float64` | the grid's spectral weights, positive, equal to the geometry's (1 on the plane wave): m² (Cartesian), m (line), 1 (plane wave) |
-| `product_box` | `(n_modes,) bool` | the columns with `\|q_x\| <= f max\|q_x\|` and `\|q_y\| <= f max\|q_y\|`, `f` the thresholds' `product_margin`: where the launch may put light |
+| `product_box` | `(n_modes,) bool` | the columns with `\|q_x\| <= f max\|q_x\|` and `\|q_y\| <= f max\|q_y\|`, `f` the thresholds' `product_margin`: where the launch may put light, unless `handed_over` |
+| `handed_over` | `bool` | whether the launch holds a state handed over from an earlier stage's field plane (SEP 62 section 4.8), which may fill columns outside `product_box`, as a running state does: the problem's validation then holds `initial.field0` to the mask alone. It changes what is checked, not what runs, and no backend reads it. `False` (the default) holds the launch to the box as well; a `bool`, not a NumPy bool |
 | `d_lab` | `(3,6) float64` | m/V: the contracted second-order tensor in the laboratory frame, columns (xx, yy, zz, yz, xz, xy) |
 | `spectral_rate` | `(n_omega,) float64` | 1/m: the spectral absorber's power rate, non-negative |
 | `transverse_rate` | `(n_modes,) float64` | 1/m: the transverse safety ramp's power rate, non-negative, equal to the route's `transverse.ramp_rate`; zeros without a transverse design |

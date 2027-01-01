@@ -38,6 +38,10 @@ from solprop.optics import TransferFunction, stored_factor
 from solprop.output.records import Convention
 from solprop.output.store import Output
 from solprop.processing import spectra
+from solprop.processing._saved import (
+    nearest_plane_index,
+    stored_spectrum,
+)
 from solprop.processing.axes import (
     SPECTRAL_AXES,
     Band,
@@ -45,8 +49,6 @@ from solprop.processing.axes import (
     SpectralAxis,
     _apply_modes,
     _keep_index,
-    _nearest_plane,
-    _plane_field,
     _plane_index,
     _refuse_by_basis,
     _squeeze,
@@ -119,7 +121,7 @@ def nearest_plane(output: Output, z: float) -> int:
     Raises
     ------
     solprop.exceptions.OutputError
-        If no plane has been saved.
+        If no plane has been saved, or `z` is not finite.
 
     Examples
     --------
@@ -128,7 +130,7 @@ def nearest_plane(output: Output, z: float) -> int:
     >>> nearest_plane(example_output(), 0.049)
     2
     """
-    return _nearest_plane(output, z)
+    return nearest_plane_index(output, z)
 
 
 def get_spectrum(
@@ -192,7 +194,7 @@ def get_spectrum(
     """
     refuse_crystal(output, "get_spectrum")
     grid = grid_of(output)
-    values = _plane_field(output, plane, z, convention=convention)
+    values = stored_spectrum(output, plane, z, convention=convention)
     values = values * _fft_norm(grid)
     values, kept = _apply_modes(values, modes, allow_sum=False)
     keep = _keep_index(grid, band)
@@ -321,7 +323,7 @@ def _spectral_density(
     """
     choice(noise_floor, "noise_floor", NOISE_FLOORS, ProcessingError)
     grid = grid_of(output)
-    values = _plane_field(output, plane, z, convention="optics")
+    values = stored_spectrum(output, plane, z, convention="optics")
     density = np.abs(values * _fft_norm(grid)) ** 2
     if noise_floor == "subtract":
         density = density - _seed_density(output, grid)
@@ -810,7 +812,7 @@ def _plane_amplitude(
       n_modes, n_pol, n_t)``, in the internal convention and the square root of watts.
     """
     grid = grid_of(output)
-    stored = _plane_field(output, plane, z, convention="fft")
+    stored = stored_spectrum(output, plane, z, convention="fft")
     t, amplitude = _to_time(
         grid,
         stored,

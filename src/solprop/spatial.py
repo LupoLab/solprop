@@ -74,6 +74,7 @@ __all__ = [
     "ABSORBED_CHANNELS",
     "APERTURE_PROFILES",
     "APERTURE_SHAPES",
+    "CUTOFF_COSINE",
     "EDGE_MOMENTS",
     "EVANESCENT_RATE",
     "FAR_FIELD_STATISTICS",
@@ -124,6 +125,14 @@ __all__ = [
     "spatial_intensity",
     "spatial_power",
 ]
+
+CUTOFF_COSINE = 1e-6
+"""Cosine to the axis at or below which a plane wave is at cutoff and carries no flux.
+
+On a window of a whole number of half wavelengths a column lies on ``q = k`` itself:
+rounding leaves a cosine of 1e-8, and its other columns, at some hundred wavelengths,
+have 3e-3 or more. A plane's flux, interfaces, plates and crystal faces share it.
+"""
 
 EVANESCENT_RATE = 200.0
 """Evanescent field attenuation cap in m^-1.

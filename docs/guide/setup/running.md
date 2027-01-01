@@ -586,7 +586,10 @@ for the input, and refuses by name:
   (`noise="keep"`, the default, keeps the realisation; another realisation of the same
   model may be passed);
 - a run with a TDSE response, whose atomic binding has its own lifecycle;
-- a second run started while one is running: one backend steps one input at a time.
+- a second run started while one is running: one backend steps one input at a time;
+- a crystal launch whose light holds a split temporal collar to another step limit than the
+  one the runner was built with
+  ([crystals](../free-space/crystals.md#launching-from-an-earlier-stage)).
 
 A run that raises leaves the runner open, since the next input resets everything; a
 backend that closed itself closes the runner.

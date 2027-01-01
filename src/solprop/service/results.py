@@ -132,8 +132,8 @@ def spatial_plane(
 
     The column readers refuse a spatial file (its columns are field samples); the
     physical readings are the plane's energy per frequency bin
-    (``field_plane(...).spectral_energy``) and the axial flux through it
-    (``spatial.spatial_power``), the latter with the run's grids and medium.
+    (``spatial.spatial_energy_spectrum``) and the axial flux through it
+    (``spatial.spatial_power``), one measure with the run's grids and medium.
 
     Parameters
     ----------
@@ -153,17 +153,17 @@ def spatial_plane(
     -------
     dict
         ``spectrum`` (``x``, the wavelength or frequency of each bin of the active
-        band, ascending, and ``y``, J per bin), ``power`` (``t`` and ``y`` in W) and
-        ``profile`` (the fluence across the centre, :func:`.beam.profile_row`); a
-        spectrum with ``error`` instead, and no profile, where solprop reads no
-        field plane (a planar run).
+        band, ascending, and ``y``, J per bin, or J/m per bin on a line), ``power``
+        (``t`` and ``y`` in W, or W/m on a line) and ``profile`` (the fluence across
+        the centre, :func:`.beam.profile_row`); a spectrum with ``error`` instead, and
+        no profile, where solprop reads no field plane (a planar run).
     """
     simulation = _simulation(path, Path(path).stat().st_mtime)
     z = float(np.asarray(handler["z"])[index])
     stored = np.asarray(handler.fields("fft")[index])  # pyright: ignore[reportAttributeAccessIssue]
     space = (simulation.grid, simulation.spatial_grid, simulation.medium)
     try:
-        energy = np.asarray(field_plane(handler, index).spectral_energy())
+        field_plane(handler, index)
     except SolpropError as error:
         # A plane solprop does not read as a field plane (a planar run): its flux.
         flux = SpatialFlux.resolve(*space, z=z)  # pyright: ignore[reportArgumentType]
@@ -179,12 +179,13 @@ def spatial_plane(
                 ),
             },
         }
-    reading = beam_reading(*space, z, stored, energy, bandpass=bandpass)
+    reading = beam_reading(*space, z, stored, bandpass=bandpass)
     spectra: Mapping[str, tuple[np.ndarray, np.ndarray]] = reading["spectra"]  # pyright: ignore[reportAssignmentType]
     x, y = spectra["f" if axis == "f" else "wavelength"]
     order = np.argsort(x)  # ascending, as the modal readers give it
+    unit = transverse_units(handler).energy
     return {
-        "spectrum": {"x": x[order], "y": y[order], "unit": "J per bin"},
+        "spectrum": {"x": x[order], "y": y[order], "unit": f"{unit} per bin"},
         "power": {"t": reading["t"], "y": reading["power"]},
         "profile": profile_row(reading),
     }

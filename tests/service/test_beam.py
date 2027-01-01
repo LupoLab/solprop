@@ -18,7 +18,7 @@ from solprop.grid import FreeGrid, LineGrid, RadialGrid
 from solprop.recipe import Recipe
 from solprop.service import handlers
 from solprop.service import run as worker
-from solprop.service.beam import across
+from solprop.service.beam import across, beam_reading
 from solprop.service.reduce import TIME_OVERSAMPLING, Display, Reducer
 from solprop.service.worker import RunSpec
 
@@ -68,6 +68,32 @@ def test_a_beam_s_plane_its_profile_and_its_slice(beam: str, run: str):
     assert pulse_t.size % TIME_OVERSAMPLING == 0
     with pytest.raises(SolpropError, match="only a free-space run"):
         ask("beam", {"path": run, "index": 0})
+
+
+def test_a_beam_s_spectrum_and_power_hold_one_energy(beam: str, monkeypatch):
+    found = ask("plane", {"path": beam, "index": 1})
+    t = np.asarray(found["power"]["t"])
+    power = float(np.sum(found["power"]["y"]) * (t[1] - t[0]))
+    # Parseval's theorem, on sums of positive terms: rounding.
+    assert found["spectrum"]["y"].sum() == pytest.approx(power, rel=1e-12)
+
+    # The same planes, streamed from a run.
+    readings = []
+
+    def reading(*args: object, **options: object) -> dict[str, Any]:
+        readings.append(beam_reading(*args, **options))  # pyright: ignore[reportArgumentType]
+        return readings[-1]
+
+    monkeypatch.setattr(worker, "beam_reading", reading)
+    simulation = Recipe.example("cartesian_beam").build()
+    observer = worker.LiveObserver("r", Reducer(Display()), lambda _event: None)
+    observer.measure(simulation)
+    simulation.run(progress=observer)
+    assert len(readings) == 2
+    for item in readings:
+        power = float(np.sum(item["power"]) * (item["t"][1] - item["t"][0]))
+        energy = item["spectra"]["f"][1].sum()
+        assert energy == pytest.approx(power, rel=1e-12)
 
 
 def test_a_free_space_run_streams_its_beam(tmp_path: Path):

@@ -55,8 +55,23 @@ object that is not a medium, an orientation or a table of branches) may raise
 - **The launch**: :mod:`~solprop.crystal.launch`,
   :class:`~solprop.crystal.launch.CrystalLaunch`, the light launched into a crystal:
   beams on named branches or as laboratory ``x``/``y`` fields, each requesting an
-  energy (section 5.2); its realisation on a run's grid is
+  energy (section 5.2); beams from outside an entrance face
+  (:class:`~solprop.crystal.launch.ExternalBeam`), sampled fields inside the
+  crystal (:class:`~solprop.crystal.launch.SampledLaunch`) and field planes of an
+  earlier stage (:class:`~solprop.crystal.launch.PlaneLaunch`; SEP 62 sections 5.2 and
+  5.3); its realisation on a run's grid is
   :func:`solprop.translate.crystal_launch.crystal_launch_state`.
+- **The face**: :mod:`~solprop.crystal.face`, a plane face between an isotropic medium
+  and a crystal (SEP 62): :class:`~solprop.crystal.face.Face`, the medium outside it and
+  its model (:data:`~solprop.crystal.face.FaceModel`), and the module's 2 x 2 maps
+  between the equal-flux amplitudes on its two sides.
+- **The plate**: :mod:`~solprop.crystal.plate`, a linear plate of a crystal or an
+  isotropic medium between two such faces, tilted or not, per plane wave (SEP 62 section
+  4.7): :class:`~solprop.crystal.plate.PlateSolver` gives its Jones matrix and each
+  mode's phase, delay and displacement, and
+  :func:`~solprop.crystal.plate.reference_branch` the mode that light polarised along x
+  or y takes; :mod:`~solprop.crystal.uniaxial`, the forward branches of a uniaxial
+  crystal in closed form.
 - **The memory**: :mod:`~solprop.crystal.memory`,
   :func:`~solprop.crystal.memory.crystal_memory`, the bytes of each allocation of a run
   (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic, and
@@ -115,6 +130,7 @@ from solprop.crystal.branches import (
     masked_branches,
     source_map,
 )
+from solprop.crystal.face import Face, FaceModel
 from solprop.crystal.feedback import FeedbackIndex, longitudinal_feedback_index
 from solprop.crystal.frame import CrystalFrame, frame_group_delay
 from solprop.crystal.gauge import (
@@ -125,7 +141,12 @@ from solprop.crystal.gauge import (
     optic_axes,
 )
 from solprop.crystal.labels import BranchLabel, LabelRule, label_rule, root_of_label
-from solprop.crystal.launch import CrystalLaunch
+from solprop.crystal.launch import (
+    CrystalLaunch,
+    ExternalBeam,
+    PlaneLaunch,
+    SampledLaunch,
+)
 from solprop.crystal.limits import (
     branch_coupling,
     cascading_phase_rate,
@@ -181,6 +202,9 @@ __all__ = [
     "CrystalOrientation",
     "CrystalThresholds",
     "DegeneracyKeywords",
+    "ExternalBeam",
+    "Face",
+    "FaceModel",
     "FeedbackIndex",
     "ForwardBranches",
     "GaugeKeywords",
@@ -188,6 +212,8 @@ __all__ = [
     "MaskedBranches",
     "MaskedKeywords",
     "PhaseMatch",
+    "PlaneLaunch",
+    "SampledLaunch",
     "anchor_signs",
     "apply_gauge",
     "axial_flux_density",

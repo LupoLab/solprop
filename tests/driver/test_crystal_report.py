@@ -51,12 +51,14 @@ from solprop.crystal import (
     CrystalFrame,
     CrystalLaunch,
     CrystalOrientation,
+    Face,
     construction_memory,
     crystal_phase_matching,
     kerr_index_transverse,
     longitudinal_feedback_index,
     masked_branches,
 )
+from solprop.crystal.gauge import GAUGE_RULE
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes import crystal_memory as memory_route
@@ -72,8 +74,11 @@ from solprop.exceptions import (
     SignAmbiguityError,
 )
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
-from solprop.physdata import OptmatGlass
+from solprop.physdata import OptmatGlass, glass
+from solprop.physdata.mixtures import Mixture
+from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
 from solprop.stepper import (
     FixedSchedule,
     LowStorageRungeKutta,
@@ -814,6 +819,131 @@ def test_report_launch_of_a_labelled_member():
     assert report.thresholds is TEST_THRESHOLDS
 
 
+@pytest.mark.parametrize("given", ["fields", "branches"])
+def test_report_gives_each_member_its_energy_account(given):
+    # SEP 62 section 5.2: a member from outside has its energy before the face, what
+    # the face reflected, the per-component reading and its directions inside; a beam
+    # launched inside and a sampled field do not cross the face and have none of them.
+    # Each member's row says of it only what concerns its kind.
+    beam = SpatialPulse(_pulse(energy=2e-3), 60e-6)
+    inside = CrystalLaunch.ordinary(dataclasses.replace(beam, temporal=_pulse()))
+    outside = CrystalLaunch.external(beam, angle=(0.005, 0.0), polarisation="p")
+    frame = CrystalFrame.branch("ordinary", wavelength=1030e-9)
+    source = _build(LINE, MEDIUM, ORIENTATION, inside, frame=frame).crystal
+    assert source is not None
+    # Any array the run holds serves: the inside beam's amplitudes, as either kind.
+    samples = source.launch_state.state
+    sampled = (
+        CrystalLaunch.sampled(fields=samples, convention="internal")
+        if given == "fields"
+        else CrystalLaunch.sampled(
+            branches=samples, convention="internal", gauge=GAUGE_RULE
+        )
+    )
+    simulation = _build(
+        LINE,
+        MEDIUM,
+        ORIENTATION,
+        inside + outside + sampled,
+        entrance=Face(SpatialMedium(material=1.0 + 0j), "fresnel"),
+        frame=frame,
+    )
+    report = simulation.crystal_report()
+    assert simulation.crystal is not None
+    assert report.launch_members is simulation.crystal.launch_state.members
+    kinds = [account.kind for account in report.launch_members]
+    assert kinds == ["branch", "external", f"sampled {given}"]
+    assert report.entrance is simulation.crystal.entrance
+    first, second, third = report.launch_members
+    # p light in the plane of the optic axis is extraordinary, the fast branch; a
+    # normal-incidence index of 1.63 reflects about 5.8 %.
+    slow, fast = np.sum(second.launched, axis=1)
+    assert slow < 1e-6 * fast < fast < 0.95 * 2e-3
+    assert second.directions is not None
+    (normals,) = second.directions
+    vectors = ["(" + ", ".join(f"{one:.4g}" for one in row) + ")" for row in normals]
+    # The transverse part is Snell's: sin(0.005) over each branch's index.
+    assert vectors[0].startswith(f"({0.005 / 1.66:.4g}, 0, ")
+    rows = {
+        key: " ".join(str(value).split())
+        for key, value in report._describe()[1]  # pyright: ignore[reportPrivateUsage]
+        if key.startswith(("launch", "entrance"))
+    }
+    launched = np.sum(third.launched, axis=1)
+    total = sum(np.sum(one.launched) for one in report.launch_members)
+    note = " (the part the sample mask admits)" if given == "fields" else ""
+    assert rows == {
+        "entrance": "fresnel face; outside medium constant index 1",
+        "launch": f"removed share {report.launch_removed_share:.4g} (the largest of a "
+        "beam's, of its norm in the band, and a sampled field's, of its norm over "
+        f"every bin), launch budget in force {BUDGET:.4g}; beams rescaled to the "
+        "requested energy, sampled fields not; 2 x 2 condition number "
+        f"{report.launch_condition:.4g} run length 100 um",
+        "launch member 0": "inside the crystal: 1 J/m given; launched 1 J/m slow, "
+        f"0 J/m fast; removed share {first.removed_share:.4g}",
+        "launch member 1": "from outside: 0.002 J/m before the face "
+        f"({second.component_energy:.4g} J/m as the per-component measure reads it), "
+        f"{second.reflected:.4g} J/m reflected; launched {slow:.4g} J/m slow, "
+        f"{fast:.4g} J/m fast; removed share {second.removed_share:.4g} wave normal "
+        f"inside, carrier 1: slow {vectors[0]}, fast {vectors[1]}",
+        "launch member 2": f"inside the crystal: {third.given:.4g} J/m given{note}; "
+        f"launched {launched[0]:.4g} J/m slow, {launched[1]:.4g} J/m fast; removed "
+        f"share {third.removed_share:.4g}",
+        "launched together": f"{report.launched_energy:.4g} J/m, where the members' "
+        f"own energies add to {total:.4g} J/m: members of one colour on one branch "
+        "interfere",
+    }
+    # Printed whole: no row is cut at the block's four lines.
+    flat = " ".join(str(report).split())
+    assert all(f"{key}: {value}" in flat for key, value in rows.items())
+    # A carrier the branches cannot be solved at has no direction to print.
+    unsolved = second._replace(directions=np.full((1, 2, 3), math.nan))
+    alone = dataclasses.replace(report, launch_members=(unsolved,))
+    flat = " ".join(str(alone).split())
+    assert "carrier 1: slow not evaluated, fast not evaluated" in flat
+    # Sampled fields alone: one norm, over every bin, and nothing rescaled.
+    alone = dataclasses.replace(report, launch_members=(third,))
+    flat = " ".join(str(alone).split())
+    assert "of the given array's norm over every bin, launch budget" in flat
+    assert "; launched as given, not rescaled; 2 x 2" in flat
+    # Beside a sampled field, the row names the other members there are.
+    plane = second._replace(kind="plane", cut=0.0, outside_box=0.0, directions=None)
+    for members, named in (
+        ((plane, third), "a field plane's, of its norm in the band"),
+        ((first, plane, third), "a beam's or a field plane's, of its norm in the band"),
+    ):
+        mixed = dataclasses.replace(report, launch_members=members)
+        flat = " ".join(str(mixed).split())
+        assert f"(the largest of {named}, and a sampled field's" in flat
+
+
+@pytest.mark.parametrize(
+    ("outside", "text"),
+    [
+        (SpatialMedium(material=1.5 + 0.1j), "constant index 1.5+0.1j"),
+        (SpatialMedium("Air", pressure=0.5), "Air 0.5 bar, 293.15 K"),
+        (SpatialMedium("Air", pressure=np.float64(2.0)), "Air 2.0 bar, 293.15 K"),
+        (
+            SpatialMedium("Air", pressure=Linear(0.5, 1.0, 1.0)),
+            f"Air {Linear(0.5, 1.0, 1.0)!r} bar, 293.15 K",
+        ),
+        (SpatialMedium(glass("CaF2")), f"CaF2 ({glass('CaF2').source})"),
+        (
+            SpatialMedium(Mixture.fill({"He": 0.5, "Ar": 0.5}, 1.0)),
+            "Mixture(He+Ar, 1 bar, 293.15 K)",
+        ),
+    ],
+    ids=["index", "gas", "gas-numpy-pressure", "gas-path", "glass", "mixture"],
+)
+def test_report_names_the_entrance_s_outside_medium(outside, text):
+    # On one short row, without the models a gas or a glass carries.
+    report = dataclasses.replace(
+        _line().crystal_report(), entrance=Face(outside, "reflectionless")
+    )
+    flat = " ".join(str(report).split())
+    assert f"entrance: reflectionless face; outside medium {text} launch: " in flat
+
+
 def test_report_reuses_the_translation(monkeypatch):
     # The branch tables are built once, in the launch, and the translation takes
     # them; the report reads the translation's and builds none of its own. Before
@@ -1032,8 +1162,9 @@ def test_report_text_states_each_reading_beside_its_threshold():
         "gauge": "at sign_bound 0.5 (stated)",
         "birefringence": "birefringence_tolerance 0.0001 (stated)",
         "admitted": "100 % of the active band's samples",
-        "launch": f"launch budget in force {BUDGET:.4g}; rescaled to the requested "
-        "energy",
+        "launch": f"launch: removed share {report.launch_removed_share:.4g} of the "
+        f"band's norm, launch budget in force {BUDGET:.4g}; rescaled to the requested "
+        f"energy; 2 x 2 condition number 1 run length 100 um launch member 0:",
         "phase matching": "not requested",
     }
     flat = " ".join(text.split())
@@ -1041,6 +1172,9 @@ def test_report_text_states_each_reading_beside_its_threshold():
         assert f"{key}:" in text
         assert " ".join(value.split()) in flat, key
     assert "cutoff_fraction 0.05 (stated)" in flat
+    # Nothing is said of an entrance or a sampled field the run does not have.
+    assert "entrance:" not in flat
+    assert "sample" not in flat[flat.index("launch:") : flat.index("phase matching:")]
     # The remedies' other forms: none for an axis within the margin of z; a spacing
     # alone when no cutoff fraction is usable; none on a grid without an axis.
     within = cone_report(

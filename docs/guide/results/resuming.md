@@ -130,7 +130,28 @@ The key also holds the launch as it was realised, in the configuration's
 `realised_launch` entry: the launch budget in force and each forward branch's share of
 the launched energy, rounded to six decimal places, so that a file whose launch went
 onto the other branch is refused. A build that rounds the last bit differently is
-refused only if a share falls within rounding error of the sixth decimal.
+refused only if a share falls within rounding error of the sixth decimal. The band that a
+real-space collar was made for is read from the launch too; it is held in `collar_band`,
+rounded to 40 significant bits, and one unit in the last place changes that in about one
+case in 8192.
+
+The launch as stated and the entrance face are in the configuration too, so another
+angle, polarisation, face model or outside medium is refused. The medium is keyed as it was
+stated: `SpatialMedium()`, `SpatialMedium(material=1)` and `SpatialMedium(material=1+0j)`
+are the same vacuum with three different keys. A
+[sampled field](../free-space/crystals.md#launching-a-sampled-field) is keyed by its shape
+and by a digest of its values rounded to 40 of their 53 significant bits. A change of one
+unit in the last place still alters the rounding of about one value in 8192, so a large
+array computed again on another machine, or with another library, usually gives another
+key and a refused resume, never a wrong result. Keep the array itself with the run.
+
+A [field plane](../free-space/crystals.md#launching-from-an-earlier-stage) is keyed by the
+same digest of its samples, with its medium, its place, its reference and where it came from:
+the run, the saved plane and the faces and elements since. `realised_launch` then holds the
+run's axis too. A plane computed again usually gives another key, and a refused resume, on the
+same machine too: the native backend's last bits depend on the number of threads and on its FFT
+plans, which are made afresh in every process under `SOLPROP_CALIBRATION=off`. So save the plane
+(`save_field_plane`) to resume later; read back with its medium, it gives the same key.
 
 Nor is the mask-share warning level: it changes what the run reports, not what it
 computes. It is recorded with the crystal record, though, and a resume states the
@@ -165,8 +186,7 @@ resume restarts the controller's memory, as on every route (`reset` below), so i
 steps and its account differ from the unbroken run's by an amount of the order of the
 run's own discretisation error (up to about twice it in the cases measured). A file written before the account was recorded resumes as any
 other when `absorbed_energy` is not requested; when it is, the resume is refused by
-name, as is one from a plane interpolated inside a step: rerun from the launch, since a
-crystal run cannot start from a saved plane.
+name, as is one from a plane interpolated inside a step: rerun from the launch.
 
 The record and key of every other kind of run carry no crystal entry at all, so output
 schema 4 changed nothing in them but the schema number.

@@ -34,10 +34,10 @@ from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling.coupler import _channels, target_columns
 from solprop.coupling.plane import FieldPlane, PlaneBasis, PlaneMetric
-from solprop.coupling.port import METRIC_TOLERANCE
+from solprop.coupling.port import METRIC_TOLERANCE, band_rounding, own_band_refusal
 from solprop.exceptions import CouplingError
-from solprop.grid import FreeGrid, RadialGrid
-from solprop.spatial import SpatialFlux, SpatialMedium
+from solprop.grid import FreeGrid, LineGrid, RadialGrid
+from solprop.spatial import SpatialFlux, SpatialMedium, plane_sample
 
 __all__ = ["Outcouple", "OutcoupleResult", "OutcouplingModel"]
 
@@ -79,7 +79,8 @@ class Outcouple:
     Attributes
     ----------
     space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
-        The grid of the synthesised plane, centred on the guide's axis.
+        The grid of the synthesised plane, centred on the guide's axis. A
+        :class:`solprop.grid.LineGrid` is refused.
     interface : {'matched'}
         The declared forward interface model. ``'matched'``: the exit medium has
         the guide's core index, so the transverse field is continuous and there is
@@ -94,7 +95,7 @@ class Outcouple:
     Raises
     ------
     CouplingError
-        For both a medium and an index.
+        For both a medium and an index, or a line grid.
 
     Examples
     --------
@@ -109,7 +110,13 @@ class Outcouple:
     index: Float[np.ndarray, " n_omega"] | None = None
 
     def __post_init__(self) -> None:
-        """Check that the exit medium is given once."""
+        """Check the grid, and that the exit medium is given once."""
+        if isinstance(self.space, LineGrid):
+            msg = (
+                "a guide's exit field is not uniform in y, so it has no plane on a "
+                "line (LineGrid): synthesise it on a RadialGrid or a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
         if self.medium is not None and self.index is not None:
             msg = "give the exit medium or its index, not both"
             raise CouplingError(msg)
@@ -141,8 +148,9 @@ class Outcouple:
         Raises
         ------
         CouplingError
-            If the plane is not modal or has no profiles, or the exit medium's index
-            is not the core's.
+            If the plane is not modal or has no profiles, holds light outside its own
+            grid's active band or a shift that a radial grid cannot take, or the exit
+            medium's index at the plane is not the core's.
         """
         profiles = plane.profiles
         if plane.kind != "modal" or profiles is None:
@@ -151,26 +159,35 @@ class Outcouple:
                 "it with field_plane(run, source=simulation)"
             )
             raise CouplingError(msg)
-        grid = plane.grid
+        refusal = own_band_refusal(plane)
+        if refusal is not None:
+            raise CouplingError(refusal)
+        grid, geometry = plane.grid, plane.geometry
+        if isinstance(self.space, RadialGrid) and any(geometry.held):
+            msg = (
+                f"the plane holds a shift, {geometry.held} m, which a radial plane "
+                "cannot: synthesise it on a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
         core = cast("np.ndarray", profiles.core_index)
         if self.medium is not None:
-            flux = SpatialFlux.resolve(grid, self.space, self.medium, z=0.0)
+            z, side = geometry.z, geometry.side
+            flux = SpatialFlux.resolve(grid, self.space, self.medium, z=z, side=side)
             metric = PlaneMetric.from_flux(flux)
             live = (grid.omega > 0) & grid.active_mask
             outside = np.zeros(grid.n_omega)
-            outside[live] = np.real(
-                np.asarray(self.medium.index(grid.omega[live], 0.0))
-            )
+            at = plane_sample(self.medium, z, side)
+            outside[live] = np.real(np.asarray(self.medium.index(grid.omega[live], at)))
         else:
             outside = (
                 core if self.index is None else np.asarray(self.index, dtype=np.float64)
             )
             metric = PlaneMetric.paraxial(self.space, outside, grid)
-        occupied = np.sum(np.abs(plane.samples) ** 2, axis=(0, 1)) > 0.0
-        scale = np.maximum(np.abs(core[occupied]), 1e-300)
-        if np.any(
-            np.abs(outside[occupied] - core[occupied]) > METRIC_TOLERANCE * scale
-        ):
+        # A direct regrid leaves rounding in bins where the guide was not evaluated.
+        power = np.sum(np.abs(plane.samples) ** 2, axis=(0, 1))
+        judged = (power > band_rounding(grid) * np.sum(power)) & (core > 0.0)
+        change = np.abs(outside[judged] - core[judged])
+        if np.any(change > METRIC_TOLERANCE * core[judged]):
             msg = (
                 "the exit medium's index is not the guide's core index: the 'matched' "
                 "model has no index change; put a PlanarInterface after it"

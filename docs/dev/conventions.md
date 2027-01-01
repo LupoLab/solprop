@@ -272,7 +272,10 @@ they are signed and never clipped, and widths refuse a fluence negative beyond i
 rounding budget. `peak_field` is the named physical-field diagnostic, `max |E_a|` in
 V/m, which ionisation uses. A launch normalises physical energy or peak axial power at
 its plane in the medium there; a plane at a declared index jump names its side
-(`before` or `after`). The hybrid planar guide uses the slab metric
+(`before` or `after`). A `FieldPlane` and the transport elements instead measure the
+exact axial flux of each column's transverse vector wave, `Y_z (|E_x|² + |E_y|² +
+|E_z|²)` with `E_z = -q.E_perp/k_z` (`solprop.coupling.flux.column_flux`,
+[ADR-083](decisions.md)). The hybrid planar guide uses the slab metric
 `w = c Re q/omega`, `q = sqrt((omega n_eff/c)² - k_y²)`, on its vacuum-normalised slab
 amplitudes, without a second `eps0 c/2`.
 
@@ -312,7 +315,14 @@ Cartesian one).
   envelope grid with a third harmonic (where `beta0` is kept in the operator and
   contributes nothing here). The run record stores the exact
   Chebyshev antiderivatives of the frame tables, so the pair is rebuilt from the
-  file; a launched run inherits its source plane's pair as its origin.
+  file.
+- *A launch takes `phi` in its samples.* A nonlinear run is unchanged by a shift in time
+  and not by a constant phase on every colour: light at `2 omega` must gain `2 phi`. So a
+  run launched from a plane has the origin `(0, tau)` (`PlaneReference.clock`), and its
+  samples are multiplied by `exp(i phi)`, each plane of a crystal launch by its own whole
+  `phi`. `couple` leaves out what the receiving run's frame removed up to its entrance,
+  which is nonzero only on an envelope grid that removes `beta0`, whose terms all carry a
+  common phase along. Between linear elements `phi` may stay in the reference.
 - *Affine phase and delay.* An operation that removes a known affine term adds it to
   `(phi, tau)`, so `E_abs` is unchanged and a pulse is never translated out of its
   window: a free-space gap removes `R L` of its medium (or `beta1(omega0) L` without

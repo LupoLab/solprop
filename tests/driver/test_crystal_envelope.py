@@ -51,6 +51,7 @@ from solprop.constants import C
 from solprop.crystal import (
     CrystalFrame,
     CrystalLaunch,
+    Face,
     construction_memory,
     frame_group_delay,
 )
@@ -77,6 +78,7 @@ from solprop.output.records import GridRecord
 from solprop.processing.axes import grid_from_record
 from solprop.processing.crystal import requested_frame_wavelength
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper import FixedSchedule, PIController, RungeKutta
@@ -150,12 +152,13 @@ def _envelope(
         "launch_budget": 1e-6,
     }
     arguments.update(keywords)
+    launch = arguments.pop("launch", None)
     return Simulation.from_crystal(
         grid,
         PlaneWaveGrid() if kind == "plane_wave" else LINE,
         medium,
         ORIENTATION,
-        CrystalLaunch.ordinary(_beam(kind)),
+        CrystalLaunch.ordinary(_beam(kind)) if launch is None else launch,
         **arguments,
     )
 
@@ -201,6 +204,35 @@ def test_envelope_cases_hold_their_premises():
     assert cubic is not None and "for the Kerr term" in cubic
     margin = envelope_support_refusal(moved, KERR, TEST_THRESHOLDS.product_margin)
     assert margin is not None and "one half" in margin
+
+
+def test_a_beam_from_outside_launches_the_same_on_both_grid_kinds():
+    # SEP 62 section 4.5: a beam through a Fresnel face has one account whether the
+    # run holds its real field or its envelope on the moved carrier.
+    accounts = []
+    for grid in (
+        FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13),
+        REQUESTED,
+    ):
+        simulation = _envelope(
+            "line",
+            grid,
+            launch=CrystalLaunch.external(
+                _beam("line"), angle=(0.005, 0.0), polarisation=(0.6, 0.8j)
+            ),
+            entrance=Face(SpatialMedium(material=1.0 + 0j), "fresnel"),
+            frame=CrystalFrame.branch("ordinary", wavelength=WAVELENGTH),
+        )
+        assert simulation.crystal is not None
+        (account,) = simulation.crystal.launch_state.members
+        slow, fast = np.sum(account.launched, axis=1)
+        accounts.append(
+            (account.given, account.reflected, account.component_energy, slow, fast)
+        )
+    field, envelope = accounts
+    assert min(field) > 0.0
+    # Rounding: each account is a sum of some 1e4 terms (2e-14 off when written).
+    assert envelope == pytest.approx(field, rel=1e-12)
 
 
 def test_simulation_holds_the_moved_grid(monkeypatch):
@@ -1476,6 +1508,7 @@ def test_field_report_and_record_unchanged():
         space=spec.space,
         feedback_omega=2.0 * math.pi * C / FIELD.reference_wavelength,
         mask_warning=spec.mask_warning,
+        launch=spec.launch_state.members,
     )
     assert json.dumps(record, sort_keys=True, default=repr) == json.dumps(
         plain, sort_keys=True, default=repr

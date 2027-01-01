@@ -255,6 +255,16 @@ def test_a_scan_with_no_point_done_has_no_results(scanned: str, monkeypatch):
     assert found["results"] == {} and found["status"] == ["failed"] * 3
 
 
+def test_a_line_s_spectrum_is_per_metre(tmp_path: Path):
+    path = tmp_path / "line.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        Recipe.example("line_beam").run(path)
+    found = ask("plane", {"path": str(path), "index": 0})
+    assert found["spectrum"]["unit"] == "J/m per bin"
+    assert found["fluence"]["unit"] == "J/m^2"
+
+
 def test_a_planar_plane_says_why_it_has_no_spectrum(tmp_path: Path):
     path = tmp_path / "planar.h5"
     with warnings.catch_warnings():

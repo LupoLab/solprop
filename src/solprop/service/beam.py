@@ -32,6 +32,7 @@ from solprop.processing.spectra import bandpass as spectral_window
 from solprop.service.reduce import TIME_OVERSAMPLING, C
 from solprop.spatial import (
     SpatialFlux,
+    spatial_energy_spectrum,
     spatial_fluence,
     spatial_intensity,
     spatial_power,
@@ -81,17 +82,21 @@ def _flux(grid: TimeGrid, space: object, medium: object, z: float) -> SpatialFlu
     return SpatialFlux.resolve(grid, space, medium, z=z)  # pyright: ignore[reportArgumentType]
 
 
-def beam_reading(  # noqa: PLR0917 - called through a reference
+def beam_reading(
     grid: TimeGrid,
     space: object,
     medium: object,
     z: float,
     stored: np.ndarray,
-    energy: np.ndarray,
     *,
     bandpass: tuple[float, float] | None = None,
 ) -> dict[str, object]:
     """Measure one free-space plane.
+
+    The spectrum and the power take the energy in one measure, the flux of each field
+    component by itself, as the run's statistics do; without a bandpass they hold the
+    same energy. The exact flux of a wave at an angle, with its axial field, is
+    ``field_plane(...).spectral_energy()``.
 
     Parameters
     ----------
@@ -105,8 +110,6 @@ def beam_reading(  # noqa: PLR0917 - called through a reference
         The plane's position, m.
     stored : numpy.ndarray
         The plane's stored spectrum, ``(n_modes, n_pol, n_omega)``.
-    energy : numpy.ndarray
-        Its energy per frequency bin (``field_plane(...).spectral_energy()``).
     bandpass : tuple of float or None, optional
         A wavelength band, m, the power is measured within.
 
@@ -114,15 +117,15 @@ def beam_reading(  # noqa: PLR0917 - called through a reference
     -------
     dict
         ``spectra``, by axis (``"wavelength"``, ``"f"``), the bins' abscissae and
-        energies over the active band; ``t`` and ``power`` (W, or W/m on a line);
-        and ``profile``, the fluence across the centre: ``axis``, ``x`` (m) and
-        ``y`` (J/m^2, or J/m on a line).
+        energies (J, or J/m on a line) over the active band; ``t`` and ``power`` (W, or
+        W/m on a line); and ``profile``, the fluence across the centre: ``axis``,
+        ``x`` (m) and ``y`` (J/m^2).
     """
     flux = _flux(grid, space, medium, z)
     omega = np.asarray(grid.omega)
     active = np.asarray(grid.active_mask) & (omega > 0)
     frequency = omega[active] / (2 * np.pi)
-    per_bin = np.asarray(energy)[active]
+    per_bin = np.asarray(spatial_energy_spectrum(stored, flux))[active]
     windowed = stored if bandpass is None else stored * spectral_window(grid, bandpass)
     axis, coordinates, fluence = across(
         space, np.asarray(spatial_fluence(stored, flux))

@@ -377,6 +377,8 @@ so that `h5py` alone reads it:
   synthesis/            omega, n_t, dt, t_first, t_origin, x, y, recipe
                         (and omega0, carrier_sign on an envelope grid)
   carrier/              an envelope grid's requested and used carrier (below)
+  handed_over           whether the launch has a field plane, exempt from product_box
+  launch/               the energy account of each launch member (below)
 ```
 
 The laboratory field of a stored column is `E = F_E a`. `F_E` is real, so this holds in
@@ -436,16 +438,42 @@ a check, and refuses a gauge rule other than its own by name; and
 {py:func}`~solprop.processing.crystal.crystal_statistic` returns a stored statistic
 against `z`. As every reader does, they read the saved plane nearest the position asked
 for ({py:func}`~solprop.processing.fields.nearest_plane` names it), the first or the
-last for a position outside the saved planes; a NaN position is refused. Besides these,
-`grid_of`, `nearest_plane` and `layout` read a crystal file; every other processing and
-plotting reader refuses it by name and says why: most read modal or spatial columns,
-which a crystal file does not hold; the plot of statistics reads them in the units of
-modal and spatial runs. A file's capability statement names the readers it admits,
-`solprop.capabilities.output(handler).admitted_readers` on a crystal file. A live view of
+last for a position outside the saved planes; a position that is not finite is refused.
+Besides these, `grid_of`, `nearest_plane` and `layout` read a crystal file, and so do
+{py:func}`~solprop.processing.crystal_exit.crystal_exit` and
+{py:func}`~solprop.processing.planes.field_plane` with `exit=`, which give the field
+[outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal) and take only
+a position that was saved. Every other processing and plotting reader refuses it by name and
+says why: most read modal or spatial columns, which a crystal file does not hold; the plot of
+statistics reads them in the units of modal and spatial runs. A file's capability statement
+names the readers it admits, `solprop.capabilities.output(handler).admitted_readers` on a
+crystal file. A live view of
 a running crystal run (an `observe_plane` reporter) reads the plane's `z`, `stats` and
 `stored()`; its field and spectrum readers refuse when called, and the observer is then
 detached with a warning while the run continues. Setting up and reading a crystal run is
 on [its own page](../free-space/crystals.md).
+
+`/crystal/launch` holds what became of each launch member's energy, one row per member in
+the launch's order ([the account](../free-space/faces-and-plates.md#which-energy-each-account-reports)):
+
+| dataset | shape | meaning |
+|---|---|---|
+| `kind` | `(n_members,)` | what the member is, as text: `branch` or `fields` for a beam launched inside, `external` for one from outside, `sampled branches` or `sampled fields`, `plane` for a field plane of an earlier stage |
+| `crossed` | `(n_members,)` | whether the member came from outside, through the entrance face |
+| `given` | `(n_members,)` | its energy as given: in front of the face for one that crossed it, in the crystal for the others |
+| `reflected` | `(n_members,)` | the energy the face reflected |
+| `launched` | `(n_members, 2, n_omega)` | its energy in the crystal per branch (slow, fast) and bin, the member alone |
+| `component_energy` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
+| `removed_share` | `(n_members,)` | the share of the member that the run does not hold; for a sum of pulses the largest of their own shares |
+| `cut` | `(n_members,)` | the energy of a field plane that the sample mask cut; NaN for other members |
+| `outside_box` | `(n_members,)` | the share of a field plane launched outside `product_box`; NaN for other members |
+
+The energies are in the run's own unit, which `/crystal/kind` settles (J/m² on the plane
+wave, J/m on a line, J on a Cartesian grid): their `units` attribute lists the three. The
+wave normals inside are in the construction report, not in the file. The entrance face's
+model and outside medium are in the run's configuration, under `entrance`. The group
+follows from the launch and the entrance, so it is not in the configuration hash, and a
+file written before it was recorded is read without it.
 
 The energy against `z` is a statistic the run was asked for (`energy`, the two branches
 together, or `branch_energy`, each branch's):

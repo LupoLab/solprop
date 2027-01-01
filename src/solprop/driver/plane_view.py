@@ -38,6 +38,7 @@ from solprop.processing import fields, planes
 
 if TYPE_CHECKING:
     from solprop.coupling.plane import FieldPlane
+    from solprop.crystal.face import Face
 
 __all__ = ["PlaneView", "PlaneWatch"]
 
@@ -239,11 +240,18 @@ class PlaneView:
         """
         return np.array(self._reader().fields("fft")[0])
 
-    def field_plane(self) -> "FieldPlane":
+    def field_plane(self, *, exit: "Face | None" = None) -> "FieldPlane":
         """Return the plane as :func:`solprop.processing.planes.field_plane` reads it.
 
         Its ``spectral_energy`` is a spatial plane's energy per frequency bin, where
         :meth:`spectral_density` refuses the columns of a spatial run.
+
+        Parameters
+        ----------
+        exit : solprop.crystal.Face or None, optional
+            The exit face of a crystal run, through which its plane is read, as if the
+            crystal ended there. Required on a crystal run, which has no default face,
+            and refused on any other.
 
         Returns
         -------
@@ -252,11 +260,14 @@ class PlaneView:
 
         Raises
         ------
-        solprop.exceptions.OutputError
+        solprop.exceptions.ProcessingError
             For a run :func:`~solprop.processing.planes.field_plane` refuses (a hybrid
-            planar run, the modified noise model).
+            planar run, the modified noise model), or `exit` missing on a crystal run or
+            given on another.
+        solprop.exceptions.TranslationError
+            As :func:`~solprop.processing.crystal_exit.crystal_exit`.
         """
-        return planes.field_plane(self._reader(), 0)
+        return planes.field_plane(self._reader(), 0, exit=exit)
 
     def _close(self) -> None:
         """End the view's validity and let its arrays go."""

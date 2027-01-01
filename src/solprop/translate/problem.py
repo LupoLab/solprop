@@ -682,9 +682,11 @@ class PropagationProblem:
     def validate_launch(self, request: "RunRequest") -> None:
         """Check the launch against the save planes, and a schedule against them.
 
-        The part of :func:`validate_run` a replaced input with a new launch position
-        needs again (:meth:`solprop.driver.simulation.Simulation.with_input`): every
-        other leaf is shared, unchanged, with a problem that was validated whole.
+        The part of :func:`validate_run` a replaced input needs again
+        (:meth:`solprop.driver.simulation.Simulation.with_input`): every other leaf is
+        shared, unchanged, with a problem that was validated whole. A crystal's launch
+        is also held to its tables' sample mask and, unless it is handed over from an
+        earlier stage, to their product box (SEP 62 section 4.8).
 
         Parameters
         ----------
@@ -694,8 +696,9 @@ class PropagationProblem:
         Raises
         ------
         TranslationError
-            If a save plane does not follow the launch, or a replayed schedule does
-            not land on every save plane and hard kink.
+            If a save plane does not follow the launch, a replayed schedule does
+            not land on every save plane and hard kink, or a crystal's launch has a
+            sample off its mask or box.
 
         Examples
         --------
@@ -714,6 +717,8 @@ class PropagationProblem:
             raise TranslationError("save planes must follow the initial position")
         if stepper.schedule is not None:
             self._check_schedule(stepper)
+        if isinstance(self.route, CrystalRoute):
+            self._check_crystal_launch(self.route.tables)
 
     def _check_route(self, run: _RunPolicy | None) -> None:
         """Visit the route variant and check what it shares with the other groups.
@@ -1048,13 +1053,13 @@ class PropagationProblem:
         """Refuse a launch with any sample off the mask or outside the product box.
 
         Exactly zero there (SEP 8 sections 4.5 and 6.7), as
-        :func:`_refuse_crystal_launch` states it.
+        :func:`_refuse_crystal_launch` states it. A state handed over from an earlier
+        stage is exempt from the box and held to the mask alone (SEP 62 section 4.8).
         """
-        allowed = (
-            tables.admitted[:, np.newaxis, :]
-            & tables.product_box[:, np.newaxis, np.newaxis]
-        )
-        _refuse_crystal_launch(self.initial.field0, allowed)
+        allowed = tables.admitted[:, np.newaxis, :]
+        if not tables.handed_over:
+            allowed = allowed & tables.product_box[:, np.newaxis, np.newaxis]
+        _refuse_crystal_launch(self.initial.field0, allowed, box=not tables.handed_over)
 
     def _check_channel_mask(self, mask: Bool[np.ndarray, "n_modes n_omega"]) -> None:
         """Refuse a general route's channel mask that is not inside the active band.
@@ -2671,11 +2676,14 @@ def _refuse_crystal_statistics(
 def _refuse_crystal_launch(
     field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
     allowed: Bool[np.ndarray, "..."],
+    *,
+    box: bool = True,
 ) -> None:
     """Refuse a crystal launch with any nonzero sample where `allowed` is false.
 
     Exactly zero there (SEP 8 sections 4.5 and 6.7); `allowed` broadcasts against the
-    launch. The share of ``sum |a|^2`` is formed on the launch scaled by its largest
+    launch, and `box` says whether the product box is part of it, for the message. The
+    share of ``sum |a|^2`` is formed on the launch scaled by its largest
     magnitude, so that a launch whose square underflows still states it.
     """
     stray = (field0 != 0.0) & ~allowed
@@ -2685,10 +2693,12 @@ def _refuse_crystal_launch(
     magnitude = np.abs(field0)
     power = (magnitude / np.max(magnitude)) ** 2
     share = float(np.sum(power[stray]) / np.sum(power))
+    where = "off the crystal tables' mask"
+    if box:
+        where += " and outside their product box"
     msg = (
-        "initial.field0 must be exactly zero off the crystal tables' mask and "
-        f"outside their product box; {count} sample(s) are not, share "
-        f"{share:.3e} of the launch's sum |a|^2"
+        f"initial.field0 must be exactly zero {where}; {count} sample(s) are not, "
+        f"share {share:.3e} of the launch's sum |a|^2"
     )
     raise TranslationError(msg)
 

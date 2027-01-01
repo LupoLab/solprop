@@ -14,9 +14,14 @@
 | **Resolution** | Accepted 2026-10-23 by John Travers after the A1–A7 responses and maintainer decisions recorded in Part III. Implement before SEP 31's public launch changes. Final 2026-10-24 by John Travers after phase 3, with the remaining extensions moved to the roadmap (Part II, "Closing"). |
 | **Requires** | [SEP 22](sep-0022-memory-lean-spatial-execution.md): spatial execution and memory; [SEP 25](sep-0025-rounding-level-reproducibility.md): qualification; [SEP 28](sep-0028-free-space-evaluation.md): bounded spatial evaluation |
 | **Supersedes** | — |
-| **Superseded-by** | — |
+| **Superseded-by** | [ADR-083](../../decisions.md), the plane statistic only |
 | **Implementation** | John Travers with Opus 5.5 (AI); phases 1 and 2 on `feature/sep-0034-medium-flux`, phase 3 on `feature/sep-0034-phase-3` |
 | **Manual pages** | [Energy and flux in a medium](../../../guide/free-space/flux.md) |
+
+**Note, 2026-12-28:** [ADR-083](../../decisions.md) replaced only the plane statistic: a
+field plane's energy is now its exact axial Poynting flux, the axial field component
+included. The measure of launches, noise and run statistics stands. This page records what
+was done at the time.
 
 ## Part I — Proposal
 

@@ -22,16 +22,39 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.state` and :mod:`~solprop.coupling.free_space`: the state that
+  an element acts on with the report it returns, and the element for a homogeneous gap;
+  :mod:`~solprop.coupling.elements` exports both beside the others.
+- :mod:`~solprop.coupling.interface`: the plane waves of a field at an interface between
+  two isotropic media, for :class:`~solprop.coupling.elements.PlanarInterface`.
+- :mod:`~solprop.coupling.off_axis`: :class:`~solprop.coupling.off_axis.Recentre` puts a
+  beam back on its path axis, and the ledger behind the warning of a beam off it
+  (SEP 62).
+- :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
+  move out of the time window.
+- :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
+  energy flux, and the share of it that a move carries past the window's edge (SEP 62).
+- :mod:`~solprop.coupling.plate`: :class:`~solprop.coupling.plate.LinearPlate`, the
+  element for a waveplate, a window or a tilted slab (SEP 62).
+- :mod:`~solprop.coupling.plate_wrap`: the shares that a birefringent plate moves out of
+  the window in time and in space (SEP 62).
+- :mod:`~solprop.coupling.plate_radial`: an untilted plate on a radial plane, one matrix
+  a ring, with the error of keeping the field axisymmetric (SEP 62).
+- :mod:`~solprop.coupling.cartesian`: :func:`~solprop.coupling.cartesian.to_cartesian`
+  puts a radial plane on a Cartesian grid, for a stage that has no radial form (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
-spatial plane's power metric is a :class:`solprop.spatial.SpatialFlux` (SEP 34), whose
-resolution and admittance call translation code through lazy imports in
-:mod:`solprop.spatial`, so a coupling that measures a plane runs it at runtime.
+spatial plane's power metric is its exact axial Poynting flux
+(:mod:`solprop.coupling.flux`), with the admittance of a
+:class:`solprop.spatial.SpatialFlux` (SEP 34). Its resolution and admittance call
+translation code through lazy imports in :mod:`solprop.spatial`, so a coupling that
+measures a plane runs it at runtime.
 Extraction from a saved run is :func:`solprop.processing.planes.field_plane`;
 installing a launch is :meth:`solprop.driver.simulation.Simulation.with_input`. The
 manual page is ``docs/guide/workflows/coupling.md``.
 """
 
+from solprop.coupling.cartesian import CartesianReport, to_cartesian
 from solprop.coupling.coupler import (
     AdmissionItem,
     CouplingReport,
@@ -41,6 +64,7 @@ from solprop.coupling.coupler import (
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
+    Attenuator,
     FreeSpace,
     Mirror,
     PlanarInterface,
@@ -58,11 +82,13 @@ from solprop.coupling.envelopes import (
     FieldEnvelope,
     PairEnvelope,
 )
+from solprop.coupling.interface import InterfaceModel
 from solprop.coupling.models import (
     BasisChange,
     CouplingModel,
     ScalarModeBasis,
 )
+from solprop.coupling.off_axis import Recentre
 from solprop.coupling.outcouple import Outcouple, OutcoupleResult
 from solprop.coupling.plane import (
     PLANE_KINDS,
@@ -84,10 +110,12 @@ from solprop.coupling.plane import (
     reference_at,
     space_record,
 )
+from solprop.coupling.plate import LinearPlate
 from solprop.coupling.port import (
     ENTRANCE_TOLERANCE,
     METRIC_TOLERANCE,
     CouplingLaunch,
+    CrystalEntrance,
     InputPort,
 )
 from solprop.coupling.remap import DEFAULT_TOLERANCE, RegridReport, regrid
@@ -106,17 +134,22 @@ __all__ = [
     "Alignment",
     "AnalyticRecord",
     "Aperture",
+    "Attenuator",
     "BasisChange",
     "Calibration",
+    "CartesianReport",
     "CouplingLaunch",
     "CouplingModel",
     "CouplingReport",
     "CouplingResult",
+    "CrystalEntrance",
     "Exterior",
     "FieldEnvelope",
     "FieldPlane",
     "FreeSpace",
     "InputPort",
+    "InterfaceModel",
+    "LinearPlate",
     "MetricKind",
     "Mirror",
     "NodalField",
@@ -131,6 +164,7 @@ __all__ = [
     "PlaneProvenance",
     "PlaneReference",
     "PolarisationTransform",
+    "Recentre",
     "RegridReport",
     "ScalarModeBasis",
     "SpectralCalibration",
@@ -145,5 +179,6 @@ __all__ = [
     "reference_at",
     "regrid",
     "space_record",
+    "to_cartesian",
     "transport",
 ]

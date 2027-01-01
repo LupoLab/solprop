@@ -12,7 +12,11 @@ unchanged. It is a direct sum, evaluated only on target bins inside the source
 lattice's span (beyond it the sum returns aliases), with the identical lattice in an
 unchanged reference copied inside the target's band and zeroed outside it, as the sum
 leaves it. Light outside the target's band or window is removed only on request
-(``crop_band``, ``truncate``) and its share reported in a :class:`RegridReport`; a
+(``crop_band``, ``truncate``) and its share reported in a :class:`RegridReport`, as is
+light outside the plane's own band, where its medium or guide is not evaluated. A
+metric with its medium is evaluated on the new grid; a table without one, and a modal
+plane's profiles, are kept on the same lattice where they cover the light of the result,
+as after a cut in time they may not, and the metric is unknown otherwise. A
 record with light at its edges is not extended without ``truncate``; nothing is
 renormalised. :data:`DEFAULT_TOLERANCE` is the share of a record's norm below which a
 band or window counts as unoccupied.
@@ -29,15 +33,18 @@ from typing import Literal
 import numpy as np
 from jaxtyping import Complex, Float
 
+from solprop._display import Displayed, engineering, line
 from solprop.coupling.plane import (
+    AnalyticRecord,
     FieldPlane,
     NodalField,
     PlaneMetric,
     PlaneReference,
     lattice_identity,
 )
+from solprop.coupling.port import evaluated_bins
 from solprop.exceptions import CouplingError
-from solprop.grid import TimeGrid
+from solprop.grid import LineGrid, TimeGrid
 from solprop.spatial import SpatialFlux
 
 __all__ = ["DEFAULT_TOLERANCE", "RegridReport", "regrid"]
@@ -55,14 +62,15 @@ _CHUNK_ELEMENTS = 2**22
 
 
 @dataclass(frozen=True)
-class RegridReport:
+class RegridReport(Displayed):
     """What a temporal conversion did, and what it removed.
 
     The shares are of the source's **record norm**: the time-integrated squared
     analytic signal of every column, weighted by the column's transverse weight
     (one for a modal basis, the Parseval weight times ``eps0 c / 2`` for a spatial
     one), so that on an identity metric it is the energy in joules, and on a
-    spatial one the vacuum-equivalent energy. The energies are physical.
+    spatial one the vacuum-equivalent energy. The energies are physical, and those of a
+    line plane, record norm included, are per metre of y.
 
     Attributes
     ----------
@@ -80,16 +88,25 @@ class RegridReport:
     window_loss : float
         Share of the record norm outside the target window after the shift.
     band_loss : float
-        Share of the record norm outside the target's active band.
+        Share of the record norm outside the target's active band, with what a record
+        cut at its window's edge spreads there, or where the plane's medium, guide or
+        metric is not evaluated: outside its own band, but for bare mode powers and an
+        index given in every bin. `energy_in` counts the light that the metric measures:
+        none of the latter for a medium or a Gram, all of it for mode powers.
     edge_share : float
         Share of the record norm inside the source's temporal collar.
     truncated : bool
         Whether the record was declared zero outside its window or cropped to the
         target's (`truncate`).
     energy_in : float or None
-        Physical energy of the source, J; None when its metric is unknown.
+        Physical energy of the source, J, or J/m for a line plane; None when its
+        metric is unknown.
     energy_out : float or None
-        Physical energy of the result, J; None when its metric is unknown.
+        Physical energy of the result, J, or J/m for a line plane; None when its
+        metric is unknown.
+    energy_unit : {'J', 'J/m'}
+        The unit of both: J/m for a plane on a :class:`solprop.grid.LineGrid`, and J,
+        the default, otherwise.
     """
 
     method: Literal["copy", "direct"]
@@ -104,6 +121,47 @@ class RegridReport:
     truncated: bool
     energy_in: float | None
     energy_out: float | None
+    energy_unit: Literal["J", "J/m"] = "J"
+
+    def _energies(self) -> list[str]:
+        """Return both energies with their unit, ``unknown`` where there is none."""
+        return [
+            "unknown" if energy is None else engineering(energy, self.energy_unit)
+            for energy in (self.energy_in, self.energy_out)
+        ]
+
+    def __repr__(self) -> str:
+        """Return a one-line description.
+
+        Returns
+        -------
+        str
+            For example ``RegridReport(direct, 1 uJ in, 1 uJ out)``.
+        """
+        before, after = self._energies()
+        return line(
+            "RegridReport",
+            [("", self.method), ("", f"{before} in"), ("", f"{after} out")],
+        )
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and rows of the printed block.
+
+        - Returns: the title and ``(key, value)`` rows.
+        """
+        before, after = self._energies()
+        rows: list[tuple[str, object]] = [
+            ("method", self.method),
+            ("energy in", before),
+            ("energy out", after),
+            ("time shift", engineering(self.shift, "s")),
+            ("phase shift", f"{self.phase_shift:.4g} rad"),
+            ("window loss", f"{self.window_loss:.3e} of the record"),
+            ("band loss", f"{self.band_loss:.3e} of the record"),
+            ("edge share", f"{self.edge_share:.3e} of the record"),
+            ("truncated", self.truncated),
+        ]
+        return "RegridReport: a plane moved to another time grid", rows
 
 
 def _q(grid: TimeGrid) -> Float[np.ndarray, " n_omega"]:
@@ -145,21 +203,104 @@ def _column_weights(plane: FieldPlane) -> Float[np.ndarray, " n_modes"]:
 
 
 def _target_metric(plane: FieldPlane, grid: TimeGrid, same: bool) -> PlaneMetric:
-    """Return the result's metric on the target lattice."""
+    """Return the result's metric on the target grid.
+
+    - ``same``: whether the two grids share a lattice. Their bands may still differ,
+      and a metric is evaluated on its grid's band alone.
+    """
     metric = plane.metric
-    if metric.kind in ("identity", "unknown") or same:
+    if metric.kind in ("identity", "unknown") or (
+        same and np.array_equal(plane.grid.active_mask, grid.active_mask)
+    ):
         return metric
     flux = metric.flux
     if flux is not None and flux.medium is not None:
         return PlaneMetric.from_flux(
             SpatialFlux.resolve(grid, flux.space, flux.medium, z=flux.z, side=flux.side)
         )
+    if same:
+        return metric  # held to the light it reaches by _within_tables
     return PlaneMetric(
         "unknown",
         reason=(
             "the source metric is tabulated on its own frequencies and the plane "
             "carries no medium to evaluate it on the new lattice"
         ),
+    )
+
+
+def _within_tables(plane: FieldPlane) -> FieldPlane:
+    """Return a converted plane without the tables that do not reach all its light.
+
+    The direct sum of a cut record puts light in bins that were dark, and a metric or
+    profiles kept from the source grid may never have been evaluated there. What a table
+    covers is part of it, so that it holds after several conversions or a file.
+    """
+    metric, profiles = plane.metric, plane.profiles
+    light = _column_weights(plane)[:, None] * np.sum(np.abs(plane.samples) ** 2, axis=1)
+    allowed = DEFAULT_TOLERANCE * float(np.sum(light))
+    live = metric.flux is not None and metric.flux.medium is not None
+    covered = None if live else metric._measured()
+    if covered is not None:
+        beyond = float(np.sum(light, where=~covered))
+        if beyond > allowed:
+            share = beyond / float(np.sum(light))
+            metric = PlaneMetric("unknown", reason=_beyond_reason(metric, share))
+    provenance = plane.provenance
+    if profiles is not None:
+        beyond = float(np.sum(light, where=~(profiles.effective_index > 0.0)))
+        if beyond > allowed:
+            profiles = None
+            provenance = provenance.then(
+                "regrid: profiles left out, evaluated on a narrower band than the light"
+            )
+    return dataclasses.replace(
+        plane, metric=metric, profiles=profiles, provenance=provenance
+    )
+
+
+def _check_options(tolerance: float, method: str) -> None:
+    """Refuse a tolerance that is no share, and a method that is not one of the two."""
+    if not (math.isfinite(tolerance) and 0.0 <= tolerance < 1.0):
+        msg = f"tolerance is a share in [0, 1), got {tolerance!r}"
+        raise CouplingError(msg)
+    if method not in ("auto", "direct"):
+        msg = f"method is 'auto' or 'direct', got {method!r}"
+        raise CouplingError(msg)
+
+
+def _checked(plane: FieldPlane, lost: float) -> AnalyticRecord | None:
+    """Return an analytic plane's record for what a conversion keeps of it.
+
+    What the window misses and the nodes do not resolve is a matter of the transverse
+    grid, which stays. It is a share of the energy: the light removed may have had none
+    of the error, so that the share rises as the energy falls.
+
+    - ``lost``: the share of the record removed.
+    """
+    record = plane.analytic
+    if record is None or not 0.0 < lost < 1.0:
+        return record
+    return dataclasses.replace(
+        record,
+        domain_change=record.domain_change / (1.0 - lost),
+        resolution_change=record.resolution_change / (1.0 - lost),
+    )
+
+
+def _beyond_reason(metric: PlaneMetric, share: float) -> str:
+    """Say why a table was not kept, and what to do."""
+    if metric.kind == "dense":
+        return (
+            f"the guide's Gram was not evaluated where {share:.3e} of the light now "
+            "lies, and regrid cannot evaluate it: convert the plane within the band "
+            "of its own grid"
+        )
+    return (
+        f"the plane's admittance was not evaluated where {share:.3e} of the light now "
+        "lies, and the plane carries no medium to evaluate it: give the plane its "
+        "medium before regrid, load_field_plane(path, medium=...) or "
+        "field_plane(run, source=...)"
     )
 
 
@@ -199,7 +340,9 @@ def regrid(
     r"""Convert a plane to another temporal lattice and reference.
 
     The module's notes give the map. The plane's transverse representation, basis,
-    geometry and medium are unchanged; only the temporal record moves.
+    geometry and medium are unchanged; only the temporal record moves. The metric of the
+    result is ``unknown``, with the reason, where the plane has no medium to evaluate it
+    for all the light: :meth:`~solprop.coupling.plane.FieldPlane.energy` then raises.
 
     Parameters
     ----------
@@ -216,10 +359,13 @@ def regrid(
     truncate : bool, optional
         Declare the record zero outside its window, so that a larger or shifted
         target may extend it, and allow the part outside the target window to be
-        cut, with its share reported. Default False refuses both.
+        cut, with its share reported. What the cut spreads outside the target's band
+        is in `band_loss`. Default False refuses both.
     crop_band : bool, optional
-        Allow light outside the target's active band to be removed, with its share
-        reported. Default False refuses it.
+        Allow light outside the target's active band to be removed, and light outside
+        the plane's own, where its medium or guide is not evaluated, with their share
+        reported. Bare mode powers need neither and are kept.
+        Default False refuses both.
     tolerance : float, optional
         Share of the record norm below which a band or a window counts as
         unoccupied; default :data:`DEFAULT_TOLERANCE`.
@@ -236,9 +382,10 @@ def regrid(
     Raises
     ------
     CouplingError
-        If the target band cannot hold the occupied frequencies, the target window
-        the record, or a nonlocalised or unknown-exterior record would be extended,
-        without the matching permission; or a value is invalid.
+        If the target band or the plane's own cannot hold the occupied frequencies, or
+        those that a record cut at its window's edge spreads to; the
+        target window the record, or a nonlocalised or unknown-exterior record would be
+        extended, without the matching permission; or a value is invalid.
 
     Examples
     --------
@@ -261,9 +408,7 @@ def regrid(
     >>> report.method, report.band_loss < 1e-10
     ('direct', True)
     """
-    if not (math.isfinite(tolerance) and 0.0 <= tolerance < 1.0):
-        msg = f"tolerance is a share in [0, 1), got {tolerance!r}"
-        raise CouplingError(msg)
+    _check_options(tolerance, method)
     old = plane.reference
     new = PlaneReference(
         old.phase if phase is None else phase,
@@ -285,20 +430,31 @@ def regrid(
     total_bins = float(np.sum(per_bin))
     # Parseval on the source lattice: sum_j |a_j|^2 dt = (dt/N) sum_k |q s|^2.
     record_norm = total_bins * source_grid.dt / source_grid.n_t
-    if total_bins == 0.0:
-        band_loss = 0.0
-    else:
-        outside = ~_within_band(grid, source_grid.omega)
-        band_loss = float(np.sum(per_bin[outside]) / total_bins)
+    in_target = _within_band(grid, source_grid.omega)
+    measured = evaluated_bins(plane)
+    band_loss, off_target, unmeasured = (
+        0.0 if total_bins == 0.0 else float(np.sum(per_bin[~kept]) / total_bins)
+        for kept in (in_target & measured, in_target, measured)
+    )
     if band_loss > tolerance and not crop_band:
+        if off_target <= tolerance:
+            msg = (
+                f"{unmeasured:.3e} of the record lies outside the plane's own active "
+                "band, where its medium or guide is not evaluated: "
+                "build the plane on a grid whose band holds that light, or remove it "
+                "with crop_band=True"
+            )
+            raise CouplingError(msg)
         msg = (
-            f"{band_loss:.3e} of the record lies outside the target's active band "
+            f"{off_target:.3e} of the record lies outside the target's active band "
             f"[{np.min(grid.omega[grid.active_mask]):.6e}, "
             f"{np.max(grid.omega[grid.active_mask]):.6e}] rad/s, which cannot "
             "represent it; widen the target or allow the loss with crop_band=True"
         )
         raise CouplingError(msg)
 
+    if unmeasured > 0.0:
+        columns = np.where(measured, columns, 0.0)
     nodal = None
     if method == "auto" and same and shift == 0.0 and phase_shift == 0.0:
         # The identity is exact inside the target's band. The bins outside it are
@@ -307,7 +463,7 @@ def regrid(
         # identical lattice may still have a narrower band.
         in_band = _within_band(grid, grid.omega)
         result = np.where(in_band, columns, 0.0)
-        nodal = _band_limited(plane.nodal, in_band)
+        nodal = _band_limited(plane.nodal, in_band & measured)
         report_method: Literal["copy", "direct"] = "copy"
         window_loss = edge_share = 0.0
     else:
@@ -322,9 +478,16 @@ def regrid(
             truncate=truncate,
             tolerance=tolerance,
         )
+        # Shares of the whole record, of which the light just removed is a part.
+        window_loss *= 1.0 - unmeasured
+        edge_share *= 1.0 - unmeasured
         times = source_grid.t + shift
         result = _direct_sum(
             analytic[:, inside], times[inside], grid, source_grid, phase_shift
+        )
+        lost = 1.0 - window_loss - _record_share(result, weights, grid, record_norm)
+        band_loss = _whole_band_loss(
+            band_loss, lost, source_grid, tolerance, allowed=crop_band or truncate
         )
 
     samples = result.reshape(n_modes, n_pol, grid.n_omega)
@@ -347,8 +510,18 @@ def regrid(
         plane.certificate,
         nodal,
         plane.provenance.then(history),
+        plane.profiles if same else None,
+        _checked(plane, band_loss + window_loss),
     )
-    energy_in = None if plane.metric.kind == "unknown" else plane.energy()
+    # A copy adds no light, so a table that covered the source's covers it still.
+    moved = moved if report_method == "copy" else _within_tables(moved)
+    # The metric's own sum: the plane refuses one that leaves light out, which is
+    # counted here as removed.
+    energy_in = (
+        None
+        if plane.metric.kind == "unknown"
+        else float(np.sum(plane.metric.spectral_energy(plane.samples, source_grid)))
+    )
     energy_out = None if moved.metric.kind == "unknown" else moved.energy()
     report = RegridReport(
         report_method,
@@ -363,6 +536,7 @@ def regrid(
         truncate,
         energy_in,
         energy_out,
+        "J/m" if isinstance(plane.basis.space, LineGrid) else "J",
     )
     return moved, report
 
@@ -421,6 +595,46 @@ def _record_window(
         )
         raise CouplingError(msg)
     return inside, window_loss, edge_share
+
+
+def _record_share(
+    columns: Complex[np.ndarray, "n_columns n_omega"],
+    weights: Float[np.ndarray, " n_columns"],
+    grid: TimeGrid,
+    record_norm: float,
+) -> float:
+    """Return stored columns' record norm as a share of `record_norm`; 1 if it is 0."""
+    if record_norm == 0.0:
+        return 1.0
+    square = np.sum(np.abs(columns * _q(grid)) ** 2, axis=1)
+    return float(np.sum(weights * square)) * grid.dt / grid.n_t / record_norm
+
+
+def _whole_band_loss(
+    band_loss: float, lost: float, source: TimeGrid, tolerance: float, *, allowed: bool
+) -> float:
+    """Return the share outside the target's band, a cut record's spread included.
+
+    A record that ends abruptly at its window's edge has a spectrum of its own bins
+    only on its own lattice. Between them, where a target of another carrier or window
+    may read it, the step spreads it over all frequencies, and what falls outside the
+    band is lost.
+
+    - ``band_loss``: the share in the source's own bins outside the band.
+    - ``lost``: the share missing from the result, the window's apart.
+    - ``allowed``: whether the caller has allowed a band or a record to be cut.
+    """
+    if lost - band_loss <= source.n_t * float(np.finfo(float).eps):
+        return band_loss
+    if lost > tolerance and not allowed:
+        msg = (
+            f"{lost:.3e} of the record would fall outside the target's active band: "
+            "it is cut at the edge of its time window, and between the bins of its "
+            "own grid the step spreads over all frequencies. Move the pulse away from "
+            "the window's edge, or accept the loss with crop_band=True or truncate=True"
+        )
+        raise CouplingError(msg)
+    return lost
 
 
 def _direct_sum(

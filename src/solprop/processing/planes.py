@@ -24,7 +24,7 @@ reads it, the recorded recipe's. The manual page is
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 from jaxtyping import Float
@@ -42,6 +42,7 @@ from solprop.coupling import (
     ScalarModeBasis,
     reference_at,
 )
+from solprop.crystal.face import Face
 from solprop.exceptions import CouplingError, OutputError, ProcessingError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.guide import ModalGuide
@@ -50,9 +51,13 @@ from solprop.modes.slab import PlanarGrid
 from solprop.output.capability import capability_of
 from solprop.output.metadata import RunMetadata
 from solprop.output.store import Output, PlaneStore
+from solprop.processing._saved import (
+    plane_reference,
+    run_lineage,
+    selected_plane,
+    stored_spectrum,
+)
 from solprop.processing.axes import (
-    _check_plane_or_z,
-    _plane_field,
     grid_of,
     refuse_crystal,
     spatial_grid_of,
@@ -70,7 +75,7 @@ from solprop.spatial import (
     planar_fluence,
     spatial_fluence,
 )
-from solprop.translate.coupled import ModalMetricTables, metric_at
+from solprop.translate.coupling import modal_plane_metric
 from solprop.translate.flux import flux_from_record
 from solprop.translate.general import GeneralModalRoute
 from solprop.translate.spatial import axial_admittance
@@ -93,36 +98,6 @@ def _source_part(source: object, name: str) -> object:
     return getattr(source, name)
 
 
-def _selected(output: Output, plane: int | None, z: float | None) -> tuple[int, float]:
-    """Return the index and stored position of the plane a selection names.
-
-    - ``plane``: plane index, negative from the end; ``None``, the last.
-    - ``z``: position that must match a stored plane, m; refused beside a `plane`.
-    - Returns: the index counted from the start, and its stored position in m.
-    """
-    _check_plane_or_z(plane, z)
-    positions = np.asarray(output["z"], dtype=float)
-    if positions.size == 0:
-        msg = "the output holds no saved plane"
-        raise ProcessingError(msg)
-    if z is not None:
-        distance = np.abs(positions - z)
-        index = int(np.argmin(distance))
-        if distance[index] > PLANE_TOLERANCE * max(1.0, abs(z)):
-            msg = (
-                f"no plane is stored at z = {z!r} m; the nearest is at "
-                f"{positions[index]!r} m. Name a stored plane, or save one there"
-            )
-            raise ProcessingError(msg)
-        return index, float(positions[index])
-    plane = -1 if plane is None else plane
-    index = plane + positions.size if plane < 0 else plane
-    if not 0 <= index < positions.size:
-        msg = f"plane {plane} is out of range for {positions.size} saved planes"
-        raise ProcessingError(msg)
-    return index, float(positions[index])
-
-
 @dataclass(frozen=True)
 class FluenceMap:
     """Hold one saved plane's fluence laid out on its transverse axes.
@@ -130,8 +105,8 @@ class FluenceMap:
     Attributes
     ----------
     fluence : numpy.ndarray
-        Signed fluence in J/m^2 (J/m^2 per unit y width on a line), the same quantity
-        as :func:`solprop.spatial.spatial_fluence`: broadband or absorbing fields can
+        Signed fluence in J/m^2, on a line too, the same quantity as
+        :func:`solprop.spatial.spatial_fluence`: broadband or absorbing fields can
         give a negative local value. Its shape is ``(n_r,)``, ``(n_x,)`` or
         ``(n_y, n_x)``, the axes of `axes` in order.
     axes : tuple of numpy.ndarray
@@ -186,7 +161,7 @@ def _plane_fluence(
     - ``z``: its position in m.
     - Returns: fluence in J/m^2, shape ``(n_nodes,)``, flattened as the run's nodes are.
     """
-    field = _plane_field(output, index, None, convention="fft")
+    field = stored_spectrum(output, index, None, convention="fft")
     flux = _recorded_flux(output, space, z)
     if isinstance(space, PlanarGrid):
         return planar_fluence(field, flux)
@@ -256,7 +231,7 @@ def fluence_map(
     """
     refuse_crystal(output, "fluence_map")
     space = spatial_grid_of(output)
-    index, position = _selected(output, plane, z)
+    index, position = selected_plane(output, plane, z, tolerance=PLANE_TOLERANCE)
     fluence = _plane_fluence(output, index, position, space)
     if isinstance(space, RadialGrid):
         return FluenceMap(fluence, (np.asarray(space.r),), ("r",), position)
@@ -270,24 +245,6 @@ def fluence_map(
         ("y", "x"),
         position,
     )
-
-
-def _lineage(metadata: RunMetadata) -> tuple[str, ...]:
-    """Return the configuration hashes a run descends from, oldest first.
-
-    - Returns: its parent's lineage and its parent, or empty for a run launched
-      directly.
-    """
-    reference = cast("Mapping[str, object]", metadata.reference)
-    parent = reference.get("parent")
-    if not isinstance(parent, Mapping):
-        return ()
-    plane = cast("Mapping[str, object]", parent).get("plane")
-    if not isinstance(plane, Mapping):
-        return ()
-    record = cast("Mapping[str, object]", plane)
-    earlier = tuple(cast("Sequence[str]", record.get("lineage", ())))
-    return (*earlier, cast("str", record["source"]))
 
 
 def _source_modes(metadata: RunMetadata, source: object) -> Sequence[Mode]:
@@ -358,6 +315,7 @@ def _spatial_metric(
         weights=space.spectral_weights,
         scale=0.5 * EPS0 * C,
         flux=flux,
+        space=space,
     )
     return metric, medium, plan.admission
 
@@ -444,16 +402,39 @@ def _general_parts(
         fourier.spectrum_to_optics(magnetic, kind=kind),
     )
     problem = cast("Callable[[], object]", _source_part(source, "translate"))()
-    linear = _source_part(problem, "linear")
-    matrix = metric_at(
-        cast("ModalMetricTables | None", _source_part(linear, "modal_metric")), z
+    return modal_plane_metric(cast("Any", problem), z), nodal
+
+
+def _outside_crystal(
+    output: Output,
+    exit: object,
+    plane: int | None,
+    z: float | None,
+    source: object | None,
+) -> FieldPlane:
+    """Return a crystal run's plane outside its exit face; refuse it without one."""
+    # Here: the exit module selects its plane with this module's helpers.
+    from solprop.processing.crystal_exit import (  # noqa: PLC0415
+        _refuse_no_face,
+        crystal_exit,
     )
-    metric = (
-        PlaneMetric("identity")
-        if matrix is None
-        else PlaneMetric("dense", matrix=np.conj(matrix))
-    )
-    return metric, nodal
+
+    if exit is None:
+        msg = (
+            "field_plane reads a crystal run's plane outside the crystal, through its "
+            "exit face, which has no default: state it, exit=Face(outside, model), "
+            "with the outside SpatialMedium and the model 'reflectionless' or "
+            "'fresnel'. The field inside is read by solprop.processing.crystal"
+        )
+        raise ProcessingError(msg)
+    _refuse_no_face(exit, "exit")
+    if source is not None:
+        msg = (
+            "source= is not used with exit=: a crystal file holds all that its exit "
+            "needs. Leave source= out"
+        )
+        raise ProcessingError(msg)
+    return crystal_exit(output, cast("Face", exit), plane, z=z)[0]
 
 
 def field_plane(
@@ -462,6 +443,7 @@ def field_plane(
     *,
     z: float | None = None,
     source: object | None = None,
+    exit: Face | None = None,
 ) -> FieldPlane:
     """Read one saved plane of a run as a :class:`~solprop.coupling.plane.FieldPlane`.
 
@@ -481,6 +463,10 @@ def field_plane(
     planar run is refused by name, and so is a run with the modified noise model,
     whose auxiliary noise phase is not reconstructed into the plane.
 
+    A crystal run's plane is read outside the crystal, through the exit face `exit`
+    (:func:`~solprop.processing.crystal_exit.crystal_exit`, which returns the exit's
+    energy account beside it).
+
     Parameters
     ----------
     output : solprop.output.store.Output
@@ -498,6 +484,9 @@ def field_plane(
         basis and scalar profiles (:class:`~solprop.coupling.models.ScalarModeBasis`,
         for a capillary's HE1m or a step-index fibre's HE1m modes), checked by
         configuration hash. Not needed otherwise.
+    exit : solprop.crystal.Face or None, optional
+        The exit face of a crystal run: the medium outside it and its model. Required
+        on a crystal run, which has no default face, and refused on any other.
 
     Returns
     -------
@@ -509,7 +498,11 @@ def field_plane(
     ProcessingError
         If the output holds no record or no plane reference, both `plane` and `z`
         are given, the selection names no stored plane, the run is planar or used
-        the modified noise model, or `source` is not the run that wrote it.
+        the modified noise model, `source` is not the run that wrote it, `exit` is
+        missing on a crystal run or given on another, or `source` is given with it;
+        and as :func:`~solprop.processing.crystal_exit.crystal_exit`.
+    solprop.exceptions.TranslationError
+        As :func:`~solprop.processing.crystal_exit.crystal_exit`.
     solprop.recipe.RecipeError
         If the recipe the output records no longer builds its simulation.
 
@@ -528,17 +521,19 @@ def field_plane(
     >>> plane.basis.identity is None  # a run from a script, read without its source
     True
     """
-    refuse_crystal(output, "field_plane")
     metadata = output.metadata
     if metadata is None:
         msg = "field_plane needs an opened output holding its run record"
         raise ProcessingError(msg)
-    if metadata.reference is None:
+    if metadata.crystal is not None:
+        return _outside_crystal(output, exit, plane, z, source)
+    if exit is not None:
         msg = (
-            "this output's record carries no plane-reference record (SEP 31): its "
-            "planes cannot be exchanged"
+            "exit= is the exit face of a crystal run, and this is a "
+            f"{metadata.simulation_kind!r} run: read its plane without exit="
         )
         raise ProcessingError(msg)
+    record = plane_reference(metadata)
     if metadata.noise is not None and metadata.noise.model == "modified":
         # A modified-noise run injects its one-photon background as a source term
         # and saves the field without it; the auxiliary ``noise_phase`` is what lets
@@ -551,8 +546,8 @@ def field_plane(
             "noise='input' or noise=None to couple the output"
         )
         raise ProcessingError(msg)
-    index, position = _selected(output, plane, z)
-    samples = _plane_field(output, index, None, convention="optics")
+    index, position = selected_plane(output, plane, z, tolerance=PLANE_TOLERANCE)
+    samples = stored_spectrum(output, index, None, convention="optics")
     grid = grid_of(output)
     if metadata.simulation_kind == "slab":
         msg = (
@@ -560,9 +555,9 @@ def field_plane(
             "planar planes are not exchanged in this release"
         )
         raise ProcessingError(msg)
-    reference = reference_at(metadata.reference, position)
+    reference = reference_at(record, position)
     provenance = PlaneProvenance(
-        metadata.configuration_hash(), index, position, _lineage(metadata), ()
+        metadata.configuration_hash(), index, position, run_lineage(metadata), ()
     )
     geometry = PlaneGeometry(position)
     if metadata.simulation_kind in ("radial", "free"):

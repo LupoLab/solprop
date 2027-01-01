@@ -23,7 +23,7 @@ import dataclasses
 import math
 import numbers
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -40,20 +40,30 @@ from solprop.crystal.tensor import contract, expand_contracted, rotate_tensor
 from solprop.exceptions import CrystalError, DriverError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.crystal import crystal_columns
+from solprop.translate.crystal_assembly import problem_branches
 from solprop.translate.crystal_envelope import LATTICE_TOLERANCE
+from solprop.translate.crystal_launch import MemberAccount
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
-__all__ = ["ENVELOPE_SYNTHESIS_RECIPE", "SYNTHESIS_RECIPE", "crystal_record"]
+__all__ = [
+    "ENVELOPE_SYNTHESIS_RECIPE",
+    "SYNTHESIS_RECIPE",
+    "crystal_record",
+    "remember_crystal_record",
+]
 
 type _CrystalRecorder = Callable[[PropagationProblem, TimeGrid], dict[str, object]]
 """What builds a crystal problem's record from the problem and its run's time grid."""
 
-_RECORDERS: weakref.WeakKeyDictionary[PropagationProblem, _CrystalRecorder] = (
-    weakref.WeakKeyDictionary()
-)
-"""The recorder of each crystal problem a simulation translated, held while it lives.
+type _LaunchRecorder = Callable[[], dict[str, object]]
+"""What builds the configuration entries of a crystal problem's launch."""
+
+_RECORDERS: weakref.WeakKeyDictionary[
+    PropagationProblem, tuple[_CrystalRecorder, _LaunchRecorder]
+] = weakref.WeakKeyDictionary()
+"""The recorders of each crystal problem a simulation translated, held while it lives.
 
 Keyed weakly, so a problem's entry goes with it; a recorder must not hold its problem,
 which would keep the entry alive.
@@ -395,6 +405,39 @@ def _carrier(
     }
 
 
+def _launch(members: Sequence[MemberAccount]) -> dict[str, object]:
+    """Return the ``launch`` group, one row per member; empty without members.
+
+    The directions inside stay in the construction report: their number differs by
+    member, as the carriers of its pulse do.
+    """
+    if not members:
+        return {}
+    readings = [one.component_energy for one in members]
+    return {
+        "launch": {
+            "kind": [one.kind for one in members],
+            "crossed": np.array([one.crossed for one in members]),
+            "given": np.array([one.given for one in members]),
+            "reflected": np.array([one.reflected for one in members]),
+            "removed_share": np.array([one.removed_share for one in members]),
+            "component_energy": np.array(
+                [math.nan if one is None else one for one in readings]
+            ),
+            "cut": np.array(
+                [one.cut if one.kind == "plane" else math.nan for one in members]
+            ),
+            "outside_box": np.array(
+                [
+                    one.outside_box if one.kind == "plane" else math.nan
+                    for one in members
+                ]
+            ),
+            "launched": np.stack([one.launched for one in members]),
+        }
+    }
+
+
 def _checked_columns(tables: CrystalTables) -> np.ndarray:
     """Return the columns the branches are compared on: ``q = 0`` and one off-axis.
 
@@ -498,6 +541,7 @@ def crystal_record(
     feedback_omega: float | None,
     mask_warning: float | None,
     carrier: Mapping[str, float | int] | None = None,
+    launch: Sequence[MemberAccount] = (),
 ) -> dict[str, object]:
     r"""Return the record a crystal run's output keeps (SEP 8 section 5.6).
 
@@ -519,7 +563,9 @@ def crystal_record(
     - ``space``, the transverse grid's class and constructor arguments (lengths in m;
       the plane wave's record is its class alone), ``q``, rad/m, ``(n_columns, 2)``,
       the physical wavevector each column was solved at, ``column_weight``
-      ``(n_columns,)``, 1, m or m², and ``product_box`` ``(n_columns,)``;
+      ``(n_columns,)``, 1, m or m², ``product_box`` ``(n_columns,)``, and
+      ``handed_over``, whether the launch has a field plane of an earlier stage, whose
+      light may lie outside that box;
     - ``active``, the active bins, ``omega_active``, rad/s, ``(n_active,)``, and
       ``principal_permittivity``, dimensionless, ``(n_active, 3)``, the principal
       permittivity there; ``rotation``, ``(3, 3)``: together the laboratory
@@ -559,14 +605,24 @@ def crystal_record(
       ``reference_wavelength`` (m), the one the run used, moved onto the frequency
       lattice; ``shift`` (rad/s), the used carrier's angular frequency less the
       requested one's; and ``bin``, the used carrier's bin ``m``,
-      ``omega0 = m d_omega``.
+      ``omega0 = m d_omega``;
+    - ``launch``, when `launch` is given (SEP 62 section 5.2), one row per launch
+      member: ``kind``, what it is (:data:`~solprop.crystal.launch.MemberKind`);
+      ``crossed``, whether it came through the entrance face; ``given``,
+      ``reflected`` and ``component_energy`` (J, J/m or J/m² by kind; the last NaN
+      for a member that did not cross), ``removed_share`` (dimensionless), and, for a
+      field plane and NaN for any other member, ``cut``, the energy off the sample mask
+      (in the same unit), and ``outside_box``, the share of `given` launched outside
+      the product box, each ``(n_members,)``; and ``launched``, its energy per branch
+      and bin, ``(n_members, 2, n_omega)``.
 
     The resume key holds what the caller asked for and the exact inputs. It leaves
     out what the solver derives (the map, the mask, ``k_z``, ``beta1``, the label
     direction and the feedback index), the texts of refusals, the warning level,
     which changes what a run reports and not what it computes, ``synthesis``,
-    which follows from the keyed grid, and ``carrier``, which the keyed grid and
-    frame hold.
+    which follows from the keyed grid, ``carrier``, which the keyed grid and
+    frame hold, and ``launch`` and ``handed_over``, which follow from the keyed launch
+    and entrance.
 
     Parameters
     ----------
@@ -597,6 +653,10 @@ def crystal_record(
         grid off the frequency lattice, whose carrier has no bin. An envelope grid
         on the lattice refuses ``None``: a record without the group would not say
         which carrier the run's grid was built from, nor whether it was moved.
+    launch : sequence of MemberAccount, optional
+        The realised launch's energy accounts
+        (:attr:`~solprop.translate.crystal_launch.LaunchState.members`), in the
+        launch's order. Empty, the default, writes no ``launch`` group.
 
     Returns
     -------
@@ -728,10 +788,8 @@ def crystal_record(
     omega = np.asarray(grids.omega)
     active = np.flatnonzero(grids.active_mask)
     omega_active = omega[active]
-    # The axial wavenumber the run stepped with: the operator on the mask is
-    # -i (k_z - beta1 omega) less half the absorbers' power rates.
-    phase = -np.imag(np.asarray(problem.linear.phi_constant)) + tables.beta1 * omega
-    k_z = np.where(tables.admitted[:, None, :], phase, 0.0)
+    # The axial wavenumber the run stepped with, from its operator.
+    k_z = problem_branches(problem).k_z
     d_lab = _check_crystal(tables, k_z, medium, orientation, omega)
     kind = _kind(space)
     return {
@@ -745,6 +803,7 @@ def crystal_record(
         "q": tables.q,
         "column_weight": tables.column_weight,
         "product_box": tables.product_box,
+        "handed_over": tables.handed_over,
         "active": active.astype(np.int64),
         "omega_active": omega_active,
         "principal_permittivity": medium.principal_permittivity(omega_active),
@@ -777,21 +836,43 @@ def crystal_record(
         ),
         "synthesis": _synthesis(problem, space),
         **carrier_group,
+        **_launch(launch),
     }
 
 
-def _remember_crystal_record(
-    problem: PropagationProblem, recorder: _CrystalRecorder
+def remember_crystal_record(
+    problem: PropagationProblem,
+    recorder: _CrystalRecorder,
+    launch: _LaunchRecorder,
 ) -> None:
-    """Remember how to build a translated crystal problem's record.
+    """Remember how to build a translated crystal problem's record and launch.
 
     The problem carries the crystal's tables but not the crystal (its medium's models
     and provenance, its orientation, its transverse grid, its warning level), which
     the record states: the translation that made it remembers them here, so that
     ``metadata_for`` without a record derives the one the simulation writes.
-    `recorder(problem, grid)` must not hold `problem`, which is held weakly.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The problem, held weakly.
+    recorder : callable
+        ``recorder(problem, grid)`` returns the record; it must not hold `problem`.
+    launch : callable
+        ``launch()`` returns the entries of the run's configuration that say where its
+        planes lie and when: ``realised_launch``, with the run's axis, and, for a run
+        launched from a field plane, ``coupling``, whose origin is its time origin.
     """
-    _RECORDERS[problem] = recorder
+    _RECORDERS[problem] = recorder, launch
+
+
+def _derived_launch(problem: PropagationProblem) -> dict[str, object]:
+    """Return a crystal problem's launch entries, from the simulation that made it.
+
+    Empty for a problem of another route and for one that no simulation translated.
+    """
+    recorders = _RECORDERS.get(problem)
+    return {} if recorders is None else recorders[1]()
 
 
 def _derived_crystal_record(
@@ -805,8 +886,8 @@ def _derived_crystal_record(
     """
     if crystal_tables_of(problem.route) is None:
         return None
-    recorder = _RECORDERS.get(problem)
-    if recorder is None:
+    recorders = _RECORDERS.get(problem)
+    if recorders is None:
         msg = (
             "this crystal problem was not translated by Simulation.from_crystal, so "
             "its record (medium, orientation, transverse grid, warning level) cannot "
@@ -827,4 +908,4 @@ def _derived_crystal_record(
             "the moved carrier. Pass the simulation's grid, simulation.grid"
         )
         raise DriverError(msg)
-    return recorder(problem, grid)
+    return recorders[0](problem, grid)

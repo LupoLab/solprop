@@ -76,12 +76,16 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("solprop.processing.modal", "solprop.translate.chebyshev"): (
         "a reference table's z span is clamped with the slack the run's tables use"
     ),
-    ("solprop.processing.planes", "solprop.translate.coupled"): _RECORD,
+    ("solprop.processing.planes", "solprop.translate.coupling"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.flux"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.general"): _RECORD,
     ("solprop.processing.planes", "solprop.translate.spatial"): _RECORD,
     ("solprop.processing.beams", "solprop.translate.flux"): _RECORD,
     ("solprop.processing.crystal", "solprop.translate.crystal"): _RECORD,
+    ("solprop.processing.crystal_exit", "solprop.translate.crystal"): _RECORD,
+    ("solprop.processing.crystal_exit", "solprop.translate.crystal_face"): (
+        "a crystal run's exit plane is formed by the face maps its entrance uses"
+    ),
     ("solprop.processing._examples", "solprop.translate.crystal_assembly"): (
         "the doctests' crystal fixture is a plane-wave problem assembled by hand, "
         "nothing solved"

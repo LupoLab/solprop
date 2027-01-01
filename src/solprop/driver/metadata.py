@@ -20,6 +20,7 @@ import numpy as np
 from solprop.coupling import PlaneReference
 from solprop.driver.crystal_record import (
     _derived_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
+    _derived_launch,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
 )
 from solprop.driver.material_output import material_record, processing_record
 from solprop.grid import TimeGrid
@@ -44,13 +45,18 @@ from solprop.physdata import Mixture
 from solprop.physdata.selection import MaterialManifest
 from solprop.spatial import SpatialMedium
 from solprop.stepper.settings import StepperSettings
-from solprop.translate.coupling import frame_record
+from solprop.translate.coupling import crystal_frame_record, frame_record
 from solprop.translate.envelope_plasma import assembly_record
 from solprop.translate.flux import flux_record
 from solprop.translate.plasma_integration import integration_record
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of, tdse_descriptor, transverse_of
+from solprop.translate.routes import (
+    crystal_tables_of,
+    flux_of,
+    tdse_descriptor,
+    transverse_of,
+)
 from solprop.translate.run_request import RunRequest
 
 if TYPE_CHECKING:
@@ -215,7 +221,9 @@ def metadata_for(
     ('mode_averaged', 64)
     """
     settings = request.stepper
-    record = dict(configuration or {})
+    # A crystal problem knows its launch, whether or not the caller passes the run's
+    # configuration: without it a plane would lose its origin in time or its axis.
+    record = _derived_launch(problem) | dict(configuration or {})
     if bool(problem.responses.plasma_channels):
         # The equation and admission policy are identity; the measured residual
         # belongs to backend execution evidence, like the TDSE certificate. Its
@@ -403,6 +411,8 @@ def _plane_frame(
     - ``frame``: the run's frame, or ``None`` for the co-moving one.
     - Returns: the record, or ``None`` for an operator supplied without frame tables.
     """
+    if crystal_tables_of(problem.route) is not None:
+        return crystal_frame_record(problem.linear)
     # The co-moving frame keeps the carrier phase exactly when a harmonic term is
     # present, and then measures its delay from zero frequency (`frame_origin`).
     # `assemble` chose it from the declared responses and checked that choice against

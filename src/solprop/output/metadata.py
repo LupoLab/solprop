@@ -453,6 +453,8 @@ _CRYSTAL_UNKEYED = frozenset(
         "longitudinal_feedback_refused",
         "synthesis",
         "carrier",
+        "handed_over",
+        "launch",
     }
 )
 """The crystal record's entries stored beside the resume key, by dotted path.
@@ -468,7 +470,9 @@ messages are worded differently, is not refused. Nor is the mask-share warning l
 which changes what a run reports and not what it computes, and the synthesis axes,
 which follow from the keyed grid. Nor is an envelope run's carrier group: the keyed
 grid holds the carrier the run used, and the keyed frame the request it was resolved
-from.
+from. Nor is the launch's energy account, which the solver derives from the launch, its
+budget and the entrance face, all in the keyed configuration, nor whether the launch is
+handed over, which the keyed launch says.
 """
 
 _CRYSTAL_FIELD_CONVENTION = (
@@ -489,6 +493,9 @@ _TEXT = "text"
 
 _COLUMN_WEIGHT_UNITS = {"plane_wave": "1", "line": "m", "cartesian": "m^2"}
 """The units of a crystal column's weight, by kind."""
+
+_LAUNCH_ENERGY = "J/m^2 (plane wave), J/m (line) or J (Cartesian)"
+"""The units of a crystal launch member's energies, by kind."""
 
 _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     "kind": (
@@ -544,7 +551,13 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "1",
         "whether each column lies in the box |q| <= product_margin max|q| and "
         "3|j| < N per axis, j the column's integer DFT index and N the axis's "
-        "sample count, within which the launch may put light, shape (n_columns,)",
+        "sample count, within which the launch may put light unless it is handed over "
+        "(handed_over), shape (n_columns,)",
+    ),
+    "handed_over": (
+        "1",
+        "whether the launch has a field plane of an earlier stage, whose light may lie "
+        "outside product_box",
     ),
     "active": (
         "index",
@@ -795,6 +808,66 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "the used carrier's bin m on the frequency lattice, omega0 = m domega, "
         "domega = 2 pi / (n_t dt) from synthesis/n_t and synthesis/dt",
     ),
+    "launch.kind": (
+        _TEXT,
+        "what each launch member is, in the launch's order: 'branch' (a beam on one "
+        "branch), 'fields' (a beam of laboratory fields), 'external' (a beam from "
+        "outside), 'sampled branches' or 'sampled fields' (an array launched as "
+        "given) or 'plane' (a field plane of an earlier stage, launched as given), "
+        "shape (n_members,)",
+    ),
+    "launch.crossed": (
+        "1",
+        "whether each launch member came from outside, through the entrance face, "
+        "shape (n_members,), in the launch's order, as every entry of this group",
+    ),
+    "launch.given": (
+        _LAUNCH_ENERGY,
+        "each member's energy as given, shape (n_members,): before the entrance face, "
+        "in the outside medium, for a member that crossed it, and in the crystal for "
+        "one launched inside (of sampled laboratory fields, the part the sample mask "
+        "admits)",
+    ),
+    "launch.reflected": (
+        _LAUNCH_ENERGY,
+        "each member's energy reflected at the entrance face, shape (n_members,); "
+        "0.0 for a member that did not cross it",
+    ),
+    "launch.removed_share": (
+        "1",
+        "the share of each member's field norm that the run does not hold, shape "
+        "(n_members,): for a beam, the light off the sample mask or outside the "
+        "product box, in the active band; for a beam from outside, that and the light "
+        "no column of the grid holds, because its direction leaves the grid's "
+        "transverse band or does not reach the face; for a sampled field, the light "
+        "off the mask or outside the box over every bin of the array as given; for a "
+        "field plane, the light in the active band that is evanescent outside the "
+        "entrance face or off the mask",
+    ),
+    "launch.cut": (
+        _LAUNCH_ENERGY,
+        "each field plane's energy that propagates outside the entrance face and is "
+        "off the sample mask, not launched, shape (n_members,): given is launched, "
+        "reflected and cut together; NaN for a member of another kind",
+    ),
+    "launch.outside_box": (
+        "1",
+        "the share of each field plane's given energy that is launched outside "
+        "product_box, shape (n_members,); NaN for a member of another kind, which is "
+        "cut there",
+    ),
+    "launch.component_energy": (
+        _LAUNCH_ENERGY,
+        "each crossing member's energy before the face as the per-component measure "
+        "(refractive index times cos(theta) times |E_x|^2 + |E_y|^2) reads it, low by "
+        "cos^2(theta) for p light, shape (n_members,); NaN for a member that did not "
+        "cross",
+    ),
+    "launch.launched": (
+        _LAUNCH_ENERGY,
+        "each member's energy in the crystal, alone, per branch (slow, fast) and "
+        "frequency bin (as synthesis/omega), shape (n_members, 2, n_omega)",
+    ),
 }
 """Every leaf of a crystal record: its units and its meaning, by dotted path.
 
@@ -828,6 +901,8 @@ _CRYSTAL_GROUPS = {
     "the transverse nodes from a saved plane, with h5py and numpy alone",
     "carrier": "an envelope grid's carrier, as the run asked for it and as moved onto "
     "the frequency lattice (SEP 8 section 4.9); not on a field grid",
+    "launch": "the energy account of each launch member (SEP 62 section 4.5); absent "
+    "from a file written before it was recorded",
 }
 """The meaning of the crystal group and of each of its subgroups."""
 
@@ -968,12 +1043,14 @@ class RunMetadata(Displayed):
     reference : collections.abc.Mapping or None
         The plane-reference record (SEP 31): ``carrier``, the
         grid's reference frequency in rad/s; ``origin``, the reference of the run's
-        path origin (phase, delay, calibrated), inherited from a parent plane for a
-        run launched from one; ``parent``, that parent's provenance or ``None``;
+        path origin (phase, delay, calibrated), with the delay of the parent plane for
+        a run launched from one, whose phase is in the run's samples; ``parent``, that
+        parent's provenance or ``None``;
         ``frame``, the frame integral of
-        :func:`solprop.translate.coupling.frame_record`, or ``None`` for an operator
-        supplied without frame tables. It holds no basis identity: a plane's basis is
-        derived when the plane is read
+        :func:`solprop.translate.coupling.frame_record` (on a crystal run
+        :func:`~solprop.translate.coupling.crystal_frame_record`), or ``None`` for an
+        operator supplied without frame tables. It holds no basis identity: a plane's
+        basis is derived when the plane is read
         (:meth:`solprop.coupling.plane.PlaneBasis.of_run`).
         :func:`solprop.coupling.plane.reference_at` rebuilds any saved plane's
         reference from it. Derived numbers, so outside

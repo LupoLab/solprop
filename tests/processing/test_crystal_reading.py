@@ -890,7 +890,8 @@ def _edited_text(source, target, **entries) -> None:
 def test_a_position_reads_the_nearest_saved_plane_as_every_reader_does(shared_runs):
     # A plane is chosen by position as every reader chooses one: the nearest saved
     # plane, the first or the last for a position outside them, so that rounding at
-    # the end plane cannot refuse it. A NaN position names no plane and is refused.
+    # the end plane cannot refuse it. A position that is not finite names no
+    # plane and is refused.
     output = open_file(shared_runs["line"][0])
     z = np.asarray(output["z"])
     assert z.tolist() == [0.0, LENGTH]
@@ -908,15 +909,11 @@ def test_a_position_reads_the_nearest_saved_plane_as_every_reader_does(shared_ru
     assert np.array_equal(
         laboratory_field(output, 1e3), laboratory_field(output, LENGTH)
     )
-    for name, read in (
-        ("branch_amplitudes", branch_amplitudes),
-        ("laboratory_field", laboratory_field),
-    ):
-        with pytest.raises(OutputError) as refused:
-            read(output, math.nan)
-        assert str(refused.value) == (
-            f"{name}: z is NaN, which names no saved plane; give a position in m"
-        )
+    for read in (branch_amplitudes, laboratory_field):
+        for position in (math.nan, math.inf, -math.inf):
+            named = f"^{read.__name__}: z = .* is not finite"
+            with pytest.raises(OutputError, match=named):
+                read(output, position)
 
 
 def test_a_sum_that_rounds_past_a_plane_reads_that_plane():

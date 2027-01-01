@@ -10,7 +10,7 @@ numbers:
 
 - :func:`frame_record`, the persisted frame integral of a run: the antiderivatives of
   the frame quantities its linear operator removed, so any saved plane's reference can
-  be rebuilt without the run.
+  be rebuilt without the run; :func:`crystal_frame_record`, that of a crystal run.
 - :func:`input_port`, the :class:`solprop.coupling.port.InputPort` of the entrance: its
   native metric there (:func:`port_metric`), the frame accumulated, the entrance
   medium's index, the coupling models it admits and what they need -- an ordinary mode
@@ -37,7 +37,7 @@ from solprop.coupling import (
     reference_at,
 )
 from solprop.exceptions import CouplingError, TranslationError
-from solprop.grid import TimeGrid
+from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.modes.graded_index import RadialPermittivity, radial_profile
 from solprop.modes.guide import ModalGuide
 from solprop.modes.protocol import Mode
@@ -52,9 +52,11 @@ from solprop.translate.routes import GeneralRoute, flux_of
 from solprop.translate.spatial import axial_admittance
 
 __all__ = [
+    "crystal_frame_record",
     "frame_record",
     "guide_contrast",
     "input_port",
+    "modal_plane_metric",
     "port_metric",
     "step_index_frequency",
 ]
@@ -99,6 +101,55 @@ def frame_record(
     }
 
 
+def crystal_frame_record(linear: LinearOperator) -> dict[str, object] | None:
+    r"""Return the persisted frame integral of a crystal run's linear operator.
+
+    The crystal route removes :math:`\beta_1\omega z` through the origin of frequency
+    and no :math:`\beta_0`, on a field and an envelope grid alike
+    (:func:`solprop.translate.crystal.crystal_operator`), so its record has a zero
+    phase and the frequency origin 0 on both (SEP 62 section 4.6).
+
+    Parameters
+    ----------
+    linear : solprop.translate.linop.LinearOperator
+        The crystal contract's linear operator.
+
+    Returns
+    -------
+    dict or None
+        As :func:`frame_record`; None for an operator supplied without its
+        :math:`\beta_1` table.
+
+    Examples
+    --------
+    The delay removed over 1 mm at 5 ns/m, rebuilt from the record:
+
+    >>> import numpy as np
+    >>> from solprop.coupling import reference_at
+    >>> from solprop.translate.coupling import crystal_frame_record
+    >>> from solprop.translate.crystal import crystal_operator
+    >>> omega = np.array([0.0, 2e15])
+    >>> linear = crystal_operator(
+    ...     np.zeros((1, 2, 2)), np.array([[False, True]]), omega=omega,
+    ...     active=omega > 0, beta1=5e-9, spectral_rate=np.zeros(2),
+    ...     transverse_rate=np.zeros(1), evanescent_rate=1.0, z_max=1e-3, margin=0.0)
+    >>> origin = {"phase": 0.0, "delay": 0.0, "calibrated": ["phase", "delay"]}
+    >>> reference = reference_at({"carrier": 2e15, "origin": origin, "parent": None,
+    ...     "frame": crystal_frame_record(linear)}, 1e-3)
+    >>> round(reference.delay * 1e12, 9), reference.phase
+    (5.0, 0.0)
+    """
+    if linear.beta1 is None:
+        return None
+    delay = _antiderivative(linear.beta1)
+    n_intervals = len(cast("list[list[float]]", delay["coefficients"]))
+    return {
+        "frequency_origin": 0.0,
+        "phase": {**delay, "coefficients": [[0.0]] * n_intervals},
+        "delay": delay,
+    }
+
+
 def _antiderivative(values: PiecewiseChebyshev) -> dict[str, object]:
     """Return the edges and coefficients of a scalar table's antiderivative.
 
@@ -113,7 +164,42 @@ def _antiderivative(values: PiecewiseChebyshev) -> dict[str, object]:
     }
 
 
-def port_metric(problem: PropagationProblem, grid: TimeGrid, z: float) -> PlaneMetric:
+def modal_plane_metric(problem: PropagationProblem, z: float) -> PlaneMetric:
+    """Return the metric of a translated modal problem's coefficients at a plane.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated problem.
+    z : float
+        The plane's position, m.
+
+    Returns
+    -------
+    solprop.coupling.PlaneMetric
+        The optics-convention Gram ``conj(W)`` of a basis that declares one, with the
+        channels and bins where the guide's table was evaluated, and the identity for
+        true-power coefficients otherwise.
+    """
+    matrix = metric_at(problem.linear.modal_metric, z)
+    if matrix is None:
+        return PlaneMetric("identity")
+    # Only a general guide's route has a Gram, and it always carries tables, on the fine
+    # grid. Off them the Gram is filled with the identity.
+    tables = problem.transform.modal_tables
+    assert tables is not None
+    covered = np.all(tables.valid, axis=0)[:, problem.grids.crop_index]
+    # The state is internal-convention; a plane's samples are optics-convention, a
+    # conjugation away, so the same quadratic form takes conj(W).
+    return PlaneMetric("dense", matrix=np.conj(matrix), covered=covered)
+
+
+def port_metric(
+    problem: PropagationProblem,
+    grid: TimeGrid,
+    z: float,
+    space: RadialGrid | FreeGrid | None = None,
+) -> PlaneMetric:
     """Return the native metric of a translated problem's state at a plane.
 
     Parameters
@@ -124,6 +210,9 @@ def port_metric(problem: PropagationProblem, grid: TimeGrid, z: float) -> PlaneM
         Its temporal grid.
     z : float
         The plane's position, m.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or None, optional
+        The transverse grid of a radial or Cartesian problem, which its metric needs;
+        None for a modal one.
 
     Returns
     -------
@@ -143,14 +232,10 @@ def port_metric(problem: PropagationProblem, grid: TimeGrid, z: float) -> PlaneM
             "admittance",
             admittance=admittance,
             weights=geometry.spectral_weights,
-            scale=1.0 if geometry.kind == "slab" else 0.5 * EPS0 * C,
+            scale=0.5 * EPS0 * C,
+            space=space,
         )
-    matrix = metric_at(problem.linear.modal_metric, z)
-    if matrix is None:
-        return PlaneMetric("identity")
-    # The state is internal-convention; a plane's samples are optics-convention, a
-    # conjugation away, so the same quadratic form takes conj(W).
-    return PlaneMetric("dense", matrix=np.conj(matrix))
+    return modal_plane_metric(problem, z)
 
 
 def input_port(
@@ -256,7 +341,7 @@ def input_port(
         shape,
         PlaneGeometry(z, side),
         entrance,
-        port_metric(problem, grid, z),
+        port_metric(problem, grid, z, basis.space),
         index,
         reference,
         models,

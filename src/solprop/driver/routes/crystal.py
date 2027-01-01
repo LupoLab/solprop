@@ -10,12 +10,14 @@ resolves the frame, the statistics and the boundaries, realises the launch
 (:func:`~solprop.translate.crystal_launch.crystal_launch_state`) and builds the
 simulation around a :class:`CrystalSpec`; :func:`crystal_translation` maps the
 settings onto :func:`~solprop.translate.crystal_assembly.assemble_crystal`.
-:func:`cone_report` states the degeneracy cone a grid admits against the crystal's
-optic axes, with the cutoff fraction and the spacing that would clear the nearest one
-(SEP 8 section 4.5): a launch refused for an optic axis inside the cone is re-raised
-with those numbers, and :func:`cutoff_fraction_for_angle` turns a chosen wave-normal
-angle into the cutoff fraction that sets the cone to it, over the same band samples
-and active bins.
+:func:`~solprop.driver.routes.crystal_cone.cone_report` (in
+:mod:`~solprop.driver.routes.crystal_cone`) states the degeneracy cone a grid admits
+against the crystal's optic axes, with the cutoff fraction and the spacing that would
+clear the nearest one (SEP 8 section 4.5): a launch refused for an optic axis inside
+the cone is re-raised with those numbers, and
+:func:`~solprop.driver.routes.crystal_cone.cutoff_fraction_for_angle` turns a chosen
+wave-normal angle into the cutoff fraction that sets the cone to it, over the same
+band samples and active bins.
 :func:`crystal_report` (``Simulation.crystal_report``) gives what
 construction found: the estimate of the omitted 2 omega self-phase (the longitudinal
 feedback and the backward-harmonic cascade) and its limit, the Kerr index the model
@@ -44,6 +46,7 @@ import numpy as np
 
 from solprop import fourier
 from solprop._display import Displayed, engineering, line
+from solprop._validation import is_real
 from solprop.boundaries import (
     MIN_COLLAR_SAMPLES,
     Absorber,
@@ -52,6 +55,13 @@ from solprop.boundaries import (
 )
 from solprop.boundaries import absorber as default_absorber
 from solprop.constants import C
+from solprop.coupling.plane import (
+    PlaneBasis,
+    PlaneGeometry,
+    PlaneMetric,
+    PlaneReference,
+)
+from solprop.coupling.port import CrystalEntrance, InputPort, moved_carrier_refusal
 from solprop.crystal import (
     CrystalFrame,
     CrystalMedium,
@@ -62,12 +72,23 @@ from solprop.crystal import (
     forward_branches,
     kerr_index,
     longitudinal_feedback_index,
-    optic_axes,
 )
-from solprop.crystal.launch import CrystalLaunch
+from solprop.crystal.face import Face
+from solprop.crystal.launch import CrystalLaunch, member_text
 from solprop.driver.crystal_record import (
-    _remember_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     crystal_record,
+    remember_crystal_record,
+)
+from solprop.driver.routes.crystal_cone import (
+    ConeReport,
+    _angle,  # pyright: ignore[reportPrivateUsage] - the crystal route's own report
+    _band_samples,  # pyright: ignore[reportPrivateUsage] - the crystal route's own report
+    _cone_refusal,  # pyright: ignore[reportPrivateUsage] - the crystal route's own refusal
+    _least_clearance,  # pyright: ignore[reportPrivateUsage] - the crystal route's own report
+    _remedy_text,  # pyright: ignore[reportPrivateUsage] - the crystal route's own report
+    _vector,  # pyright: ignore[reportPrivateUsage] - the crystal route's own report
+    cone_report,
+    cutoff_fraction_for_angle,
 )
 from solprop.driver.routes.crystal_memory import (
     _bytes_text,
@@ -100,13 +121,16 @@ from solprop.grid import (
     TimeGrid,
 )
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
+from solprop.physdata.glasses import GlassIndex
+from solprop.physdata.mixtures import Mixture
+from solprop.spatial import SpatialFlux
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.tableau import DOPRI5
-from solprop.translate.crystal import BranchTables, degeneracy_cone
+from solprop.translate.crystal import BranchTables
 from solprop.translate.crystal_assembly import assemble_crystal, kerr_support_refusal
 from solprop.translate.crystal_envelope import (
     KERR_HARMONIC_GROUPS,
@@ -116,15 +140,18 @@ from solprop.translate.crystal_envelope import (
     envelope_support_refusal,
     moved_grid,
 )
+from solprop.translate.crystal_face import complex_outside_index, equal_flux_energy
 from solprop.translate.crystal_launch import (
     LaunchState,
+    MemberAccount,
     crystal_launch_state,
     launch_budget_refusal,
 )
+from solprop.translate.crystal_plane import refuse_absorbed
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.masks import AbsorberScheme, build_masks, temporal_rates
 from solprop.translate.problem import PropagationProblem, Translation
-from solprop.translate.routes import crystal_tables_of, route_name
+from solprop.translate.routes import crystal_tables_of, route_name, transverse_of
 
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
@@ -136,23 +163,29 @@ __all__ = [
     "CrystalSpec",
     "adopted_settings",
     "check_crystal",
+    "collar_band",
     "cone_report",
+    "coupling_record",
     "crystal_kind_name",
+    "crystal_medium_text",
     "crystal_report",
     "crystal_translation",
     "cutoff_fraction_for_angle",
     "describe",
+    "entrance_port",
     "from_crystal",
+    "launch_entries",
     "launch_identity",
     "launch_text",
-    "medium_text",
     "monitor_columns",
     "native_refusal",
     "orientation_text",
     "realised",
     "record",
+    "refuse_absorbed_launch",
     "refuse_session_method",
     "refuse_settings",
+    "relaunched_spec",
     "representation",
     "resolved_backend",
     "resolved_settings",
@@ -336,13 +369,17 @@ class CrystalSpec:
         the lattice, which is kept as given. A carrier exactly half-way between two
         bins goes to the even one (NumPy's ``rint``). The default frame was resolved
         at its reference wavelength. ``None`` (the default) on a field grid.
+    entrance : solprop.crystal.Face or None
+        The entrance face, which every member from outside crosses and no other;
+        ``None`` (the default) for a run without one.
     realised_from : tuple
         Internal: `launch_state` and what it was realised from: the launch, the run's
-        grid, the space, medium, orientation, frame and thresholds, the budget as
-        stated and the budget in force. A simulation built on a specification whose
-        fields are not those (a copy made with :func:`dataclasses.replace` that
-        changed any of them, or one built by hand) realises its launch again from
-        its own fields (:func:`realised`). Empty by default.
+        grid, the space, medium, orientation, frame, thresholds and entrance, the
+        budget as stated and the budget in force. A simulation built on a
+        specification whose fields are not those (a copy made with
+        :func:`dataclasses.replace` that changed any of them, or one built by hand)
+        realises its launch again from its own fields (:func:`realised`). Empty by
+        default.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -361,82 +398,8 @@ class CrystalSpec:
     memory_limit: int | None = None
     memory_unknown: str = "the specification was not built by Simulation.from_crystal"
     requested_grid: EnvelopeGrid | None = None
+    entrance: Face | None = None
     realised_from: tuple[object, ...] = dataclasses.field(default=(), repr=False)
-
-
-@dataclass(frozen=True)
-class ConeReport:
-    """The degeneracy cone a grid admits, against the crystal's optic axes.
-
-    Every angle is in rad, measured from the laboratory ``z`` axis; an optic axis is a
-    line, so its angle lies in ``[0, pi / 2]``.
-
-    Attributes
-    ----------
-    cone : float
-        The half-angle :func:`~solprop.translate.crystal.degeneracy_cone` returns,
-        the lesser of the two terms below.
-    grid_term : float
-        ``arcsin(min(1, q_max c / (n_lo omega_lo)))``: every wave normal the grid
-        holds, ``q_max`` its corner and ``omega_lo`` the lowest active frequency.
-    mask_term : float
-        ``arccos(min(1, cutoff_fraction / n_hi))``: every wave normal on the mask.
-    axes : tuple
-        Per optic axis: its laboratory direction at the band sample where it lies
-        nearest ``z`` (a unit vector), that least angle over the band samples, the
-        sample's frequency in rad/s, and its clearance, the angle less the cone and
-        the angular margin. The degeneracy check refuses a clearance of zero or less.
-    cutoff_to_clear : float or None
-        ``n_hi cos(angle - angular_margin)`` for the nearest axis: a cutoff fraction
-        above it, and below `least_normal_index`, keeps the mask term clear of the
-        axis. ``None`` when the axis lies within the margin of ``z``, or when the
-        fraction reaches `least_normal_index`: then no usable cutoff fraction
-        clears it.
-    spacing_to_clear : tuple of float or None
-        The transverse spacings, m, ``(x, y)``, above which the grid term clears the
-        nearest axis, scaled together from the grid's own (``0.0`` for an axis the
-        grid does not sample: the plane wave's two, a line's ``y``). ``None`` when
-        no spacing clears it.
-    gauge_tilt_limit : float
-        ``arccos(sign_bound)``: the gauge's sign rule refuses an in-plane branch
-        tilted beyond about this angle (SEP 8 section 6.3 part 4).
-    gauge_cutoff : float
-        ``n_hi sign_bound``: a cutoff fraction at or above it keeps the cone inside
-        that limit in principal-plane geometry.
-    least_normal_index : float
-        The least index of a forward branch at normal incidence over the band
-        samples and the active bins. A cutoff fraction at or above it leaves bins of
-        the band with no sample on the mask, so `cutoff_to_clear` is ``None`` when
-        it would reach it.
-    branch_reach : tuple of float
-        Per forward branch, slow first: the angle from ``z`` of its wave normal at
-        the edge of the mask, the least over the band samples and the active bins.
-        The mask compares a
-        sample's smaller forward root with ``cutoff_fraction omega / c`` (SEP 8
-        section 4.5, condition 2), so both branches stop at the transverse
-        wavenumber ``q_e = (omega / c) sqrt(n_f^2 - cutoff_fraction^2)``, ``n_f``
-        the smaller forward index, and branch ``j`` of index ``n_j`` reaches
-        ``arcsin(q_e c / (n_j omega))``: ``arccos(cutoff_fraction / n_f)`` for the
-        smaller root, less for the larger, and both within the cone. The indices
-        are those at normal incidence: exact for a branch whose index does not turn
-        with the wave normal (an ordinary wave), an estimate otherwise. The grid's
-        corner can stop a branch sooner (the grid term).
-
-    Examples
-    --------
-    See :func:`cone_report`.
-    """
-
-    cone: float
-    grid_term: float
-    mask_term: float
-    axes: tuple[tuple[tuple[float, float, float], float, float, float], ...]
-    cutoff_to_clear: float | None
-    spacing_to_clear: tuple[float, float] | None
-    gauge_tilt_limit: float
-    gauge_cutoff: float
-    least_normal_index: float
-    branch_reach: tuple[float, float]
 
 
 def crystal_kind_name(space: PlaneWaveGrid | LineGrid | FreeGrid) -> str:
@@ -469,449 +432,6 @@ def crystal_kind_name(space: PlaneWaveGrid | LineGrid | FreeGrid) -> str:
         f"{type(space).__name__}"
     )
     raise DriverError(msg, parameter="space")
-
-
-def _active_bins(grid: TimeGrid) -> np.ndarray:
-    """Return the active bins' frequencies, rad/s, in bin order."""
-    return np.asarray(grid.omega)[build_masks(grid).active_mask]
-
-
-def _band_samples(grid: TimeGrid, n_band_samples: int) -> np.ndarray:
-    """Return the band samples, rad/s, the degeneracy check takes.
-
-    ``n_band_samples`` equally spaced frequencies from the lowest to the highest
-    active bin, as :func:`~solprop.translate.crystal.branch_tiles` finds them; the
-    thresholds have checked the count.
-    """
-    omega = _active_bins(grid)
-    return np.linspace(float(np.min(omega)), float(np.max(omega)), n_band_samples)
-
-
-def _band_indices(
-    medium: CrystalMedium, grid: TimeGrid, n_band_samples: int
-) -> tuple[np.ndarray, float, float]:
-    """Return the band samples, rad/s, and the least and greatest principal index.
-
-    The indices are taken over the band samples and the active bins, as
-    :func:`~solprop.translate.crystal.degeneracy_cone` takes them from
-    :func:`~solprop.translate.crystal.branch_tiles`.
-    """
-    band = _band_samples(grid, n_band_samples)
-    sampled = np.concatenate((band, _active_bins(grid)))
-    index = np.sqrt(medium.principal_permittivity(sampled))
-    return band, float(np.min(index)), float(np.max(index))
-
-
-def cone_report(
-    medium: CrystalMedium,
-    orientation: CrystalOrientation,
-    grid: TimeGrid,
-    space: PlaneWaveGrid | LineGrid | FreeGrid,
-    *,
-    thresholds: CrystalThresholds,
-) -> ConeReport:
-    r"""Return the degeneracy cone a grid admits and the clearance of each optic axis.
-
-    The cone is :func:`~solprop.translate.crystal.degeneracy_cone` over the active
-    band of `grid`, with ``n_lo`` and ``n_hi`` the least and greatest principal index
-    over its ``n_band_samples`` equally spaced samples and its active bins, as the
-    run's tables take it (SEP 8 section 4.5). Each optic axis is taken at the band
-    samples alone; the degeneracy check also searches between them, so it can
-    refuse an axis whose clearance here is positive.
-
-    For the nearest axis, at angle :math:`\theta` and margin :math:`m`, the cone
-    clears it when :math:`\theta_c<\theta-m`: through the mask term when the cutoff
-    fraction exceeds :math:`n_{hi}\cos(\theta-m)`, or through the grid term when the
-    corner :math:`q_{\max}<n_{lo}\,\omega_{lo}\sin(\theta-m)/c`, that is when every
-    transverse spacing is scaled up by :math:`q_{\max}c/(n_{lo}\,\omega_{lo}
-    \sin(\theta-m))`.
-
-    Parameters
-    ----------
-    medium : solprop.crystal.CrystalMedium
-        The crystal, whose models must cover the active band.
-    orientation : solprop.crystal.CrystalOrientation
-        The rotation from its principal frame to the laboratory.
-    grid : solprop.grid.TimeGrid
-        The run's time grid; its active bins set the band.
-    space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
-        The transverse grid.
-    thresholds : solprop.crystal.CrystalThresholds
-        The run's thresholds: `cutoff_fraction`, `angular_margin`,
-        `n_band_samples` and `sign_bound` are read.
-
-    Returns
-    -------
-    ConeReport
-        The cone, its terms, each axis's clearance and the remedies.
-
-    Raises
-    ------
-    DriverError
-        If `medium` is not a :class:`~solprop.crystal.medium.CrystalMedium`,
-        `orientation` not a :class:`~solprop.crystal.medium.CrystalOrientation` or
-        `thresholds` not a :class:`~solprop.crystal.thresholds.CrystalThresholds`.
-    CrystalError
-        If the crystal is isotropic at a band sample (every direction is an optic
-        axis), or the band is outside a model's range.
-    TranslationError
-        As :func:`~solprop.translate.crystal.degeneracy_cone`, where the grid reaches
-        grazing incidence.
-
-    Examples
-    --------
-    >>> import numpy as np
-    >>> from solprop.crystal import CrystalMedium, CrystalOrientation, CrystalThresholds
-    >>> from solprop.driver.routes.crystal import cone_report
-    >>> from solprop.grid import FieldGrid, LineGrid
-    >>> from solprop.physdata import SellmeierGlass
-    >>> def constant(n):
-    ...     return SellmeierGlass(
-    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
-    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
-    >>> medium = CrystalMedium.uniaxial(
-    ...     ordinary=constant(1.66), extraordinary=constant(1.55),
-    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
-    ...     symmetry_tolerance=0.0)
-    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
-    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
-    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
-    ...     sign_bound=0.5, product_margin=0.5)
-    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (4e-7, 2e-6), 200e-15)
-    >>> report = cone_report(
-    ...     medium, CrystalOrientation.from_wave_normal(np.radians(29.0), 0.0), grid,
-    ...     LineGrid(64e-6, 64), thresholds=thresholds)
-    >>> round(report.cone, 3), round(report.axes[0][1], 3), report.axes[0][3] < 0
-    (0.668, 0.506, True)
-    >>> round(report.cutoff_to_clear, 3), round(report.spacing_to_clear[0] * 1e6, 2)
-    (1.49, 2.81)
-    """
-    _refuse_medium(medium)
-    if not isinstance(orientation, CrystalOrientation):
-        msg = (
-            "orientation must be a CrystalOrientation, got "
-            f"{type(orientation).__name__}: {orientation!r}"
-        )
-        raise DriverError(msg, parameter="orientation")
-    if not isinstance(thresholds, CrystalThresholds):
-        msg = (
-            "thresholds must be a CrystalThresholds, got "
-            f"{type(thresholds).__name__}: {thresholds!r}"
-        )
-        raise DriverError(msg, parameter="thresholds")
-    band, n_low, n_high = _band_indices(medium, grid, thresholds.n_band_samples)
-    omega_low = float(band[0])
-    bins = _active_bins(grid)
-    cone = degeneracy_cone(
-        medium, orientation, space, omega_bins=bins, thresholds=thresholds
-    )
-    corner = math.hypot(np.max(np.abs(space.k_x)), np.max(np.abs(space.k_y)))
-    margin = thresholds.angular_margin
-    axes = _axis_angles(medium, orientation, band, cone + margin)
-    nearest = min(axes, key=lambda axis: axis[3])
-    clear = nearest[1] - margin
-    normal = _normal_indices(medium, orientation, np.concatenate((band, bins)))
-    least_normal = float(np.min(normal))
-    cutoff = spacing = None
-    if clear > 0.0:
-        fraction = n_high * math.cos(clear)
-        # At or above the smaller forward index the mask empties bins of the band
-        # (cutoff_fraction_for_angle refuses such a fraction for the same reason).
-        cutoff = fraction if fraction < least_normal else None
-        scale = corner * C / (n_low * omega_low * math.sin(clear))
-        spacing = cast(
-            "tuple[float, float]", tuple(scale * one for one in _spacings(space))
-        )
-    return ConeReport(
-        cone=cone,
-        grid_term=math.asin(min(1.0, corner * C / (n_low * omega_low))),
-        mask_term=math.acos(min(1.0, thresholds.cutoff_fraction / n_high)),
-        axes=axes,
-        cutoff_to_clear=cutoff,
-        spacing_to_clear=spacing,
-        gauge_tilt_limit=math.acos(thresholds.sign_bound),
-        gauge_cutoff=n_high * thresholds.sign_bound,
-        least_normal_index=least_normal,
-        branch_reach=_branch_reach(normal, thresholds.cutoff_fraction),
-    )
-
-
-def _refuse_medium(medium: object) -> None:
-    """Refuse, by name, a `medium` that is not a CrystalMedium."""
-    if not isinstance(medium, CrystalMedium):
-        msg = f"medium must be a CrystalMedium, got {type(medium).__name__}: {medium!r}"
-        raise DriverError(msg, parameter="medium")
-
-
-def _normal_indices(
-    medium: CrystalMedium, orientation: CrystalOrientation, band: np.ndarray
-) -> np.ndarray:
-    """Return the two forward indices at normal incidence per frequency, slow first.
-
-    For a wave normal along ``z`` they are ``1 / sqrt(lambda)`` for the eigenvalues
-    ``lambda`` of the ``xy`` block of the inverse laboratory permittivity (the
-    transverse ``D`` field's); shape ``(n_band, 2)`` for the ``n_band`` frequencies
-    of `band`, rad/s.
-    """
-    impermeability = np.linalg.inv(medium.permittivity_lab(band, orientation))
-    # eigvalsh sorts ascending, so the larger index, the slow branch, comes first.
-    return 1.0 / np.sqrt(np.linalg.eigvalsh(impermeability[..., :2, :2]))
-
-
-def cutoff_fraction_for_angle(
-    medium: CrystalMedium,
-    grid: TimeGrid,
-    max_angle: float,
-    *,
-    n_band_samples: int,
-    orientation: CrystalOrientation | None = None,
-) -> float:
-    r"""Return the cutoff fraction that sets the degeneracy cone to an angle from z.
-
-    Once a transverse grid reaches evanescence at the lowest active frequency, the
-    cutoff fraction alone sets the degeneracy cone, ``cos(theta_c) = f_c / n_hi``
-    (:func:`~solprop.translate.crystal.degeneracy_cone`), so it is chosen with the
-    crystal's orientation so that its optic axes lie outside the cone and its
-    angular margin. This returns
-
-    .. math::
-
-        f_c = n_{hi} \cos\theta_{\max},
-
-    with ``n_hi`` the greatest principal index over `n_band_samples` equally spaced
-    samples of the grid's active band and its active bins, as
-    :func:`~solprop.translate.crystal.degeneracy_cone` computes it for a run. With this
-    fraction the cone is at most `max_angle`, equal to it to rounding where the mask
-    term binds.
-
-    The cone bounds the admitted wave normals; it is not what each branch reaches.
-    The mask compares a sample's smaller forward root with ``f_c omega / c`` (SEP 8
-    section 4.5, condition 2), so both branches stop at the transverse wavenumber
-    where the smaller root, of index ``n_s`` at normal incidence, meets the cutoff:
-    ``q = (omega / c) sqrt(n_s^2 - f_c^2)``. The branch of the smaller root reaches
-    about ``arccos(f_c / n_s)`` there, less than `max_angle`; the other, of index
-    ``n_j > n_s``, reaches only ``arcsin(sqrt(n_s^2 - f_c^2) / n_j)``, less again.
-    No sample of a frequency is admitted at all once ``f_c`` reaches ``n_s``.
-    Given `orientation`, a fraction at or above the least forward index at ``q = 0``
-    over the band samples and the active bins is refused, since it leaves bins of
-    the band with no admitted sample; without it, the caller must make that check.
-
-    It is a convenience for a value the caller states: nothing takes it by default,
-    and the number goes into
-    :class:`~solprop.crystal.thresholds.CrystalThresholds` by hand.
-    The gauge's sign rule needs the fraction above about ``n_hi sign_bound`` as well
-    (SEP 8 section 6.3 part 4).
-
-    Parameters
-    ----------
-    medium : CrystalMedium
-        The crystal, whose models must cover the active band.
-    grid : TimeGrid
-        The run's time grid: its active bins set the band.
-    max_angle : float
-        The cone's angle from the laboratory ``z`` axis, rad, in ``(0, pi / 2)``.
-    n_band_samples : int
-        The band samples, at least 2: the run's
-        :attr:`~solprop.crystal.thresholds.CrystalThresholds.n_band_samples`.
-    orientation : CrystalOrientation or None, optional
-        The crystal's orientation, to check the fraction against the forward
-        indices at normal incidence; ``None`` makes no such check.
-
-    Returns
-    -------
-    float
-        The cutoff fraction, dimensionless, in ``(0, n_hi)``.
-
-    Raises
-    ------
-    DriverError
-        If `medium` is not a :class:`~solprop.crystal.medium.CrystalMedium` or
-        `orientation` not a
-        :class:`~solprop.crystal.medium.CrystalOrientation` or None, if `max_angle`
-        is not a real number in ``(0, pi / 2)``, if `n_band_samples` is not an
-        integer of at least 2, or, given `orientation`, if the fraction is at or
-        above the least forward index over the band at normal incidence.
-    CrystalError
-        As :meth:`~solprop.crystal.medium.CrystalMedium.principal_permittivity`, if
-        the band is outside a model's range.
-
-    Examples
-    --------
-    >>> import math
-    >>> import numpy as np
-    >>> from solprop.crystal import CrystalMedium, CrystalOrientation
-    >>> from solprop.grid import FieldGrid
-    >>> from solprop.physdata import SellmeierGlass
-    >>> from solprop.driver.routes.crystal import cutoff_fraction_for_angle
-    >>> def constant(n):
-    ...     return SellmeierGlass(
-    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
-    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
-    >>> medium = CrystalMedium.uniaxial(
-    ...     ordinary=constant(1.66), extraordinary=constant(1.55),
-    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
-    ...     symmetry_tolerance=0.0)
-    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (4e-7, 2e-6), 200e-15)
-    >>> orientation = CrystalOrientation.from_wave_normal(math.radians(29.0), 0.0)
-    >>> fraction = cutoff_fraction_for_angle(
-    ...     medium, grid, 0.45, n_band_samples=16, orientation=orientation)
-    >>> round(fraction, 6), round(1.66 * math.cos(0.45), 6)
-    (1.494742, 1.494742)
-    """
-    _refuse_medium(medium)
-    if orientation is not None and not isinstance(orientation, CrystalOrientation):
-        msg = (
-            "orientation must be a CrystalOrientation or None, got "
-            f"{type(orientation).__name__}: {orientation!r}"
-        )
-        raise DriverError(msg, parameter="orientation")
-    if (
-        isinstance(max_angle, bool)
-        or not isinstance(max_angle, numbers.Real)
-        or not math.isfinite(float(max_angle))
-        or not 0.0 < float(max_angle) < math.pi / 2.0
-    ):
-        msg = f"max_angle must be a real number in (0, pi / 2) rad, got {max_angle!r}"
-        raise DriverError(msg, parameter="max_angle")
-    if (
-        isinstance(n_band_samples, bool)
-        or not isinstance(n_band_samples, numbers.Integral)
-        or n_band_samples < 2
-    ):
-        msg = f"n_band_samples must be an integer of at least 2, got {n_band_samples!r}"
-        raise DriverError(msg, parameter="n_band_samples")
-    # The band and indices cone_report and degeneracy_cone take.
-    band, _, n_high = _band_indices(medium, grid, int(n_band_samples))
-    fraction = n_high * math.cos(float(max_angle))
-    if orientation is not None:
-        sampled = np.concatenate((band, _active_bins(grid)))
-        least = float(np.min(_normal_indices(medium, orientation, sampled)))
-        if fraction >= least:
-            msg = (
-                f"the cutoff fraction for max_angle = {float(max_angle)!r} rad is "
-                f"{fraction:.6g}, at or above {least:.6g}, the least index a "
-                "forward branch has over the band at normal incidence: the mask "
-                "compares the smaller forward root, so bins of the band would keep "
-                "no sample at all; give a larger max_angle"
-            )
-            raise DriverError(msg, parameter="max_angle")
-    return fraction
-
-
-def _branch_reach(normal: np.ndarray, cutoff_fraction: float) -> tuple[float, float]:
-    """Return each branch's least wave-normal angle from z at the mask's edge, rad.
-
-    - ``normal``: the forward indices at normal incidence, ``(n_band, 2)``, slow
-      first; the second column is the smaller root's, which the mask compares.
-    """
-    # q_e c / omega; zero where the cutoff reaches the smaller index (no sample).
-    edge = np.sqrt(np.maximum(normal[:, 1] ** 2 - cutoff_fraction**2, 0.0))
-    reach = np.min(np.arcsin(np.minimum(1.0, edge[:, None] / normal)), axis=0)
-    return float(reach[0]), float(reach[1])
-
-
-def _axis_angles(
-    medium: CrystalMedium,
-    orientation: CrystalOrientation,
-    band: np.ndarray,
-    limit: float,
-) -> tuple[tuple[tuple[float, float, float], float, float, float], ...]:
-    """Return each optic axis's least angle from z over the band samples.
-
-    - ``limit``: the cone plus the angular margin, rad, which the clearance subtracts.
-    - Returns: per axis (as :func:`~solprop.crystal.optic_axes` orders them), its
-      laboratory direction, angle and frequency there, and its clearance.
-    """
-    rotation = np.asarray(orientation.rotation)
-    found: list[list[tuple[float, float, np.ndarray]]] = []
-    for omega, principal in zip(band, medium.principal_permittivity(band), strict=True):
-        for index, axis in enumerate(optic_axes(principal)):
-            laboratory = rotation @ axis
-            angle = math.acos(min(1.0, abs(float(laboratory[2]))))
-            if index == len(found):
-                found.append([])
-            found[index].append((angle, float(omega), laboratory))
-    report = []
-    for samples in found:
-        angle, omega, laboratory = min(samples, key=lambda sample: sample[0])
-        direction = cast(
-            "tuple[float, float, float]", tuple(float(one) for one in laboratory)
-        )
-        report.append((direction, angle, omega, angle - limit))
-    return tuple(report)
-
-
-def _spacings(space: PlaneWaveGrid | FreeGrid) -> tuple[float, float]:
-    """Return a grid's node spacings in x and y, m; 0.0 for an axis it lacks."""
-    if isinstance(space, PlaneWaveGrid):
-        return 0.0, 0.0
-    return tuple(  # pyright: ignore[reportReturnType] - two axes
-        float(axis[1] - axis[0]) if axis.size > 1 else 0.0
-        for axis in (space.x, space.y)
-    )
-
-
-def _cone_refusal(
-    error: CrystalError,
-    medium: CrystalMedium,
-    orientation: CrystalOrientation,
-    grid: TimeGrid,
-    space: PlaneWaveGrid | FreeGrid,
-    *,
-    thresholds: CrystalThresholds,
-) -> DriverError | None:
-    """Return a refusal of an optic axis inside the cone, with its remedies, or None.
-
-    ``None`` when no axis at the band samples has a clearance of zero or less, or the
-    report cannot be formed (an isotropic crystal): the original error then stands.
-    """
-    try:
-        report = cone_report(medium, orientation, grid, space, thresholds=thresholds)
-    except CrystalError:
-        return None
-    direction, angle, omega, clearance = min(report.axes, key=lambda axis: axis[3])
-    if clearance > 0.0:
-        return None
-    text = (
-        f"{error}; on this grid the degeneracy cone is {report.cone:.4g} rad (grid "
-        f"term {report.grid_term:.4g} rad, mask term {report.mask_term:.4g} rad), and "
-        f"the optic axis along {_vector(direction)} lies {angle:.4g} rad from z at "
-        f"omega = {omega:.4g} rad/s, a clearance of {clearance:.4g} rad after "
-        f"angular_margin = {thresholds.angular_margin!r} rad: "
-    )
-    if report.spacing_to_clear is None:
-        text += (
-            "no cutoff fraction or spacing clears an axis that close to z; choose "
-            "another orientation"
-        )
-        return DriverError(text, parameter="thresholds")
-    spacing_x, spacing_y = report.spacing_to_clear
-    coarser = f"{spacing_x * 1e6:.3g} um in x" + (
-        f" and {spacing_y * 1e6:.3g} um in y" if spacing_y > 0.0 else ""
-    )
-    if report.cutoff_to_clear is None:
-        text += (
-            f"coarsen the transverse spacing above {coarser}; no cutoff fraction "
-            f"clears it, as one would reach {report.least_normal_index:.4g}, the "
-            "least forward index at normal incidence, and leave bins of the band "
-            "with no sample on the mask"
-        )
-    else:
-        text += (
-            f"raise cutoff_fraction above {report.cutoff_to_clear:.4g} and below "
-            f"{report.least_normal_index:.4g} "
-            "(cutoff_fraction_for_angle(medium, grid, angle, n_band_samples=..., "
-            "orientation=orientation) computes one from an angle), or coarsen the "
-            f"transverse spacing above {coarser}; keep cutoff_fraction at or above "
-            f"n_hi sign_bound = {report.gauge_cutoff:.4g} for the gauge's sign rule "
-            "(the manual's crystal page explains both)"
-        )
-    return DriverError(text, parameter="thresholds")
-
-
-def _vector(values: tuple[float, float, float]) -> str:
-    """Return a unit vector as a short tuple of rounded components."""
-    return "(" + ", ".join(f"{one:.4g}" for one in values) + ")"
 
 
 _PHASE_MATCHING_KEYS: Final = (
@@ -993,7 +513,7 @@ class CrystalReport(Displayed):
         The degeneracy cone, its terms, each optic axis's least angle from ``z``
         over the band samples and its clearance, each branch's reach under the
         mask, and the cutoff fraction and spacing that would clear the nearest axis
-        (:func:`cone_report`).
+        (:func:`~solprop.driver.routes.crystal_cone.cone_report`).
     least_birefringence : float
         The least ``|n_a - n_b|`` over the pairs of principal indices and the band
         samples, dimensionless, beside ``birefringence_tolerance``. A uniaxial
@@ -1003,10 +523,16 @@ class CrystalReport(Displayed):
         The share of the samples of every column in the active band that lie on the
         sample mask, in ``[0, 1]``. Samples outside the active band are not counted.
     launch_removed_share : float
-        The largest share of a launch member's weighted squared field norm in the
-        active band zeroed off the mask or outside the product box; each member was
-        then rescaled to its requested energy. Spectrum outside the active band is
-        cut and not counted, as on the free-space route.
+        The largest share, over the launch's members, of a member's weighted squared
+        field norm that the run does not hold. For a beam it is the light off the mask
+        or outside the product box, in the active band; the beam was then rescaled to
+        its requested energy, and its spectrum outside the band is cut and not
+        counted, as on the free-space route. For a beam from outside it is that and
+        the light no column of the grid holds, because its direction leaves the grid's
+        band or does not reach the face. For a sampled field it is the light off the
+        mask or outside the box over every bin of the array as given, which is not
+        rescaled. For a field plane, not rescaled either, it is the light in the band
+        that is evanescent outside or off the mask.
     launch_condition : float
         The largest 2 x 2 condition number of the ``F_xy`` solves that project a
         laboratory-field member onto the branches; 1.0 when every member is
@@ -1020,6 +546,9 @@ class CrystalReport(Displayed):
     kind : str
         The run's kind: ``'plane-wave crystal'``, ``'line crystal'`` or
         ``'Cartesian crystal'``.
+    length : float
+        The length the run propagates, m: its grid's. A field plane's own grid has
+        that of the run that made the plane.
     thresholds : solprop.crystal.CrystalThresholds
         The thresholds as the caller stated them.
     launch_budget : float
@@ -1120,6 +649,24 @@ class CrystalReport(Displayed):
         refuses there and leaves out of them. Empty on a field grid and on a run
         whose settings name their own statistics. An envelope grid's run has no
         boundary monitor either way.
+    launch_members : tuple of MemberAccount
+        Each launch member's energy account, in the launch's order
+        (:class:`~solprop.translate.crystal_launch.MemberAccount`; J, J/m or J/m^2
+        by grid): for one from outside, its energy before the entrance face, what the
+        face reflected and its directions inside.
+    entrance : solprop.crystal.Face or None
+        The run's entrance face, which only the outside beams and the field planes
+        cross; ``None`` for a run without one.
+    axis : solprop.coupling.PlaneGeometry or None
+        The run's transverse axis in the laboratory, the first field plane's path origin
+        and axes; ``None`` for a launch without one.
+    axial_mismatch : float
+        The largest distance along the axis between the first field plane's path origin
+        and another's, m, which the launch takes as none.
+    launched_energy : float or None
+        The energy the run starts with, of all members together, in the unit of
+        `launch_members`. Members of one colour on one branch interfere, so it is not
+        the sum of their own; ``None`` for a launch of one member, which has it.
 
     Examples
     --------
@@ -1139,6 +686,7 @@ class CrystalReport(Displayed):
     phase_matching: tuple[PhaseMatch, ...] | None
     phase_matching_phi: float | None
     kind: str
+    length: float
     thresholds: CrystalThresholds
     launch_budget: float
     memory: int
@@ -1162,6 +710,11 @@ class CrystalReport(Displayed):
     memory_samples: int = 0
     memory_plane: int = 0
     memory_kept_fields: int = 0
+    launch_members: tuple[MemberAccount, ...] = ()
+    entrance: Face | None = None
+    axis: PlaneGeometry | None = None
+    axial_mismatch: float = 0.0
+    launched_energy: float | None = None
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1250,13 +803,14 @@ class CrystalReport(Displayed):
                 "admitted",
                 f"{100.0 * self.admitted_share:.4g} % of the active band's samples",
             ),
-            (
-                "launch",
-                f"removed share {self.launch_removed_share:.4g} of the band's "
-                f"norm, launch budget in force {self.launch_budget:.4g}; rescaled to "
-                "the requested energy; 2 x 2 condition number "
-                f"{self.launch_condition:.4g}",
+            *_entrance_rows(self.entrance),
+            ("launch", self._launch_text()),
+            *self._axis_rows(),
+            *(
+                (f"launch member {index}", _account_text(account, self.kind))
+                for index, account in enumerate(self.launch_members)
             ),
+            *self._together_rows(),
             (
                 "phase matching",
                 _matches_text(self.phase_matching, self.phase_matching_phi),
@@ -1276,6 +830,71 @@ class CrystalReport(Displayed):
             ),
         ]
         return f"CrystalReport: what the {self.kind} run's construction found", rows
+
+    def _launch_text(self) -> str:
+        """Return the launch's row: of which norm its share is, and what was scaled."""
+        sampled = [one.kind.startswith("sampled") for one in self.launch_members]
+        planes = [one.kind == "plane" for one in self.launch_members]
+        norm, scaled = "of the band's norm", "rescaled to the requested energy"
+        if any(sampled):
+            norm = "of the given array's norm over every bin"
+            scaled = "launched as given, not rescaled"
+            if not all(sampled):
+                beams = sum(planes) + sum(sampled) < len(planes)
+                others = [("a beam's", beams), ("a field plane's", any(planes))]
+                named = " or ".join(name for name, present in others if present)
+                norm = (
+                    f"(the largest of {named}, of its norm in the band, and a sampled "
+                    "field's, of its norm over every bin)"
+                )
+                scaled = "beams rescaled to the requested energy, sampled fields not"
+        if any(planes):
+            what = "field planes and sampled fields" if any(sampled) else "field planes"
+            scaled = f"{what} launched as given"
+            if sum(planes) + sum(sampled) < len(planes):
+                scaled += "; beams rescaled to the requested energy"
+        return (
+            f"removed share {self.launch_removed_share:.4g} {norm}, launch budget in "
+            f"force {self.launch_budget:.4g}; {scaled}; 2 x 2 condition number "
+            f"{self.launch_condition:.4g}\nrun length {engineering(self.length, 'm')}"
+        )
+
+    def _together_rows(self) -> list[tuple[str, object]]:
+        """Return the row of what several members launch together, if any do."""
+        if self.launched_energy is None:
+            return []
+        unit = _ENERGY_UNITS[self.kind]
+        apart = sum(float(np.sum(one.launched)) for one in self.launch_members)
+        return [
+            (
+                "launched together",
+                f"{self.launched_energy:.4g} {unit}, where the members' own energies "
+                f"add to {apart:.4g} {unit}: members of one colour on one branch "
+                "interfere",
+            )
+        ]
+
+    def _axis_rows(self) -> list[tuple[str, object]]:
+        """Return the rows of the axis that field planes give the run, if any."""
+        axis = self.axis
+        if axis is None:
+            return []
+        rows: list[tuple[str, object]] = [
+            (
+                "run axis",
+                f"the first field plane's: through {_vector(axis.origin)} m along "
+                f"{_vector(axis.normal)}, x along {_vector(axis.x_axis)}",
+            )
+        ]
+        if sum(one.kind == "plane" for one in self.launch_members) > 1:
+            rows.append(
+                (
+                    "axial mismatch",
+                    f"{self.axial_mismatch:.3g} m between the field planes' path "
+                    "origins along the axis, taken as none",
+                )
+            )
+        return rows
 
     def _envelope_rows(self) -> list[tuple[str, object]]:
         """Return an envelope grid's rows: carrier, temporal rules, skips, left out."""
@@ -1339,6 +958,67 @@ class CrystalReport(Displayed):
                 "estimates what the forward model omits.",
             ),
         ]
+
+
+def _entrance_rows(entrance: Face | None) -> list[tuple[str, object]]:
+    """Return the row naming the entrance's model and outside medium, if it has one."""
+    if entrance is None:
+        return []
+    outside = entrance.outside
+    material = outside.material
+    if isinstance(material, GlassIndex):
+        text = f"{material.name} ({material.source})"
+    elif isinstance(material, Mixture):
+        text = repr(material)
+    elif isinstance(material, str):
+        # A path prints its own description, a NumPy scalar as the number it is.
+        pressure = outside.pressure
+        if is_real(pressure):
+            pressure = float(pressure)
+        text = f"{material} {pressure!r} bar, {outside.temperature:g} K"
+    else:
+        index = complex(material)
+        text = f"constant index {index if index.imag else index.real:.6g}"
+    return [("entrance", f"{entrance.model} face; outside medium {text}")]
+
+
+def _account_text(account: MemberAccount, kind: str) -> str:
+    """Return a launch member's energy account, a line for each carrier inside.
+
+    `kind` is the run's.
+    """
+    unit = _ENERGY_UNITS[kind]
+    slow, fast = np.sum(account.launched, axis=1)
+    if account.component_energy is None:
+        text = f"inside the crystal: {account.given:.4g} {unit} given"
+        if account.kind == "sampled fields":
+            text += " (the part the sample mask admits)"
+    elif account.kind == "plane":
+        text = (
+            f"field plane, as given: {account.given:.4g} {unit} before the face "
+            f"({account.component_energy:.4g} {unit} as the per-component measure "
+            f"reads what the mask admits), {account.reflected:.4g} {unit} reflected, "
+            f"{account.cut:.4g} {unit} cut at the mask, share outside the product box "
+            f"{account.outside_box:.4g}"
+        )
+    else:
+        text = (
+            f"from outside: {account.given:.4g} {unit} before the face "
+            f"({account.component_energy:.4g} {unit} as the per-component measure "
+            f"reads it), {account.reflected:.4g} {unit} reflected"
+        )
+    text += (
+        f"; launched {slow:.4g} {unit} slow, {fast:.4g} {unit} fast; removed share "
+        f"{account.removed_share:.4g}"
+    )
+    normals = () if account.directions is None else account.directions
+    for number, pair in enumerate(normals, 1):
+        first, second = (
+            _vector(tuple(normal)) if np.all(np.isfinite(normal)) else "not evaluated"
+            for normal in pair
+        )
+        text += f"\nwave normal inside, carrier {number}: slow {first}, fast {second}"
+    return text
 
 
 def _rules_text(report: CrystalReport) -> str:
@@ -1436,11 +1116,6 @@ def _output_text(report: "CrystalReport") -> str:
     )
 
 
-def _angle(value: float) -> str:
-    """Return an angle in rad and in degrees."""
-    return f"{value:.4g} rad ({math.degrees(value):.4g} deg)"
-
-
 def _feedback_text(index: tuple[float, float] | None) -> str:
     """Return the feedback estimate of both branches in m^2/W, or why it has none."""
     if index is None:
@@ -1460,38 +1135,6 @@ def _parts_text(
         f"longitudinal {_feedback_text(longitudinal)}; backward-harmonic cascade "
         f"{_feedback_text(cascade)} (slow, fast)"
     )
-
-
-def _least_clearance(cone: ConeReport) -> float:
-    """Return the least clearance of an optic axis, rad."""
-    return min(axis[3] for axis in cone.axes)
-
-
-def _remedy_text(cone: ConeReport) -> str:
-    """Return the cutoff fraction and the spacing that would clear the nearest axis."""
-    if cone.spacing_to_clear is None:
-        return "no cutoff fraction or spacing: the axis lies within the margin of z"
-    spacings = [
-        f"{engineering(value, 'm')} in {axis}"
-        for axis, value in zip("xy", cone.spacing_to_clear, strict=True)
-        if value > 0.0
-    ]
-    spacing = (
-        f"a spacing above {' and '.join(spacings)}"
-        if spacings
-        else "no spacing (the grid has no transverse axis)"
-    )
-    clearance = _least_clearance(cone)
-    if cone.cutoff_to_clear is None:
-        remedy = f"{spacing}; no cutoff_fraction below the least forward index"
-    else:
-        remedy = f"cutoff_fraction above {cone.cutoff_to_clear:.6g}, or {spacing}"
-    if clearance > 0.0:
-        return (
-            f"already clear by {_angle(clearance)}; each alone would clear the "
-            f"nearest axis: {remedy}"
-        )
-    return remedy
 
 
 def _matches_text(matches: tuple[PhaseMatch, ...] | None, phi: float | None) -> str:
@@ -1668,6 +1311,16 @@ def crystal_report(
         admitted_share=float(np.count_nonzero(admitted)) / admitted.size,
         launch_removed_share=spec.launch_state.removed_share,
         launch_condition=spec.launch_state.condition,
+        launch_members=spec.launch_state.members,
+        entrance=spec.entrance,
+        axis=spec.launch_state.axis,
+        axial_mismatch=spec.launch_state.axial_mismatch,
+        launched_energy=float(
+            np.sum(equal_flux_energy(spec.launch_state.state, grid, spec.space))
+        )
+        if len(spec.launch_state.members) > 1
+        else None,
+        length=float(grid.length),
         phase_matching=None
         if arguments is None
         else crystal_phase_matching(
@@ -2120,7 +1773,9 @@ _INPUT_TYPES: Final[tuple[tuple[str, type, str], ...]] = (
 """The inputs of ``Simulation.from_crystal`` refused by type, with what each takes."""
 
 
-def _refuse_input_types(given: Mapping[str, object], frame: object) -> None:
+def _refuse_input_types(
+    given: Mapping[str, object], frame: object, entrance: object
+) -> None:
     """Refuse an input of the wrong type by name, before any of it is read."""
     for name, kind, expected in _INPUT_TYPES:
         value = given[name]
@@ -2134,6 +1789,12 @@ def _refuse_input_types(given: Mapping[str, object], frame: object) -> None:
             f"{frame!r}"
         )
         raise DriverError(msg, parameter="frame")
+    if entrance is not None and not isinstance(entrance, Face):
+        msg = (
+            "entrance must be a Face (the outside medium and the face's model) or "
+            f"None, got {type(entrance).__name__}: {entrance!r}"
+        )
+        raise DriverError(msg, parameter="entrance")
 
 
 def _refuse_inputs(
@@ -2225,17 +1886,49 @@ def _default_frame(launch: CrystalLaunch, grid: TimeGrid) -> CrystalFrame:
     """Return the frame of a launch's one branch at the grid's reference wavelength."""
     label = launch.single_label
     if label is None:
-        what = (
-            f"a launch of {len(launch.members)} members"
-            if len(launch.members) > 1
-            else "a launch of laboratory fields"
-        )
+        member = launch.members[0]
+        if len(launch.members) > 1:
+            what = f"a launch of {len(launch.members)} members"
+        elif member.kind == "external":
+            what = "a launch from outside"
+        elif member.kind == "fields":
+            what = "a launch of laboratory fields"
+        elif member.kind == "plane":
+            what = "a launch from a field plane"
+        else:
+            what = "a launch of a sampled field"
         msg = (
             f"{what} has no single branch to default the frame to (SEP 8 section "
             "5.2): give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"
         )
         raise DriverError(msg, parameter="frame")
     return CrystalFrame.branch(label, wavelength=grid.reference_wavelength)
+
+
+def _refuse_moved_samples(
+    launch: CrystalLaunch, requested: EnvelopeGrid | None, grid: TimeGrid
+) -> None:
+    """Refuse a sampled field or plane on a grid whose carrier construction moved.
+
+    The shift is read from the pair of grids: a specification copied with its
+    `requested_grid` set to None no longer records it, and cannot be refused.
+    """
+    given = {
+        "a field plane" if member.plane else "a sampled launch"
+        for member in launch.members
+        if member.beam is None
+    }
+    if given:
+        refusal = moved_carrier_refusal(min(given), _carrier_shift(requested, grid))
+        if refusal is not None:
+            raise DriverError(refusal, parameter="launch")
+
+
+def _carrier_shift(requested: EnvelopeGrid | None, grid: TimeGrid) -> float:
+    """Return how far the route moved an envelope grid's carrier, bins; 0 if not."""
+    if requested is None or not isinstance(grid, EnvelopeGrid):
+        return 0.0
+    return (grid.omega0 - requested.omega0) / grid.d_omega
 
 
 def _transverse_boundary(
@@ -2699,6 +2392,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     absorber_scheme: AbsorberScheme | None = None,
     spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
     boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK,
+    entrance: Face | None = None,
 ) -> "Simulation":
     """Build a χ⁽²⁾ crystal run on a plane wave, a line or a Cartesian grid (SEP 8).
 
@@ -2762,6 +2456,11 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     absorber, absorber_scheme, spatial_absorber, boundary_check : optional
         As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`;
         the plane wave takes no spatial absorber.
+    entrance : solprop.crystal.Face or None, optional
+        The entrance face (SEP 62 section 5.2): the medium outside and the face's
+        model. Every member from outside (``CrystalLaunch.external``) and every field
+        plane (``CrystalLaunch.plane``) crosses it, its energy read before it, and is
+        refused without one; no other member does.
 
     Returns
     -------
@@ -2777,11 +2476,11 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         defaulted controller, settings resolved for another route, a
         multistep integrator, a setting the route does not take (the polarisation
         taper among them), a boundary check asking for a transverse edge, a
-        `medium`, `orientation`, `thresholds`, `settings` or `frame` of the wrong
-        type, a plane-wave spatial absorber, a radial or planar grid, a missing
-        frame, a bad `mask_warning` or `launch_budget`; with a nonzero ``chi3`` on a
-        field grid, a fine Nyquist bin not above twice the highest active bin or a
-        product margin of one half or more
+        `medium`, `orientation`, `thresholds`, `settings`, `frame` or `entrance` of
+        the wrong type, a plane-wave spatial absorber, a radial or planar grid, a
+        missing frame, a bad `mask_warning` or `launch_budget`; with a nonzero
+        ``chi3`` on a field grid, a fine Nyquist bin not above twice the highest
+        active bin or a product margin of one half or more
         (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`); on an
         envelope grid, a temporal collar narrower than the qualified one or a periodic
         window, the
@@ -2801,7 +2500,10 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         whose carrier lies nearer lattice bin 0 than bin 1.
     TranslationError
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a member
-        on the plane wave with no light on the mask, among others.
+        on the plane wave with no light on the mask, or one from outside without an
+        `entrance`, among others. As
+        :func:`~solprop.translate.crystal_plane.refuse_absorbed`: a field plane with
+        more than 1e-4 of its energy where the run's temporal absorber acts.
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`, but for an optic axis
         inside the cone, which is re-raised as a DriverError with its remedies.
@@ -2830,7 +2532,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     and is skipped when the limit is unknown (the query fails or returns 0 B or
     less), the spec keeping the limit or the reason; the launch's
     realisation, a refusal of an optic axis inside the degeneracy cone re-raised with
-    :func:`~solprop.driver.routes.crystal.cone_report`'s numbers; and the
+    :func:`~solprop.driver.routes.crystal_cone.cone_report`'s numbers; and the
     simulation, whose spec keeps the branch tables of the realisation for its first
     translation.
 
@@ -2878,6 +2580,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
             "settings": settings,
         },
         frame,
+        entrance,
     )
     _refuse_inputs(grid, space, launch, spatial_absorber)
     # The run's grid: an envelope grid's carrier moved onto the frequency lattice
@@ -2886,6 +2589,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     requested = grid if isinstance(grid, EnvelopeGrid) else None
     if requested is not None:
         grid = moved_grid(requested)
+    _refuse_moved_samples(launch, requested, grid)
     _refuse_support(grid, medium, thresholds)
     level = _checked_level(mask_warning)
     _check_budget(launch_budget)
@@ -2906,7 +2610,9 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         # would delay every output by beta2 times the shift times the length.
         frame = _default_frame(launch, grid if requested is None else requested)
     memory_limit, memory_unknown = _check_memory(space, grid, settings=settings)
-    inputs = _LaunchInputs(launch, grid, space, medium, orientation, frame, thresholds)
+    inputs = _LaunchInputs(
+        launch, grid, space, medium, orientation, frame, thresholds, entrance
+    )
     state, tables = _realise(inputs, float(launch_budget))
     kind = crystal_kind_name(space)
     spec = CrystalSpec(
@@ -2924,6 +2630,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         memory_limit=memory_limit,
         memory_unknown=memory_unknown,
         requested_grid=requested,
+        entrance=entrance,
         realised_from=(state, *inputs, float(launch_budget), state.budget),
     )
     simulation = cls(
@@ -3004,7 +2711,11 @@ def crystal_translation(
         raise
     # The problem carries the tables, not the crystal its record states: remembered,
     # so that metadata_for without a record derives the one record() writes.
-    _remember_crystal_record(translation.problem, functools.partial(record, spec))
+    remember_crystal_record(
+        translation.problem,
+        functools.partial(record, spec),
+        functools.partial(launch_entries, spec, grid),
+    )
     return translation
 
 
@@ -3042,6 +2753,7 @@ def _assembled(
         stats_spec=settings.stats,
         branches=None if handed is None else handed[0],
         branches_inputs=None if handed is None else handed[1],
+        handed_over=spec.launch_state.handed_over,
     )
 
 
@@ -3088,6 +2800,7 @@ def record(
         feedback_omega=2.0 * math.pi * C / grid.reference_wavelength,
         mask_warning=spec.mask_warning,
         carrier=carrier,
+        launch=spec.launch_state.members,
     )
 
 
@@ -3196,7 +2909,7 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
         ("space", repr(spec.space)),
         (
             "medium",
-            medium_text(
+            crystal_medium_text(
                 medium.optic_class,
                 [(model.name, model.source) for model in medium.permittivity],
                 medium.source,
@@ -3213,6 +2926,7 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
             else (("transverse boundary", _boundary_text(simulation)),)
         ),
         ("thresholds", thresholds_text(_threshold_values(spec.thresholds))),
+        *_entrance_rows(spec.entrance),
         ("launch", launch_text(spec.launch, _ENERGY_UNITS[kind], spec.launch_budget)),
         ("mask warning", repr(spec.mask_warning)),
         ("noise", "none (SEP 8 refuses noise in a crystal)"),
@@ -3278,7 +2992,7 @@ def summary_rows(
         ("representation", representation(problem)),
         (
             "medium",
-            medium_text(
+            crystal_medium_text(
                 str(medium["optic_class"]),
                 list(zip(names, sources, strict=True)),
                 str(medium["source"]),
@@ -3358,7 +3072,7 @@ def representation(problem: PropagationProblem) -> str:
     )
 
 
-def medium_text(
+def crystal_medium_text(
     optic_class: str,
     models: list[tuple[str, str]],
     source: str,
@@ -3396,13 +3110,14 @@ def medium_text(
     Examples
     --------
     >>> import numpy as np
-    >>> from solprop.driver.routes.crystal import medium_text
-    >>> text = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
-    ...                    np.full((3, 6), 2e-12))
+    >>> from solprop.driver.routes.crystal import crystal_medium_text
+    >>> models = [("o", "a"), ("o", "a"), ("e", "b")]
+    >>> tensor = np.full((3, 6), 2e-12)
+    >>> text = crystal_medium_text("uniaxial", models, "model", tensor)
     >>> text.split("; ")[1:]
     ['principal indices o (a), o (a), e (b)', 'd tensor: model, largest |d_lab| 2 pm/V']
-    >>> kerr = medium_text("uniaxial", [("o", "a"), ("o", "a"), ("e", "b")], "model",
-    ...                    np.full((3, 6), 2e-12), chi3=5e-22, chi3_source="a value")
+    >>> kerr = crystal_medium_text(
+    ...     "uniaxial", models, "model", tensor, chi3=5e-22, chi3_source="a value")
     >>> kerr.split("; ")[-1]
     'isotropic instantaneous Kerr term (an approximation): chi3 5e-22 m^2/V^2 (a value)'
     """
@@ -3523,15 +3238,16 @@ def launch_text(launch: CrystalLaunch, energy_unit: str, budget: float) -> str:
     str
         One part per member, then the unit and the budget.
     """
-    members = "; ".join(
-        f"{member.label} branch: {member.beam!r}"
-        if member.label is not None
-        else f"laboratory fields {member.jones!r}: {member.beam!r}"
-        for member in launch.members
-    )
+    members = "; ".join(member_text(member) for member in launch.members)
+    rescaled, norm = "each member rescaled to its request", "in-band field norm"
+    if any(member.sampled is not None for member in launch.members):
+        rescaled = "each beam rescaled to its request and no sampled field"
+        norm += " (a sampled field's over every bin)"
+    if any(member.plane is not None for member in launch.members):
+        rescaled = "beams rescaled to their requests, samples and planes as given"
     return (
-        f"{members}; energies read in {energy_unit}, each member rescaled to its "
-        f"request; launch budget in force {budget!r} of a member's in-band field norm"
+        f"{members}; energies read in {energy_unit}, {rescaled}; launch budget in "
+        f"force {budget!r} of a member's {norm}"
     )
 
 
@@ -3548,9 +3264,6 @@ def refuse_session_method(method: str) -> None:
     DriverError
         Always, naming the method.
     """
-    # Simulation.runner is among these: driver/runner.py's run_problem call passes no
-    # mask_warning (run_options), so a crystal run through it would warn at no level;
-    # lifting this refusal for runner() must pass run_options(spec) there as well.
     msg = (
         f"Simulation.{method} is not offered on the crystal route: "
         "build a new simulation with Simulation.from_crystal"
@@ -3568,6 +3281,7 @@ class _LaunchInputs(NamedTuple):
     orientation: CrystalOrientation
     frame: CrystalFrame
     thresholds: CrystalThresholds
+    entrance: Face | None
 
     def handover(self, tables: BranchTables) -> _TableHandover:
         """Return a holder of `tables`, with the six inputs they were built from."""
@@ -3584,14 +3298,19 @@ class _LaunchInputs(NamedTuple):
         )
 
 
-def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchTables]:
+def _realise(
+    inputs: _LaunchInputs, budget: float, branches: BranchTables | None = None
+) -> tuple[LaunchState, BranchTables]:
     """Realise a launch, read-only, with its tables; an axis in the cone explained.
+
+    On `branches`, the run's own from an earlier launch, or on tables built here.
 
     As :func:`~solprop.translate.crystal_launch.crystal_launch_state`, whose refusal
     of an optic axis inside the degeneracy cone is re-raised as a DriverError with
-    :func:`cone_report`'s numbers.
+    :func:`~solprop.driver.routes.crystal_cone.cone_report`'s numbers.
     """
-    launch, grid, space, medium, orientation, frame, thresholds = inputs
+    launch, grid, space, medium, orientation, frame, thresholds, entrance = inputs
+    _refuse_another_port(launch, grid, space, entrance)
     try:
         realised, tables = crystal_launch_state(
             launch,
@@ -3602,6 +3321,8 @@ def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchT
             frame=frame,
             thresholds=thresholds,
             launch_budget=budget,
+            entrance=entrance,
+            branches=branches,
         )
     except CrystalError as error:
         refusal = _cone_refusal(
@@ -3614,12 +3335,82 @@ def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchT
     return realised, tables
 
 
+def entrance_port(
+    grid: TimeGrid,
+    space: FreeGrid,
+    face: Face | None,
+    *,
+    requested: EnvelopeGrid | None = None,
+) -> InputPort:
+    """Return the input port of a crystal run on a line or a Cartesian grid.
+
+    Parameters
+    ----------
+    grid : solprop.grid.TimeGrid
+        The run's temporal grid.
+    space : solprop.grid.FreeGrid
+        The run's transverse grid.
+    face : solprop.crystal.face.Face or None
+        The entrance face; without one the port's metric is not known.
+    requested : solprop.grid.EnvelopeGrid or None, optional
+        The envelope grid as given, where the route moved its carrier.
+
+    Returns
+    -------
+    solprop.coupling.port.InputPort
+        The port, which admits the ``crystal`` model alone.
+    """
+    index = None
+    metric = PlaneMetric("unknown", reason="the run has no entrance face")
+    if face is not None:
+        index = np.real(complex_outside_index(face.outside, grid))
+        metric = PlaneMetric.from_flux(SpatialFlux.resolve(grid, space, face.outside))
+    return InputPort(
+        "cartesian",
+        grid,
+        PlaneBasis.of_space(space),
+        (space.n_columns, 2, grid.n_omega),
+        PlaneGeometry(0.0),
+        PlaneReference(),
+        metric,
+        index,
+        models=("crystal",),
+        crystal=CrystalEntrance(
+            face,
+            "J/m" if isinstance(space, LineGrid) else "J",
+            carrier_shift=_carrier_shift(requested, grid),
+        ),
+    )
+
+
+def _refuse_another_port(
+    launch: CrystalLaunch,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    face: Face | None,
+) -> None:
+    """Refuse a launch with a field plane coupled to another run's port."""
+    bound = {one.plane.port for one in launch.members if one.plane and one.plane.port}
+    # A plane wave has no port, and takes no field plane: the launch says so.
+    if not bound or isinstance(space, PlaneWaveGrid):
+        return
+    if bound != {entrance_port(grid, space, face).identity}:
+        msg = (
+            "this launch was computed for another input port: its field plane was "
+            "coupled to a run on other grids or with another entrance face. Give this "
+            "run that face and those grids, couple the plane to this run, "
+            'couple(plane, simulation.input_port(), model="crystal"), or launch it '
+            "uncoupled, CrystalLaunch.plane(plane)"
+        )
+        raise DriverError(msg, parameter="launch")
+
+
 def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
     """Return a specification whose launch is realised from its own fields.
 
     A specification is returned as it is when its `launch_state` was realised from
-    its launch, space, medium, orientation, frame, thresholds and budget in force,
-    the very objects it holds, and from `grid`
+    its launch, space, medium, orientation, frame, thresholds, entrance and budget in
+    force, the very objects it holds, and from `grid`
     (:attr:`CrystalSpec.realised_from`), as one built by
     :func:`from_crystal` and a copy that replaced none of these are. Otherwise the
     launch is realised again from them, as :func:`from_crystal` realises it, and a
@@ -3649,6 +3440,7 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
     DriverError, TranslationError, CrystalError, PulseError
         As :func:`from_crystal`'s realisation of the launch.
     """
+    _refuse_moved_samples(spec.launch, spec.requested_grid, grid)
     inputs = _LaunchInputs(
         spec.launch,
         grid,
@@ -3657,6 +3449,7 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
         spec.orientation,
         spec.frame,
         spec.thresholds,
+        spec.entrance,
     )
     held = (spec.launch_state, *inputs)
     recorded = spec.realised_from
@@ -3677,6 +3470,243 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
         handover=inputs.handover(tables),
         realised_from=(state, *inputs, stated, state.budget),
     )
+
+
+def refuse_absorbed_launch(
+    spec: CrystalSpec, settings: SimulationSettings, grid: TimeGrid
+) -> None:
+    """Refuse a launch whose field planes start in the run's temporal absorber.
+
+    By :func:`~solprop.translate.crystal_plane.refuse_absorbed`. The launch itself is
+    realised without the settings, and may be kept while they change.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal, its launch realised.
+    settings : SimulationSettings
+        The simulation's settings, resolved.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid: on an envelope grid, the moved one.
+
+    Raises
+    ------
+    TranslationError
+        If more than 1e-4 of a plane's energy lies where the absorber acts.
+    """
+    rate, _ = temporal_rates(settings.absorber)
+    refuse_absorbed(spec.launch_state.members, rate, grid)
+
+
+def relaunched_spec(
+    spec: CrystalSpec, launch: CrystalLaunch, grid: TimeGrid, branches: BranchTables
+) -> CrystalSpec:
+    """Return a specification with another launch, realised on the run's own tables.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    launch : CrystalLaunch
+        The launch to realise in place of its own.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid: on an envelope grid, the moved one.
+    branches : BranchTables
+        The run's branch tables
+        (:func:`~solprop.translate.crystal_assembly.problem_branches`).
+
+    Returns
+    -------
+    CrystalSpec
+        A copy with the launch, its realised state and the budget in force, from the
+        budget as stated for `spec`. It holds no branch tables.
+
+    Raises
+    ------
+    DriverError, TranslationError, CrystalError, PulseError
+        As :func:`from_crystal` refuses the launch.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalLaunch, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.driver import Simulation, SimulationSettings
+    >>> from solprop.driver.routes.crystal import relaunched_spec
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.pulses import GaussianPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.crystal_assembly import problem_branches
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> def launched(energy):  # J/m^2
+    ...     return CrystalLaunch.ordinary(
+    ...         GaussianPulse(wavelength=1e-6, fwhm=2e-14, energy=energy))
+    >>> grid = FieldGrid.from_limits(1e-5, 1e-6, (6e-7, 2e-6), 1e-13)
+    >>> simulation = Simulation.from_crystal(  # illustrative values throughout
+    ...     grid, PlaneWaveGrid(), medium,
+    ...     CrystalOrientation.from_wave_normal(0.5, 0.0), launched(1.0),
+    ...     thresholds=CrystalThresholds(
+    ...         cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...         birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...         sign_bound=0.5, product_margin=0.5),
+    ...     settings=SimulationSettings(
+    ...         controller=PIController(rtol=1e-6, atol=0.0), backend="numpy_ref"),
+    ...     mask_warning=None)
+    >>> weaker = relaunched_spec(
+    ...     simulation.crystal, launched(0.25), simulation.grid,
+    ...     problem_branches(simulation.translate()))
+    >>> states = [one.launch_state.state for one in (weaker, simulation.crystal)]
+    >>> bool(np.allclose(states[0], 0.5 * states[1]))
+    True
+    """
+    _refuse_moved_samples(launch, spec.requested_grid, grid)
+    # A simulation's specification is realised: it records the budget as stated.
+    stated = cast("float", spec.realised_from[-2])
+    inputs = _LaunchInputs(
+        launch,
+        grid,
+        spec.space,
+        spec.medium,
+        spec.orientation,
+        spec.frame,
+        spec.thresholds,
+        spec.entrance,
+    )
+    state, _ = _realise(inputs, stated, branches)
+    return dataclasses.replace(
+        spec,
+        launch=launch,
+        launch_state=state,
+        launch_budget=state.budget,
+        handover=_TableHandover(),
+        realised_from=(state, *inputs, stated, state.budget),
+    )
+
+
+def coupling_record(spec: CrystalSpec) -> dict[str, object] | None:
+    """Return the coupling provenance of a crystal run launched from a field plane.
+
+    The form :meth:`CouplingLaunch.record <solprop.coupling.port.CouplingLaunch.record>`
+    gives every other route's, less the port, which is not part of the run: a plane
+    coupled to it and one launched directly are one input (SEP 62 section 6.6).
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+
+    Returns
+    -------
+    dict or None
+        ``model``, ``"crystal"``; ``origin``, the record of the run's time origin, the
+        delay of the first plane's reference without its phase; and ``source``, that
+        plane's provenance and whole reference. None for a launch without a field plane.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling import FieldPlane, PlaneGeometry, PlaneReference
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalLaunch, CrystalMedium, CrystalOrientation,
+    ...     CrystalThresholds, Face)
+    >>> from solprop.driver import Simulation, SimulationSettings
+    >>> from solprop.driver.routes.crystal import coupling_record
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> from solprop.stepper import PIController
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> grid = FieldGrid.from_limits(1e-5, 1e-6, (6e-7, 2e-6), 1e-13)
+    >>> line, air = LineGrid(2e-4, 32), SpatialMedium()
+    >>> beam = SpatialPulse(
+    ...     GaussianPulse(wavelength=1e-6, fwhm=2e-14, energy=1.0), 5e-5)
+    >>> plane = FieldPlane.from_pulse(
+    ...     beam, grid, PlaneGeometry(0.0), space=line, medium=air,
+    ...     reference=PlaneReference(0.0, 2e-12))
+    >>> simulation = Simulation.from_crystal(  # illustrative values throughout
+    ...     grid, line, medium,
+    ...     CrystalOrientation.from_wave_normal(0.5, 0.0), CrystalLaunch.plane(plane),
+    ...     entrance=Face(air, "fresnel"), frame=CrystalFrame.direct(5.4e-9),
+    ...     thresholds=CrystalThresholds(
+    ...         cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...         birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...         sign_bound=0.5, product_margin=0.5),
+    ...     settings=SimulationSettings(
+    ...         controller=PIController(rtol=1e-6, atol=0.0), backend="numpy_ref"),
+    ...     mask_warning=None, launch_budget=1e-3)
+    >>> record = coupling_record(simulation.crystal)
+    >>> record["model"], record["origin"]["delay"]  # s
+    ('crystal', 2e-12)
+    """
+    origin = spec.launch_state.origin
+    if origin is None:
+        return None
+    first = next(one.plane for one in spec.launch.members if one.plane is not None)
+    return {
+        "model": "crystal",
+        "origin": origin.record(),
+        "source": {"plane": dict(first.source), "reference": dict(first.reference)},
+    }
+
+
+def collar_band(problem: PropagationProblem) -> list[float] | None:
+    """Return the band a crystal run's transverse collar was made for, for its key.
+
+    The band is read from a launch unless it is stated, and a run whose launch was
+    replaced keeps the collar of the first one, so neither the setting nor the launch
+    tells two operators apart.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated crystal problem.
+
+    Returns
+    -------
+    list of float or None
+        The protected band's edge per transverse axis, rad/m, rounded to 40 significant
+        bits; None without a collar.
+
+    Examples
+    --------
+    >>> from solprop.driver import Simulation
+    >>> from solprop.driver.routes.crystal import collar_band
+    >>> fibre = Simulation.from_gnlse(
+    ...     0.11, 0.01, [0.0, 0.0, -1.183e-26], wavelength=835e-9,
+    ...     wavelength_limits=(500e-9, 2e-6), trange=1e-12,
+    ...     width=100e-15, peak_power=9.8, shape="sech")
+    >>> collar_band(fibre.translate()) is None
+    True
+    """
+    design = transverse_of(problem.route)
+    if design is None or not design.has_collar:
+        return None
+    # Read off the launch, so rounded as a digest's values are: another build may give
+    # another last bit.
+    return [_rounded(edge) for edge in design.kappa_p]
+
+
+def _rounded(value: float) -> float:
+    """Return a value to 40 significant bits, what a digest keeps of one."""
+    bits = 40  # as solprop.coupling.plane.quantised_digest
+    mantissa, exponent = math.frexp(value)
+    return math.ldexp(round(math.ldexp(mantissa, bits)), exponent - bits)
 
 
 def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
@@ -3704,7 +3734,10 @@ def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
         ``budget``, the budget in force (a float), and ``branch_shares``, the slow
         and the fast branch's share of ``sum_c w_c sum_b w_b |a|^2`` (``w_c`` the
         column weights, ``w_b`` the grid's energy weights), each rounded to six
-        decimal places; ``[0.0, 0.0]`` for a launch with no energy.
+        decimal places; ``[0.0, 0.0]`` for a launch with no energy. For a launch with a
+        field plane also ``axis``, the run's axis in the laboratory (SEP 62 section
+        4.8), which the run's exit continues: the first plane's ``z`` and ``origin``, m,
+        and its ``normal`` and ``x_axis``.
     """
     state = spec.launch_state.state
     columns = np.asarray(spec.space.spectral_weights, dtype=np.float64)
@@ -3712,10 +3745,44 @@ def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
     energy = np.einsum("c,cjb,b->j", columns, np.abs(state) ** 2, weights)
     total = float(np.sum(energy))
     shares = [0.0, 0.0] if total == 0.0 else [float(e) / total for e in energy]
-    return {
+    identity: dict[str, object] = {
         "budget": float(spec.launch_state.budget),
         "branch_shares": [round(share, 6) for share in shares],
     }
+    axis = spec.launch_state.axis
+    if axis is not None:
+        identity["axis"] = {
+            "z": float(axis.z),
+            "origin": [float(value) for value in axis.origin],
+            "normal": [float(value) for value in axis.normal],
+            "x_axis": [float(value) for value in axis.x_axis],
+        }
+    return identity
+
+
+def launch_entries(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
+    """Return the configuration entries that say what a crystal run's launch was.
+
+    A saved plane's place, time origin and parent are read from them.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid.
+
+    Returns
+    -------
+    dict
+        ``realised_launch`` (:func:`launch_identity`) and, for a run launched from a
+        field plane, ``coupling`` (:func:`coupling_record`).
+    """
+    entries: dict[str, object] = {"realised_launch": launch_identity(spec, grid)}
+    coupling = coupling_record(spec)
+    if coupling is not None:
+        entries["coupling"] = coupling
+    return entries
 
 
 def check_crystal(

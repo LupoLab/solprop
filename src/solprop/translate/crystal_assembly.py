@@ -123,11 +123,17 @@ from solprop.translate.problem import (
 )
 from solprop.translate.responses import CompiledResponses, compile_responses
 from solprop.translate.routes import CrystalKind, CrystalRoute
-from solprop.translate.run_request import describe_run
+from solprop.translate.run_request import RunRequest, describe_run
 from solprop.translate.transverse import checked_design, resolve_transverse
 from solprop.translate.validation import _refuse_split_crossing, _validated
 
-__all__ = ["assemble_crystal", "kerr_support_refusal"]
+__all__ = [
+    "assemble_crystal",
+    "kerr_support_refusal",
+    "problem_branches",
+    "reference_dispersion",
+    "relaunch_crystal",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +165,7 @@ def assemble_crystal(
     branches: BranchTables | None = None,
     branches_inputs: tuple[object, ...] | None = None,
     unqualified_envelope: bool = False,
+    handed_over: bool = False,
 ) -> Translation:
     r"""Turn a χ⁽²⁾ crystal and its launch into a validated kernel problem (SEP 8).
 
@@ -220,7 +227,8 @@ def assemble_crystal(
         grid.n_omega)``, equal-flux, in V/m, in the internal convention, columns
         ``x`` fastest and branch 0 the slow one. It must already be exactly zero off
         the sample mask ``M`` (every inactive bin included) and in every column
-        outside the product box (:func:`~solprop.translate.crystal.product_box`).
+        outside the product box (:func:`~solprop.translate.crystal.product_box`),
+        unless `handed_over`.
     frame : solprop.crystal.CrystalFrame
         The moving frame, which places the gauge's anchor.
     thresholds : solprop.crystal.CrystalThresholds
@@ -283,6 +291,12 @@ def assemble_crystal(
         rules are necessary, not sufficient: products leak across all bins there.
         The product rules, the margin and every other refusal still apply. Default
         False; no effect on a field grid.
+    handed_over : bool, optional
+        `launch` holds a state handed over from an earlier stage's field plane (SEP 62
+        section 4.8), which may fill columns outside the product box: it is then held
+        to the sample mask alone, here and by the problem's validation
+        (``CrystalTables.handed_over``). The launch is taken as given either way.
+        Default False.
 
     Returns
     -------
@@ -309,12 +323,13 @@ def assemble_crystal(
         ``energy_window`` or ``peak_power_window`` with no energy window; a nonzero
         ``absorber.user_rate``; `branches` without `branches_inputs` or the
         reverse, a record of other than six inputs, or one whose input is not the
-        object given here, naming it; and as
+        object given here, naming it; a `handed_over` that is not a bool; and as
         :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
         :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
-        is not exactly zero off the mask and outside the product box. The box half
-        of that refusal is also made before the branch tables are built, with the
-        same message, whose count then covers the samples outside the box alone.
+        is not exactly zero off the mask and, unless `handed_over`, outside the
+        product box. The box half of that refusal is also made before the branch
+        tables are built, with the same message, whose count then covers the samples
+        outside the box alone.
     CrystalError
         As :func:`~solprop.crystal.frame.frame_group_delay` and
         :func:`~solprop.translate.crystal.branch_tiles` (a degeneracy in the domain, an
@@ -413,7 +428,7 @@ def assemble_crystal(
     # The box half of the launch's check, in the shared message, whose count here
     # covers the samples outside the box alone; the mask half needs the tables.
     box = product_box(space, thresholds.product_margin)
-    _refuse_crystal_launch(state, box[:, np.newaxis, np.newaxis])
+    _refuse_crystal_launch(state, _launch_columns(box, handed_over))
     branches = (
         branch_tiles(
             medium, orientation, grid, space, frame=frame, thresholds=thresholds
@@ -498,6 +513,7 @@ def assemble_crystal(
         thresholds=thresholds,
         chi3=0.0 if medium.chi3 is None else medium.chi3,
         **_carrier_tables(grid, medium.chi3),
+        handed_over=handed_over,
     )
     route = CrystalRoute(
         kind=_kind(space), transform=transform, tables=tables, transverse=design
@@ -552,6 +568,196 @@ def assemble_crystal(
         planes.size,
     )
     return Translation(problem, request)
+
+
+def problem_branches(problem: PropagationProblem) -> BranchTables:
+    """Return the branch tables a crystal problem was assembled from.
+
+    The problem's tables hold them all but the roots (SEP 8 section 6.5), which are read
+    back from its linear operator, ``-i (k_z - beta1 omega)`` less half the absorbers'
+    power rates. They are the ones assembled from, to the bit where ``beta1 omega`` lies
+    within a factor of 2 of the root, and to the rounding of the difference elsewhere.
+
+    Parameters
+    ----------
+    problem : PropagationProblem
+        A crystal problem.
+
+    Returns
+    -------
+    BranchTables
+        The field map, the sample mask and the anchor's bin, the problem's own arrays,
+        and the roots in rad/m, zero off the mask, read-only.
+
+    Raises
+    ------
+    TranslationError
+        If the problem is of another route.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.crystal_assembly import (
+    ...     assemble_crystal, problem_branches)
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> problem, request = assemble_crystal(
+    ...     grid, PlaneWaveGrid(), medium,
+    ...     CrystalOrientation.from_wave_normal(0.5, 0.0),
+    ...     np.zeros((1, 2, grid.n_omega), complex),
+    ...     frame=CrystalFrame.direct(5.4e-9),
+    ...     thresholds=CrystalThresholds(  # illustrative values
+    ...         cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...         birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...         sign_bound=0.5, product_margin=0.5),
+    ...     controller=PIController(rtol=1e-6, atol=1e-12), save_planes=[1e-3],
+    ...     dz_max=1e-4, dz_init=1e-5)
+    >>> branches = problem_branches(problem)
+    >>> branches.admitted is problem.route.tables.admitted, branches.k_z.shape
+    (True, (1, 2, 129))
+    """
+    tables = _crystal_route(problem).tables
+    # float64 phase: Im(-i (k_z - beta1 omega)).
+    phase = -np.imag(np.asarray(problem.linear.phi_constant)) + tables.beta1 * (
+        np.asarray(problem.grids.omega)
+    )
+    return BranchTables(
+        field_map=tables.field_map,
+        admitted=tables.admitted,
+        k_z=hold(np.where(tables.admitted[:, np.newaxis, :], phase, 0.0)),
+        anchor_bin=tables.anchor_bin,
+    )
+
+
+def _crystal_route(problem: PropagationProblem) -> CrystalRoute:
+    """Return a problem's crystal route, refusing any other."""
+    route = problem.route
+    if not isinstance(route, CrystalRoute):
+        msg = f"this needs a crystal problem, got the route {type(route).__name__}"
+        raise TranslationError(msg)
+    return route
+
+
+def relaunch_crystal(
+    problem: PropagationProblem,
+    request: RunRequest,
+    launch: Complex[np.ndarray, "n_modes 2 n_omega"],
+    *,
+    handed_over: bool,
+    dz_max: float,
+    dz_init: float,
+) -> Translation:
+    """Return a crystal problem and its request with another launch (SEP 62 5.3).
+
+    The operator, the responses, the transform and the tables' arrays are `problem`'s
+    own, by identity. What :func:`assemble_crystal` forms from the launch is formed
+    again: the state, the tables' `handed_over`, the split temporal collar's crossing
+    limit and the step bounds it holds. A new launch is so checked, and stepped, as a
+    fresh translation of it would be. The transverse collar's check is the one part left
+    to the caller, since the collar itself is in the operator.
+
+    Parameters
+    ----------
+    problem : PropagationProblem
+        The translated crystal problem; it is not changed.
+    request : RunRequest
+        Its request, of a fresh run.
+    launch : numpy.ndarray
+        The branch amplitudes, shape ``(n_modes, 2, n_omega)``, kernel convention,
+        equal-flux V/m, zero off the sample mask.
+    handed_over : bool
+        Whether the launch has a field plane, whose light may lie outside the product
+        box (SEP 62 section 4.8).
+    dz_max, dz_init : float
+        The largest and the first step as asked for, m, before any limit held them.
+
+    Returns
+    -------
+    Translation
+        The problem and the request.
+
+    Raises
+    ------
+    TranslationError
+        If the problem is of another route; if a sample off the mask, or outside the box
+        of a launch that is not handed over, is not zero; or if a fixed schedule steps
+        beyond the crossing limit of the launch.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.crystal_assembly import (
+    ...     assemble_crystal, relaunch_crystal)
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> problem, request = assemble_crystal(
+    ...     grid, PlaneWaveGrid(), medium,
+    ...     CrystalOrientation.from_wave_normal(0.5, 0.0),
+    ...     np.zeros((1, 2, grid.n_omega), complex),
+    ...     frame=CrystalFrame.direct(5.4e-9),
+    ...     thresholds=CrystalThresholds(  # illustrative values
+    ...         cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...         birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...         sign_bound=0.5, product_margin=0.5),
+    ...     controller=PIController(rtol=1e-6, atol=1e-12), save_planes=[1e-3],
+    ...     dz_max=1e-4, dz_init=1e-5)
+    >>> launch = np.where(problem.route.tables.admitted[:, None], 1.0 + 0j, 0.0)
+    >>> launch = np.broadcast_to(launch, problem.shape)
+    >>> again, _ = relaunch_crystal(
+    ...     problem, request, launch, handed_over=False, dz_max=1e-4, dz_init=1e-5)
+    >>> again.linear is problem.linear, bool(np.any(again.initial.field0))
+    (True, True)
+    """
+    route = _crystal_route(problem)
+    state = _state(launch, problem.shape[2])
+    if route.tables.handed_over != handed_over:
+        route = replace(route, tables=replace(route.tables, handed_over=handed_over))
+    crossing = problem.split_crossing
+    if crossing is not None:
+        crossing = _launch_limited(crossing, state)
+    stepper = request.stepper
+    bounds = _split_clamped(
+        crossing,
+        stepper.schedule,
+        *_crossing_clamped(route.transverse, dz_max, dz_init),
+    )
+    if bounds != (stepper.dz_max, stepper.dz_init):
+        request = request.with_stepper(
+            replace(stepper, dz_max=bounds[0], dz_init=bounds[1])
+        )
+    relaunched = replace(
+        problem,
+        initial=Initial(state, None, "none"),
+        route=route,
+        split_crossing=crossing,
+    )
+    relaunched.validate_launch(request)
+    _refuse_split_crossing(crossing, stepper.schedule)
+    return Translation(relaunched, request)
 
 
 def kerr_support_refusal(
@@ -869,6 +1075,22 @@ def _refuse_branches(
             raise TranslationError(msg)
 
 
+def _launch_columns(
+    box: Bool[np.ndarray, " n_modes"], handed_over: object
+) -> Bool[np.ndarray, "n_modes 1 1"]:
+    """Return the columns a launch may fill, refusing a flag that is not a bool.
+
+    A handed-over state is exempt from the box (SEP 62 section 4.8), not the mask.
+    """
+    if not isinstance(handed_over, bool):
+        msg = (
+            "handed_over must be a bool, got a "
+            f"{type(handed_over).__name__} ({handed_over!r})"
+        )
+        raise TranslationError(msg)
+    return (box | handed_over)[:, np.newaxis, np.newaxis]
+
+
 def _refuse_custom_rate(absorber: Absorber | None) -> None:
     """Refuse a user's spectral rate: loss is out of scope (SEP 8 section 6.6, #957).
 
@@ -890,7 +1112,7 @@ def _refuse_custom_rate(absorber: Absorber | None) -> None:
         raise TranslationError(msg)
 
 
-def _reference_dispersion(
+def reference_dispersion(
     medium: CrystalMedium, grid: TimeGrid, frame: CrystalFrame
 ) -> SpatialDispersion:
     """Return the isotropic reference the transverse design is resolved for.
@@ -898,6 +1120,41 @@ def _reference_dispersion(
     The principal index model with the least index at the frame's frequency, the
     first on a tie: the widest propagating cone, so that the scalar design (SEP 40)
     covers the faster-spreading branch.
+
+    Parameters
+    ----------
+    medium : CrystalMedium
+        The crystal.
+    grid : TimeGrid
+        The run's temporal grid.
+    frame : CrystalFrame
+        The run's moving frame; one given as a group delay is taken at the grid's
+        reference frequency.
+
+    Returns
+    -------
+    solprop.spatial.SpatialDispersion
+        The dispersion of an isotropic medium of that index, in its comoving frame.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import CrystalFrame, CrystalMedium
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.translate.crystal_assembly import reference_dispersion
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> grid = FieldGrid.from_limits(1e-3, 1e-6, (5e-7, 2e-6), 1e-13)
+    >>> reference = reference_dispersion(medium, grid, CrystalFrame.direct(5.4e-9))
+    >>> reference.medium.index(np.array([1.9e15])).real.round(3).tolist()
+    [1.5]
     """
     omega = (
         grid.omega0
@@ -919,7 +1176,7 @@ def _transverse_design(  # noqa: PLR0917 - the design's inputs, in order
     z_max: float,
 ) -> SpatialAbsorberDesign:
     """Return the checked transverse design of a line or Cartesian grid (SEP 40)."""
-    dispersion = _reference_dispersion(medium, grid, frame)
+    dispersion = reference_dispersion(medium, grid, frame)
     design = resolve_transverse(specification, space, dispersion, launch, z_max)
     return checked_design(design, space, dispersion, launch, z_max)
 
@@ -952,7 +1209,11 @@ def _split_crossing(
     # row serving its polarisations.
     band = grid.active_mask[None, :] & admitted
     buckets, fastest = walk_off_buckets(linear, grid.omega, band)
-    crossing = SplitCrossing(buckets, width, fastest=fastest)
+    return _launch_limited(SplitCrossing(buckets, width, fastest=fastest), launch)
+
+
+def _launch_limited(crossing: SplitCrossing, launch: np.ndarray) -> SplitCrossing:
+    """Return a crossing limit read from `launch`, on the same table of walk-offs."""
     return replace(
         crossing, launch_limit=crossing.limit(crossing.occupancy(launch, None))
     )
