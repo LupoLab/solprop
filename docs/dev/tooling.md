@@ -312,6 +312,8 @@ jaxtyping hook) run in the coverage lane only; the other test lanes set
   compiler.
 - **test** (macOS arm64, Windows x64 and Windows on Arm, three shards each): `poe test`, the default lane,
   with the wheel installed, so `backend="auto"` and the driver tests select `native`.
+  `MallocNanoZone=0`, set for every job, turns off macOS 15's allocator for small blocks,
+  which can give one block to two owners when threads race (#1087).
 - **tier-budget** (Linux): after the test lane, `tests/tier_budget.py` on each
   platform's JUnit reports, the tiers against their budgets and the medium total against
   the ratchet of `tests/tier_budget.toml` ([testing.md](testing.md), "Budgets and timing
